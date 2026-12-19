@@ -1374,6 +1374,21 @@ NO_BOOT_POOL = {"2026-10-15": 844969, "2026-10-23": 844969, "2026-10-25": 844969
                 "2026-12-16": 10_485_845,
                 "2026-12-17": 10_485_845}
 
+#: The sentinel a no-boot day is named with when its covering rotation cannot price it at all:
+#: neither a boot line nor a covering file's byte count survives to be read, so there is nothing
+#: for the free-pool arithmetic to divide by. Every value committed so far is an `int` — five boot
+#: lines of 844,969 tokens, six of 840,330, and four covering-rotation byte counts (10,485,956,
+#: 10,485,800 and 10,485,845 twice), each read while the covering file was still on the tape — and
+#: `agent-llm-primary.log*` is a 10-deep byte rotation whose measured mean cadence at the
+#: #5086 capture was 36.56 h, so a clearing day registered days after its window can arrive with
+#: its covering file already rolled off: registrable, but never priceable. `_with_pool` returns
+#: such a day's extract untouched and `_gap_events` yields NO churn events for it, which is the
+#: silence §10 already publishes for a `pool_tokens: null` day. It is NOT a denominator, so a node
+#: that reads this table for a SIZE must keep the sentinel out of its arithmetic. No day is
+#: registered with it yet, and `test_the_pool_pin_has_three_arms_and_only_the_unnamed_one_raises`
+#: pins all three arms and what the churn walk does with the third.
+NO_BOOT_POOL_NOT_MEASURABLE = "not-measurable"
+
 #: The rotation facts behind the 2026-12-11 entry, separated from the arithmetic value so a node
 #: can assert the provenance without re-deriving it and so the value cannot be confused with a
 #: pool. Measured on the live tape at 2026-12-12 by #5155: `wc -c` and the mtime (the tape's own
@@ -1607,6 +1622,10 @@ def _with_pool(ex: dict) -> dict:
         # #5155: the day registers the rotation facts that prove its covering file carries no boot
         # line, which is not a pool size. Returning the extract untouched keeps `pool_tokens`
         # empty, so the churn arm stays unmeasured rather than measured against a byte count.
+        # #5311: that promise holds only because `_gap_events` returns no events for an EMPTY pool
+        # — as proposed it was false on this, the only path that reaches it, where the walk raised
+        # `ValueError: max() iterable argument is empty`. A day whose covering rotation cannot be
+        # priced at all registers with `NO_BOOT_POOL_NOT_MEASURABLE` and takes exactly this arm.
         return ex
     pinned = dict(ex)
     pinned["pool_tokens"] = [NO_BOOT_POOL[day]]
@@ -1630,6 +1649,17 @@ def _gap_events(ex: dict, gate: float) -> list[dict]:
     """
     ex = _with_pool(ex)
     samples = ex["kv_samples"]
+    if not ex["pool_tokens"]:
+        # #5311: the not-measurable arm of `_with_pool` hands the extract back with `pool_tokens`
+        # STILL empty, because that day's covering rotation proves there is no boot line to read a
+        # size from — so there is no denominator, and this walk has no churn figure to give. That
+        # is the silence §10 already publishes for a `pool_tokens: null` day, so the walk yields no
+        # events rather than dividing by nothing. It is not a silent pass: an unnamed no-boot day
+        # still raises in `_with_pool` before reaching here, and every day that DOES carry a
+        # denominator still runs the arithmetic and the closing comparison below. Emptiness, not
+        # `== []`, because `_with_pool`'s own router at the top is truthiness: an extract whose
+        # `pool_tokens` is `None` reaches this line too, and `max(None)` fails a second way.
+        return []
     # `derive` takes the largest pool a window carries, which makes its churn count a
     # lower bound on a window spanning a restart into a smaller cache. Same denominator here,
     # so the assert at the bottom of this walk still compares like with like.
@@ -14746,3 +14776,184 @@ def test_the_two_new_rotation_provenance_dicts_agree_with_each_other_and_quote_n
     assert a["bytes"] != NO_BOOT_POOL["2026-12-15"], (
         "both generations of covering rotation priced at one byte count: 2026-12-15's covering "
         "file is the predecessor of these two days'")
+
+
+def test_the_pool_pin_has_three_arms_and_only_the_unnamed_one_raises(cfg, monkeypatch):
+    """Every arm of `_with_pool`, and what the free-pool churn walk does with the third one.
+
+    A third arm has existed, dead, since #5155 — every `NO_BOOT_POOL` value committed is an `int`,
+    so no day ever reached it — and as proposed it was not enough either: `_gap_events` took
+    `max(ex["pool_tokens"])` unguarded, so an extract the not-measurable arm returns untouched
+    raised `ValueError: max() iterable argument is empty`. The failure changed colour, it did not
+    go away. An arm is only honest once the walk can consume it, so each arm is exercised here
+    against a tracked extract's own traffic with its pool withheld — the misses and the status rows
+    are the real script's output, never hand-built:
+
+    (a) an extract that measured its own pool  -> returned untouched;
+    (b) a day named with an int denominator    -> that exact number, and the walk still yields the
+                                                 events the same traffic produced;
+    (c) a day named as not-measurable          -> the pool stays empty and the walk yields NO
+                                                 events instead of raising: the silence §10
+                                                 already publishes for `pool_tokens: null`;
+    (d) a day absent from the table            -> still raises, naming that day.
+
+    (d) is what makes (a)-(c) safe: a future no-boot day is refused, not priced from a neighbour —
+    the positive control for that refusal lives inside
+    `test_the_tenth_pinned_pool_is_a_committed_boot_line_too`, and this arm is here because arms
+    that pass are only safe beside an arm that refuses. (b) is the control that keeps (c) from
+    being vacuous: identical traffic yields events when a denominator exists, so the empty answer
+    in (c) is attributable to the missing denominator and not to the fixture. (c) is exercised
+    twice, on an empty list and on `None`, because `_with_pool`'s own router is truthiness and
+    `max(None)` fails a third way.
+    """
+    gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
+
+    # The newest extract whose window the script actually measured a pool in: the tracked family's
+    # newest entries are the no-boot days, whose `pool_tokens` is empty by definition, and an empty
+    # one would make arm (a) vacuous.
+    real = None
+    for path in reversed(_tracked_extracts()):
+        cand = json.loads(path.read_text(encoding="utf-8"))
+        if cand.get("pool_tokens"):
+            real = cand
+            break
+    assert real is not None, (
+        "no tracked extract carries a measured pool, so arm (a) has nothing to pass through")
+    day = real["window"][0]
+
+    # The additivity the sentinel arm was asked to leave alone: the fifteen committed pins keep
+    # their values, and none of them is the sentinel — which pins that naming a day with it is
+    # still a future, separate act and that no day with a denominator was re-priced to reach here.
+    assert sorted(NO_BOOT_POOL.values()) == sorted(
+        [844969] * 5 + [840330] * 6 + [10_485_956, 10_485_800, 10_485_845, 10_485_845]), (
+        f"the committed pool pins moved to {sorted(NO_BOOT_POOL.values())}: this is the rail that "
+        "says the sentinel arm was added WITHOUT re-pricing a day. Widen it only by registering a "
+        "day with its own provenance, never by editing a number that is already there")
+    assert all(isinstance(v, int) for v in NO_BOOT_POOL.values()), (
+        "a day is now registered with a non-int pin, which is the arm this node exercises by "
+        "monkeypatch — move the registration into its own node with its rotation facts")
+
+    # (a) the script measured this day's pool: the helper must not touch it.
+    assert _with_pool(real) is real, (
+        "an extract with a measured pool was rewritten; the helper exists only for no-boot days")
+
+    stripped = {**real, "pool_tokens": []}          # the day's traffic, its pool withheld
+    with monkeypatch.context() as mp:
+        # (b) named with a denominator: the synthesised pool is exactly the number named.
+        mp.setitem(NO_BOOT_POOL, day, 1_000)
+        pinned = _with_pool(stripped)
+        assert pinned["pool_tokens"] == [1_000], (
+            f"the named day was handed {pinned['pool_tokens']}, not the 1,000 the table names "
+            "for it — the pin is not reaching the extract it is supposed to price")
+        assert _gap_events(pinned, gate), (
+            "this extract's own traffic yields no churn event even WITH a denominator, so the "
+            "empty answer in arm (c) would prove nothing about the missing denominator")
+
+        # (c) named as not-measurable: nothing is invented, and the walk yields no events.
+        mp.setitem(NO_BOOT_POOL, day, NO_BOOT_POOL_NOT_MEASURABLE)
+        silent = _with_pool(stripped)
+        assert silent["pool_tokens"] == [], (
+            "the not-measurable arm invented a denominator, which is the guess it exists to refuse")
+        assert _gap_events(silent, gate) == [], (
+            "the churn walk divided on a day with no denominator; it must yield no events, which "
+            "is the silence §10 publishes for a `pool_tokens: null` day")
+
+        # (c') the same day with `pool_tokens: None`. The walk's guard reads emptiness rather than
+        # comparing to `[]` because `_with_pool` routes on truthiness, so this extract reaches the
+        # same line and `max(None)` raises a TypeError rather than a ValueError.
+        nulled = _with_pool({**real, "pool_tokens": None})
+        assert not nulled["pool_tokens"], (
+            "the not-measurable arm invented a denominator for a null pool")
+        assert _gap_events(nulled, gate) == [], (
+            "the churn walk reached max() on a None pool; an emptiness guard has to cover it and "
+            "not just the empty list")
+
+        # (d) unnamed: the guard keeps its teeth and names the day it refuses.
+        mp.delitem(NO_BOOT_POOL, day)
+        unnameable = {**stripped, "window": ("2099-01-01", "2099-01-02")}
+        try:
+            _with_pool(unnameable)
+        except KeyError as exc:
+            assert "2099-01-01" in str(exc), (
+                f"the refusal did not name the day it refused: {exc}")
+        else:
+            raise AssertionError(
+                "a no-boot day absent from NO_BOOT_POOL was priced silently, which is the failure "
+                "this table exists to prevent")
+
+
+def test_the_new_arm_blinds_no_pool_priced_day_and_its_churn_figures_still_run(cfg):
+    """The guard sits ABOVE `pool = max(ex["pool_tokens"])`, so the measured path has to be shown
+    still running: two byte-count-priced no-boot days must return their event counts and still be
+    compared against `derive`'s aggregate, exactly as they do at the round's base.
+
+    2026-12-16 and 2026-12-15 are the family's most exposed entries for that check: their traffic
+    is real, their denominator is a covering rotation's byte count rather than a token count, and
+    the assert at the bottom of `_gap_events` is the only thing tying this walk's per-event churn
+    rule to the script's own aggregate — the new arm must not become a way to skip that tie.
+    """
+    gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
+    raws = {}
+    for p in _tracked_extracts():
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        raws[raw["window"][0]] = raw
+    for day, n_events in (("2026-12-16", 29), ("2026-12-15", 20)):
+        raw = raws[day]
+        assert raw["pool_tokens"] == [], (
+            f"{day}'s extract now carries a measured pool of its own, so this node is grading "
+            "somebody else's case")
+        assert isinstance(NO_BOOT_POOL[day], int), (
+            f"{day} is no longer priced by an int pin, so {n_events} is no longer the count a "
+            "denominator produces for it")
+        ev = _gap_events(raw, gate)
+        assert len(ev) == n_events, (
+            f"{day}'s churn walk returns {len(ev)} events, not the {n_events} its committed pin "
+            "returns at this head — the new arm swallowed a priced day")
+        # The closing comparison `_gap_events` makes internally, made visible from outside: both
+        # operands are derive's aggregates over the SAME priced extract, and the churn half of
+        # them is a number, not the null a pool-less day publishes.
+        d = W.derive(_with_pool(raw), gate=gate)
+        assert d["misses_with_gap"] == len(ev), (
+            f"{day}: derive reports {d['misses_with_gap']} gap-joined misses against the walk's "
+            f"{len(ev)}, so the assert at the bottom of that walk is not the comparison here")
+        assert d["misses_gap_churned_free_pool"] == sum(1 for e in ev if e["churn"]) and \
+            d["misses_gap_churned_free_pool"] is not None, (
+            f"{day}: the churn aggregate is {d['misses_gap_churned_free_pool']!r} against the "
+            "walk's own churn tally, so the free-pool arithmetic did not run for a day the table "
+            "prices")
+
+
+def test_a_sentinel_priced_day_leaves_the_qualifying_day_list_untouched(cfg, monkeypatch):
+    """The cross-day half: one pool-less day must not redden the nodes that grade the OTHER days.
+
+    `_qualifying` walks EVERY tracked extract through `_gap_events`, so before the guard a single
+    sentinel-priced day raised inside every node that derives the counted-day evidence set — the
+    same blast radius an unnamed day had, one layer down. This re-points a real tracked no-boot day
+    at the sentinel and asserts the derived set does not move by one day. The day chosen is priced
+    by an int at this head and walks a non-empty event list with it, so the arm is not vacuous:
+    something really is taken away from that day's walk, and the set still holds. Its exact event
+    count is pinned by `test_the_new_arm_blinds_no_pool_priced_day_and_its_churn_figures_still_run`,
+    not restated here.
+    """
+    gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
+    before = _qualifying_days(gate)
+    assert before == COUNTED_DAYS, (
+        f"_qualifying_days derives {before}, which is not the evidence set §10 pins, so this arm "
+        "has no fixed point to hold")
+    priced = json.loads(
+        (ROOT / "tests" / "fixtures" / "vllm_prefix_miss_2026-12-16.json")
+        .read_text(encoding="utf-8"))
+    assert priced["window"][0] in NO_BOOT_POOL and isinstance(NO_BOOT_POOL[priced["window"][0]],
+                                                             int), (
+        "2026-12-16 is no longer an int-priced no-boot day, so this arm is no longer taking a "
+        "denominator away from a day that had one")
+    assert _gap_events(priced, gate), (
+        "2026-12-16's walk yields no events even WITH its committed pin, so the empty answer below "
+        "would prove nothing about the sentinel")
+    with monkeypatch.context() as mp:
+        mp.setitem(NO_BOOT_POOL, priced["window"][0], NO_BOOT_POOL_NOT_MEASURABLE)
+        assert _gap_events(priced, gate) == [], (
+            "the sentinel did not silence the day it prices, so this arm is not testing the arm")
+        assert _qualifying_days(gate) == before, (
+            "a pool-less day reddened the nodes grading every other day: re-pointing one tracked "
+            "day at the sentinel changed the counted-day evidence set")
