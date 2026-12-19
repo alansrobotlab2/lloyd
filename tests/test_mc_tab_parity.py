@@ -680,22 +680,71 @@ def test_the_name_skip_changes_no_output(tmp_path, monkeypatch):
 # the `workers/queue.py` ban in tests/test_egress_window_unit.py) the cites are
 # retired to construct names and the tracked corpus is held to none. The
 # record prefixes are that ban's: a frozen corpus the cites are evidence inside.
+#
+# That commit retired TWO spellings and, until #5309, only one had a reader: the
+# joined cite, and the bare continuation — the file named in a sentence and then
+# a list of backticked line numbers. The unguarded spelling is what let three
+# stale cites sit in `architecture/mission-control.md` through three re-points
+# while this node kept reporting a clean tree, so both now go through the one
+# walker below: the record exemptions and the positive controls cover each of
+# them exactly as they cover the joined form.
 
 _LAYOUT_CITE_RECORD_ROOTS = ("eval/baselines", "eval/iv",
                              "eval/cross_engine_disagreement_arm1", "tests/fixtures")
 #: Assembled from parts, because this file is inside the corpus it polices: the
 #: literal file name, a colon and a digit may not appear together anywhere in it.
 _LAYOUT_CITE = re.compile("Layout" + r"\.tsx" + ":" + r"[0-9]")
-#: The line number the positive control cites, so the reader is shown non-vacuous.
+#: A mention of the file, with or without its directory and with or without a
+#: digit glued on — what arms the bare arm below. A joined cite matches here
+#: too, and a line either arm reports is reported once.
+_LAYOUT_CITE_MENTION = re.compile("Layout" + r"\.tsx")
+#: One backticked line number written bare: the continuation token, assembled
+#: from parts for the same reason as _LAYOUT_CITE — its literal may not sit in
+#: the file that polices it either.
+_LAYOUT_CITE_BARE_TOKEN = "`" + ":" + r"[0-9]{2,4}" + "`"
+#: The continuation shape: two or more of those tokens separated by nothing but
+#: commas (or `and`/`or`) — in prose, a parenthesised list that reads
+#: (:404, :541, :562) with each number backticked. TWO, not one, because an
+#: isolated backticked colon-and-digits token in this corpus is a port
+#: (`:5173`, `:8080`) and a sentence naming this file sits near those routinely:
+#: the list is the cite, a lone token is not, and
+#: `test_the_layout_citation_reader_stays_silent_on_ports_and_constructs` holds
+#: that line.
+_LAYOUT_CITE_BARE_LIST = re.compile(
+    _LAYOUT_CITE_BARE_TOKEN
+    + r"(?:\s*(?:,|and|or)\s*" + _LAYOUT_CITE_BARE_TOKEN + r")+")
+#: Lines, counted from a mention, that a following list may be wrapped across:
+#: the mention's own line plus three. The prose that hid the stale cites put the
+#: list on the line after the file was named, so a same-line-only reader is as
+#: blind as the joined pattern was.
+_LAYOUT_CITE_BARE_WINDOW = 4
+#: The line number the positive controls cite, so the reader is shown non-vacuous.
 _SYNTHETIC_LAYOUT_LINE = 999
 
 
 def _numeric_layout_citations(root: Path) -> list[str]:
+    """Every numeric citation of the layout file the tracked tree holds, both spellings.
+
+    One reader for the two forms #3041 retired: the joined cite, and the bare
+    continuation — a mention of the file and then a list of backticked line
+    numbers, on that line or within the next few. The record roots are exempt
+    from both arms, and a line either arm reports is reported once. Each hit is
+    `rel:line: text`, because a failure that names only a count is a failure the
+    next reader has to go and find.
+    """
     import subprocess
 
     out = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
                          capture_output=True, text=True, check=True).stdout
     hits: list[str] = []
+    seen: set[tuple[str, int]] = set()
+
+    def _record(rel: str, lines: list[str], n: int) -> None:
+        if (rel, n) in seen:
+            return
+        seen.add((rel, n))
+        hits.append(f"{rel}:{n}: {lines[n - 1].strip()[:100]}")
+
     for rel in sorted(p for p in out.split("\0") if p):
         if any(rel == ex or rel.startswith(ex + "/") for ex in _LAYOUT_CITE_RECORD_ROOTS):
             continue
@@ -703,9 +752,16 @@ def _numeric_layout_citations(root: Path) -> list[str]:
         if not path.is_file() or path.is_symlink():
             continue
         text = path.read_bytes().decode("utf-8", "ignore")
-        for n, line in enumerate(text.splitlines(), 1):
+        lines = text.splitlines()
+        for n, line in enumerate(lines, 1):
             if _LAYOUT_CITE.search(line):
-                hits.append(f"{rel}:{n}: {line.strip()[:100]}")
+                _record(rel, lines, n)
+            if not _LAYOUT_CITE_MENTION.search(line):
+                continue
+            window = "\n".join(lines[n - 1:n - 1 + _LAYOUT_CITE_BARE_WINDOW])
+            found = _LAYOUT_CITE_BARE_LIST.search(window)
+            if found:
+                _record(rel, lines, n + window[:found.start()].count("\n"))
     return hits
 
 
@@ -733,3 +789,101 @@ def test_the_layout_citation_reader_reddens_on_a_synthetic_cite(tmp_path):
     hits = _numeric_layout_citations(tmp_path)
     assert hits == [f"architecture/doc.md:1: the map sits at "
                     f"`web/src/components/Layout.tsx:{_SYNTHETIC_LAYOUT_LINE}`"], hits
+
+
+#: The bare continuation in the prose shape that hid the stale cites: the file
+#: named, then the list of numbers on the following line. Assembled at runtime
+#: because the token's literal may not sit in this file any more than the joined
+#: one may — the corpus node reads this file's own source — and it stays free of
+#: both spellings for exactly that reason.
+_BARE_LAYOUT_DOC = (
+    "the three sticky mounts live in `web/src/components/Layout.tsx` and\n"
+    "deliberately kept mounted there "
+    f"(`:{_SYNTHETIC_LAYOUT_LINE - 2}`, `:{_SYNTHETIC_LAYOUT_LINE - 1}`, "
+    f"`:{_SYNTHETIC_LAYOUT_LINE}`) so Monaco survives a tab switch\n")
+#: The list is wrapped onto the second line, so that is the line the reader must
+#: blame — the mention is on the first, the numbers are on the second.
+_BARE_LAYOUT_DOC_HIT_LINE = 2
+
+
+def _bare_layout_hit(rel: str) -> str:
+    """What the reader must report for ``_BARE_LAYOUT_DOC`` staged at ``rel``."""
+    listed = _BARE_LAYOUT_DOC.splitlines()[_BARE_LAYOUT_DOC_HIT_LINE - 1]
+    return f"{rel}:{_BARE_LAYOUT_DOC_HIT_LINE}: {listed[:100]}"
+
+
+def _stage_tracked_tree(root: Path, rel_to_text: dict[str, str]) -> None:
+    """Write and ``git add`` a throwaway tracked tree, so the reader sees it as one."""
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for rel, text in rel_to_text.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+
+
+def test_the_layout_citation_reader_reddens_on_a_bare_line_list(tmp_path):
+    """#5309 clause 1: the bare continuation reddens the reader on its own.
+
+    Staged tree whose only numeric cite of the file is the list shape — the file
+    named, then backticked numbers in a parenthesised enumeration — and no joined
+    spelling anywhere in it. The joined arm is asserted blind to that text, so
+    the expected hit can only come from the bare arm: revert that arm and this
+    node fails with zero hits, which is the non-vacuity proof #3041's own control
+    could not give, since it planted only the joined form.
+    """
+    _stage_tracked_tree(tmp_path, {"architecture/doc.md": _BARE_LAYOUT_DOC,
+                                   "web/src/components/Layout.tsx":
+                                       "export const PAGES: Record = {};\n"})
+    assert not _LAYOUT_CITE.search(_BARE_LAYOUT_DOC), (
+        "the staged tree was meant to hold no joined spelling, so a hit here "
+        "would not prove the bare arm is wired")
+    assert _LAYOUT_CITE_MENTION.search(_BARE_LAYOUT_DOC), (
+        "the staged tree must name the file, or it tests nothing about the arm")
+    hits = _numeric_layout_citations(tmp_path)
+    assert hits == [_bare_layout_hit("architecture/doc.md")], hits
+
+
+def test_the_layout_bare_cite_is_exempt_exactly_where_the_joined_one_is(tmp_path):
+    """#5309 clause 2: one exemption list, both spellings.
+
+    The identical prose planted twice: once under a record root, once outside it.
+    A record-root copy is evidence frozen inside a corpus the cites describe, for
+    both spellings or for neither — so the reported set must name only the copy
+    outside, and the planted line must be reported when it moves out.
+    """
+    _stage_tracked_tree(tmp_path, {
+        "tests/fixtures/rec.md": _BARE_LAYOUT_DOC,
+        "docs/prose.md": _BARE_LAYOUT_DOC,
+    })
+    hits = _numeric_layout_citations(tmp_path)
+    assert hits == [_bare_layout_hit("docs/prose.md")], (
+        "the bare form must be exempt under a record root and reported outside it, "
+        "the way the joined form already is")
+
+
+def test_the_layout_citation_reader_stays_silent_on_ports_and_constructs(tmp_path):
+    """#5309 clause 3: a port beside the file name is not a cite, and neither is a construct.
+
+    The false positive the bare arm must survive, taken from the real prose: a
+    page whose sentences name the layout file and, nearby, carry backticked
+    colon-and-digits tokens that are ports, one parenthesised alone, plus the
+    construct names the ban tells people to write instead. None of it is an
+    enumeration of line numbers, so the reader reports nothing — and the moment
+    the same page does enumerate them, it is the cite the reader exists for.
+    """
+    _stage_tracked_tree(tmp_path, {
+        "architecture/mission-control.md": (
+            "The dev server runs on `:5173`, which proxies `/api` to the backend on "
+            "`:8080`, that direction and not the other.\n"
+            "The map is `const PAGES` in `web/src/components/Layout.tsx`; the sticky "
+            "panes are the `ideEverActive` and `memoryEverActive` effects.\n"
+            "Vite listens on `:5173` (the backend never does, on `:8080` either) and "
+            "nothing here cites a line.\n"),
+    })
+    hits = _numeric_layout_citations(tmp_path)
+    assert hits == [], (
+        "the bare arm flagged prose that cites no line: a port, or a construct name, "
+        "is not a numeric citation of the layout file")
