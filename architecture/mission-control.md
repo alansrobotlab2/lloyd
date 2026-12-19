@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, frontend, dashboard]
 type: reference
 status: implemented
-date: 2026-11-19
+date: 2026-12-19
 ---
 
 # Mission Control
@@ -58,8 +58,9 @@ parsed none of it. It parses the map now: the keys must satisfy
 constant — `STICKY_PAGES = {chat, ide, memory}` in the test file itself, not in
 `Layout.tsx` — because those three tabs are
 absent from the map on purpose: they are mounted elsewhere in `Layout.tsx` and
-deliberately kept mounted there (`:404`, `:541`, `:562`) so Monaco, the LiveKit
-room and the memory graph survive a tab switch. A fourth sticky tab has to be
+deliberately kept mounted there — the desktop chat header, the `ideEverActive`
+IDE pane and the `memoryEverActive` memory pane — so Monaco, the LiveKit room
+and the memory graph survive a tab switch. A fourth sticky tab has to be
 declared in that constant *and* really mounted — the same test refuses a
 declaration with no `page === '<name>'` guard behind it. Folding the three
 into `PAGES` with their sticky wrappers, so the map alone is render truth and
@@ -69,7 +70,7 @@ the exception list can go away, is the follow-on this item leaves to a person.
 
 The `dashboard` tab is first in the sidebar and the desktop landing tab.
 One endpoint rather than one per panel, because the page is open all day —
-eight requests per tick times however many tabs are open is real load on a box
+twelve requests per tick times however many tabs are open is real load on a box
 whose job is holding a 262k-token KV cache steady — and `DashboardPage` polls
 it every `POLL_MS` (2 s). Sections are gathered concurrently and **degrade
 independently**: a wedged supervisord turns one panel into an error string and
@@ -96,7 +97,7 @@ table are one fact a run can re-measure.
 | `autonomy` | `~/obsidian/autonomy/*.md` frontmatter + the pool's in-flight `scheduled-task` jobs |
 | `backlog` | `~/obsidian/backlog/*.md` frontmatter |
 | `automod` | `app/routers/dashboard.py::_automod` — the loop's scorecard (`scripts/automod/scorecard.py`) over the last 7 days plus its live round state, cached at `_SCORECARD_TTL_S`; the land train's `pending_restart` rides on it OUTSIDE the cache (§ "Pending restarts and the chat drain") |
-| `network` | `agent_mcp/egress.py::network_report` — where `http_fetch`/`http_request`/`http_search`/`browser_navigate` went over 7 days, per destination and per scope (#628; the table is `egress_events` in `workers.db`) |
+| `network` | `agent_mcp/egress.py::network_report` — where `http_fetch`/`http_request`/`http_search`/`browser_navigate` went over 7 days, per destination, per scope and per via (#628; the table is `egress_events` in `workers.db`, which since #4044 also carries the Bash arm's `via: bash_proxy` rows — read them separately, because `total`/`per_destination`/`per_scope`/`would_deny` cover only the four guarded tools, and an env-var proxy never sees Node's `fetch`, a Go binary or a raw TCP connect) |
 | `usage` | `usage_store` |
 
 Rules that keep the endpoint honest:
@@ -542,9 +543,11 @@ render time.
 
 `_is_private_host` was defined on 2026-04-11 and called from nowhere until
 2026-09-09 (`b7e2f69`, "wire the SSRF guard that was never called"). #278's
-acceptance required that the check at `agent_mcp/browser.py:147` be "intact",
-its triage verdict called that line the only network-shaped code in the
-module, and the test written to satisfy both asserted the predicate returned
+acceptance required that the `_is_private_host` call site in
+`agent_mcp/browser.py` be "intact" at the line number it named — the predicate
+itself moved to `agent_mcp/egress.py` under #2584, so no line here resolves to
+it any more — and its triage verdict called that line the only network-shaped
+code in the module, and the test written to satisfy both asserted the predicate returned
 the right booleans. All three statements were true and none of them was about
 a guard. **An acceptance criterion that names a symbol at a line number
 certifies only that the symbol is still there.**
@@ -707,6 +710,28 @@ steady 60 fps.
 
 ## Review log
 
+- 2026-12-19 — **stale, corrected in place.** Re-checked the tab lists, the
+  twelve `_gather` sections with their TTLs and bounds, the drain hold, the
+  browser guard section, the peer gate and the Memory graph constants against
+  `fbf75f7b`; `/api/workers/health` and `/api/autonomy/health` both returned
+  `window_clamped_to_hours` and `oldest_input` as `null`, so the 7-day figures
+  really span 7 days. What had moved: the dashboard's per-panel counterfactual
+  still read *eight* requests per tick two lines above a table this file states
+  has twelve sections and `tests/test_dashboard_doc_claims.py` grades as twelve;
+  the `network` section gained the Bash egress arm and `per_via` (#4044, #4294),
+  whose point is that the headline counts cover only the four guarded tools; the
+  three sticky mounts were still cited by three bare line numbers into
+  `Layout.tsx`, which #3041 retires by ruling and its reader cannot see because
+  the pattern wants the digit glued to the filename (filed #5309); and the line
+  number #278's acceptance named in `agent_mcp/browser.py` is
+  `_is_loopback_host`'s docstring now, not the private-host check.
+  Holding: the 17-tab `Page` union with 16 sidebar buttons, 14 `PAGES` keys and
+  the 3 sticky tabs, `SESSION_SCAN_CEILING` 400 with `_RECENT_KEPT` 8 and
+  `_RECENT_SHOWN` 2, the 10 s / 60 s TTLs and `_cached_swr`, `POLL_MS` 2000, the
+  2.5 s drain poll under a 10-minute hold, the six activity kinds,
+  `_LIVE_MIN_INTERVAL_S` and `_LIVE_IDLE_POLL_S`, the 3 s `active-procs` poll,
+  `DEFAULT_TRUSTED_NETWORKS` with `PRE_AUTH_PATHS`, `MIN_PINNED_SHARE`, and the
+  `GraphPage` "Coming soon" stub.
 - 2026-11-19 — **current, corrected in place.** Re-checked the paths, counts,
   cadences, config keys and routes against `a638b1a2` and the live `:8080`
   routes: `/api/workers/health` and `/api/autonomy/health` both returned
