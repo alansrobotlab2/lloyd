@@ -11,7 +11,7 @@ summary: 'Skill system: SKILL.md procedures in ~/obsidian/skills/, the four surf
   that read them (prompt index, turn-start injector, dispatch-time deliverer, vault-round
   loader), and the phantom-tool gate.'
 type: reference
-date: '2026-11-19'
+date: '2026-12-19'
 status: implemented
 
 ---
@@ -178,7 +178,7 @@ would read as "call something to load these"; what actually happens is surface
 
 `include_skills_index` defaults to `True` and every production caller takes the
 default (`app/routers/turn_options.py::build_turn_options`, the one builder
-for chat, ambient, flush and voice turns since P13.4, and `app/autonomy.py:5512`). The `False` branch is for tests
+for chat, ambient, flush and voice turns since P13.4, and `app/autonomy.py:5819`). The `False` branch is for tests
 that assert on the rest of the prompt.
 
 **A quarantined skill is excluded from the index, and that is not cosmetic.**
@@ -188,7 +188,7 @@ walker's `agent_mcp.skills.is_quarantined_skill_file`
 once. It drops anything whose frontmatter
 `status:` is in `_QUARANTINE_STATUSES` (`agent_mcp/skills.py:88`) — `inactive`,
 `archived`, `disabled`, `retired`, `quarantined`. The vocabulary is **imported
-from `agent_mcp.skills`** (`:248`) rather than restated, and the fallback that
+from `agent_mcp.skills`** (`:248` is that module's `skill_roots`; `iter_active_skills` arrives with it at the top of `app/prompt_builder.py`, and the set is never restated here), and the fallback that
 used to sit beside the import is **gone**: the `try/except` wrapper and its
 hardcoded set were deleted, because a fallback that silently re-derived the
 roots and re-spelled the set was a second definition nothing could see taking
@@ -309,11 +309,11 @@ carrying the matched `SKILL.md`, and the model re-issues the call informed.
 
 **`is_error=False` is the entire point of the second outcome.** The same
 intercept expressed as a deny comes back `is_error=True` and is booked into
-`tool_errors` (`run_task` at `app/autonomy.py:5814`, reported at `:5866`) — the very
+`tool_errors` (`run_task` at `app/autonomy.py:5631` appends those results, and reports the count at `:6306`) — the very
 number this feature exists to improve, so a deny would make the fleet look
 sicker exactly where it is being taught something.
 `HookRegistry.fire_pre_tool_use` recognises
-`skillDeliver` alongside `deny` (`app/harness/hooks.py:269`) and `app/harness/loop.py:3004`
+`skillDeliver` alongside `deny` (`app/harness/hooks.py:269`) and `app/harness/loop.py:3065`
 renders it, in the same shape as the synthetic `ToolSearch` result above it.
 
 **A deny beats a deliver regardless of registration order.** The walk holds a
@@ -332,7 +332,7 @@ sync `post_message`, the other route without it, is deleted (P13.6).
 `tests/test_task_subagent_skill_dispatch.py` pins the subagent install and
 `tests/unit/test_skill_dispatch.py` the one-install shape of the builder.
 
-Three rules ship (`DISPATCH_RULES`, `app/harness/skill_dispatch.py:117`), ordered so
+Three rules ship (`DISPATCH_RULES`, `app/harness/skill_dispatch.py:116`), ordered so
 the specific protocol precedes the general one that also describes it:
 
 | skill | trigger |
@@ -393,7 +393,7 @@ under `Follow the skill instructions below` (`app/autonomy.py:3882`).
 
 A task with neither is unrunnable, and says so once per task id rather than
 silently dead-lettering: `hold_reason` (`app/autonomy.py:3617`) reports it as
-`"no skill"`, and both fields are in `_parse_task_file`'s `fallback_fields` (`:155`), so a
+`"no skill"`, and both fields are in `_parse_task_file`'s `fallback_fields` (`:165`), so a
 task file that needed the degraded parser does not lose its skill binding.
 
 A slug resolves through `agent_mcp.skills.find_active_skill` over every configured
@@ -404,8 +404,8 @@ path-valued `skill_path` is still read as given.
 
 ## The MCP tools
 
-Two, both read-only (`agent_mcp/annotations.py:55`), both served by the
-`skills` module inside the lloyd-mcp aggregator (`agent_mcp/main.py:176`,
+Two, both read-only (`agent_mcp/annotations.py:57`), both served by the
+`skills` module inside the lloyd-mcp aggregator (`agent_mcp/main.py:178`,
 where its tools are spliced into `TOOLS`; the module itself is imported at the head of that file):
 
 - **`skills_search(query, max_results=10)`** — ranked by the same `_score_skill`
@@ -482,8 +482,8 @@ Two gates now, deliberately at different cadences:
   and `config.yaml` for never existing. The module fixture also used to
   `pytest.skip` on an empty walk while a round's `tests` rung runs with `HOME`
   pointed at the round home (`_child_env(isolate_home=True)`,
-  called at `scripts/automod/gate.py:_run_suite:3779`, and
-  `scripts/automod/worktree.py:ensure_round_home:104` keeps the vault out of it), so
+  called at `scripts/automod/gate.py:_run_suite:4295`, and
+  `scripts/automod/worktree.py:ensure_round_home:100` keeps the vault out of it), so
   a fence that scanned nothing could still report a pass; an empty walk on the live
   checkout now fails outright (`_checked_skill_files`), skipping only in a worktree —
   the other half of #4362, closed on the same diff.
@@ -542,7 +542,7 @@ literals — `PHANTOM_EXEMPT` (`scripts/skill_lint.py:392`) and
 different checks may each decide to exempt a skill; what #4363 added is that each
 one is now bounded by the corpus of the gate that reads it, by
 `test_neither_phantom_exemption_set_outlives_the_corpus`, which extends to these
-two the same bound `AGENT_MENTION_EXEMPT` has had since `:357-380`. That bound is
+two the same bound `AGENT_MENTION_EXEMPT` has had, one entry per walked skill. That bound is
 what removed the seventh name: a plugin-authoring skill retired under
 `skills/.archived/`, which both walks skip (`.`-prefixed directories), so its
 entry shielded nothing while staying ready to re-grant the exemption to whatever
@@ -560,7 +560,10 @@ no quarantine rule, so its weekly total counted retired skills the model can no
 longer reach and never saw a second configured root. Narrowing the set is only
 admissible because every finding is computed from the same walked records: a live
 skill with a DEAD frontmatter or a PHANTOM_TOOL reference is still reported, and the
-report now names the roots it scanned. Eleven rows: nine over the skill file —
+report now names the roots it scanned. The table is whatever `render_report`'s
+`rows` list in `scripts/skill_lint.py` holds, and this page enumerates that list
+rather than owning a count of it; measured 2026-12-19 it is fifteen rows, thirteen
+over the skill file —
 DEAD (unparseable
 frontmatter, or description *and* tags both empty — the live scorer would
 return 0 for any query), MISSING_DESC, DRIFT (description is output-framed
@@ -573,7 +576,15 @@ never excusable through `KNOWN_ABSENT_SCRIPTS`, which is dated debt for the cita
 class only), INJECTION_PATTERN (body instructs acting on
 remotely hosted instructions or pipes remote content into a shell, #677), and
 DEAD_SYSTEMD_UNIT (a `systemctl` command names a unit living in neither the
-repo's `agent-services/systemd/` nor the user tree, #1580). "Advisory"
+repo's `agent-services/systemd/` nor the user tree, #1580) — plus four rows this page
+had never named, each landed after the 2026-11-20 pass: LINE_CITE (#4875, a source
+cited by line number, whose ban is not a test but a vault-land refusal through
+`skill_line_cite_errors` at `scripts/automod/vault_round.py:3152`, wired into the
+validated-bucket error chain beside `run_citation_errors`), LINE_CITE_STALE (an exemption naming a cite
+its file no longer holds, so the keep became a false claim in the ban's own list),
+BAD_INTERPOLATION (#4419, a `\(...)` literal that re-opens itself) and SCOPED_SKILL
+(#4965, an `ends_when` that already passes or cannot be evaluated — report-only by
+ruling, so its gate is that the bucket exists and cannot go silent). "Advisory"
 describes this script, not the class: MISSING_SCRIPT, INJECTION_PATTERN and
 DEAD_SYSTEMD_UNIT each also have a hard gate in the suite.
 
@@ -816,39 +827,29 @@ no tool set `isError`.
 
 ## Review log
 
-- 2026-11-20 — **#4374: the sweep gained the one arm that reads inside the clip.** This
-  page enumerated nine categories and stopped; `DESCRIPTION` (P5) had been a tenth row
-  all along and still only asked *how long* a description is. A description whose
-  when-to-use clause sits past the clip therefore had no instrument: `check_description_drift`
-  passes any ≤10-character opener, so it flagged 0 of the rendered-clipped set, and moving a
-  trigger from character 1780 to character 20 changed no count anywhere. The new
-  `BURIED_TRIGGER` row fires on the conjunction of three arms — the renderer granted the
-  skill a description line, the folded description exceeds `max_description_chars`, and no
-  `TRIGGER_WORDS` word appears inside the first `max_description_chars` characters. Measured
-  2026-11-20 from the main checkout: **20 firing of 69 rendered-clipped, and 19 of those 20
-  carry no `TRIGGER_WORDS` word anywhere** — exactly one is a pure reorder away and the rest
-  need a clause authored, which is #4373's blocked case, so the row is never read as "should be
-  0". The denominator is granted by `_skill_rank_counts()`'s daily rank table, so membership
-  moves day to day and a round's worktree, which has no rank file of its own, reads a different
-  cut (the same code answered 22 of 62 there the same afternoon); the instrument is
-  `buried_trigger_context`'s denominators, not any count quoted here. Two properties the row
-  depends on are pinned by `tests/test_skill_lint_clip_ordering.py`: membership comes from
-  `_skills_index_lines()` and not from a length proxy, because `DESCRIPTION` counted **191**
-  clipped rows that day against **69** rendered lines — a length-only arm convicts about three
-  times the population the model half-sees, and every extra row is name-only, its text never
-  shown; and the cap is never
-  re-declared locally, because a second copy of the number is how the nightly and the prompt
-  start disagreeing about who is cut. The count publishes its own denominators in
-  `buried_trigger_context` — `index_described`, `rendered_clipped`, `clause_free`,
-  `descriptions_on` — because a bare 0 here is ambiguous four ways at once, and the same node
-  pair proves non-vacuity (the same description, trigger moved from 172 to 0, count 1 then 0).
-  Corrected: "Nine categories" → eleven rows, and the two index rows are now described where
-  the trust column is, since one of them is `mostly` and the page's trust paragraph had never
-  mentioned it.
-- 2026-11-19 — **stale.** Four claims the 2026-11-09 work invalidated under its own nose, plus 18 drifted `file:line` refs. *The index's cost:* this page said the quarantine alias "pays the walker's real front-matter parse for every skill on every prompt build" while a line above it said front matter is parsed once per file version — `_frontmatter_of` (`agent_mcp/skills.py:201`, mtime+size) settles it in the cache's favour. *Where skills live:* it still called `SKILLS_DIRS` "the pair the code ships" and the index walk "both canonical roots" two sections after recording that 2026-11-09 deleted the second built-in root; the walker answers **one** root here. *The MCP tool:* `skills_search` was described as "ranked over name, description, tags and body", the exact promise #4028 deleted from the tool description because `require_metadata_hit` makes a body-only match unreachable — and `skills.search_embed_rerank: true` has re-ordered its results by the same cosine since 2026-11-10 (hit@1 0.481 → 0.722, `eval/measurements/skills-search-embed-2026-11-10.md`), which this page did not mention at all. *The front matter table* credited the scorer with reading `category`; `_skill_token_sets` builds four sets and category is not one of them. Pseudo-queries re-worded: the generator, the path and the eval exist and only `skills.pseudo_queries.enabled` is absent. Filed #4362 (the hard phantom-tool gate walks a hardcoded root pair that is empty under a round's isolated `$HOME`, so it `pytest.skip`s instead of checking — the fence the page calls "the hard one" and "in every round's `tests` rung" is vacuous on a gate run), #4363 (the two exemption sets are unreconciled literals, bounded by nothing, one member already archived; prior art #1522 closed on measuring them equal rather than wiring the check), #4364 (`prompt_builder.SKILLS_DIRS` is a dead alias bound to `None`, shadowing the walker's real name).
-
-- 2026-11-09 — **architecture and code review of discovery and retrieval.** Findings and what landed: (1) the index's usage rank scanned every event log inline in the synchronous prompt build — 13.2 s on the event loop once per UTC day per process — now a background refresh with a persisted rank, and the scan skips stale files and unrelated lines (~2 s); (2) the rank counted worker traffic (97% of offers), so descriptions went to task-bound skills — it now counts chat sessions; (3) `skills.index.chat_scope: discoverable` drops the 53 task-bound skills from chat prompts behind one `skills_search` line — measured and kept off (`scoped` changed nothing, `no_index` lost the right skill on 3 of 51 turns; `eval/measurements/skills-index-scope-2026-11-09.md`); (4) chat turns re-order lexical offers by an embedding cosine (hit@1 0.510 → 0.686, `eval/measurements/skill-embed-fusion-2026-11-09.md`); (5) vault landings enforce a growth-only authoring contract (description present and within the index clip, body under 12,000 chars); (6) `find_active_skill` closes a `../` traversal in `skills_read`, `/api/skill-content` and the autonomy loader and brings quarantine to autonomy, one loaded-skill cache serves prefetch and `skills_search`, front matter is parsed once per file version, the never-existing `~/lloyd/skills` root is gone, and plan mode pins its playbook instead of steering the scorer with synthetic tokens.
-
-- 2026-10-20 — **drift pass.** Library counts (194/189/193) and the named five `status: archived` skills are **removed rather than re-transcribed**, per this page's own 2026-10-07 ruling that no library count is quoted here; the archived set and the advertised count are grep/`GET /api/skills` re-derivations and had drifted (measured 2026-10-20: 210 live dirs, 201 advertised, 9 `status: archived`). *The index* was the biggest stale section: `skills.index.descriptions` has been **on** since 2026-09-25 (P5 desc_push eval), so the index renders a header + one line per skill with usage-rank-granted, 12,000-char-budget descriptions inside the `<available_skills>` wrap — no longer the "names only, 189 / 4,028 chars" line. `_is_quarantined_skill` is now an **alias** of the walker's `is_quarantined_skill_file` and the ImportError fallback with its hardcoded quarantine set this doc still described has been **deliberately deleted** (a test now asserts `prompt_builder` holds no second list); the check pays the real front-matter parse per skill per build, killing the "2,000-char head read" sentence. `skill_lint` reports **nine** categories (MISSING_SCRIPT, INJECTION_PATTERN #677, DEAD_SYSTEMD_UNIT #1580 added) and DUPLICATE's trust cell derives per run (#2451). The Mission Control tab counts through the walker, not around it. ~20 drifted `file:line` refs re-pointed (`autonomy.py` grew ~3× since the last pass: e.g. `:1651→:4635`, `:1838→:4937`); the "no skill" resolution, `_load_skill_content:2818`, `_parse_frontmatter:96`, `_load_skills_index:1258`, `log_prompt_size:73`, thresholds/weights, the seven phantom-tool exemptions, the config-key-absent dispatch state and tasks #70/#83's schedules all re-verified true. Filed #3074 (`_load_skill_content`'s comment promises a slug fall-through its `return None` does not take).
-
-- 2026-09-21 — **one walker.** #1294: the five independent `iterdir()`s over the skill directories (prompt index, MCP discovery, `/api/skills`, the Mission Control tab count, `skill_lint`) collapsed onto `agent_mcp.skills.iter_active_skills`, which owns dot-skip + `_QUARANTINE_STATUSES` + first-root-wins, and `SKILLS_DIRS` now absorbs `config.yaml skills.directories` so the config key steers every surface instead of two. Rewrote *Where skills live*, *The Skills page* and *skill_lint* above; the "three separate definitions" paragraph and the route's "reports the on-disk count (194)" claim are gone with the code they described. Measured over the live vault after the change: prompt index, route, tab count and `skill_lint`'s total all 189, 54 rows carrying an empty `category` rather than vanishing. The route's `metadata.hermes`/`metadata.openclaw` fallback was deleted, not null-guarded, and a live-vault test pins why. Counts and line references had drifted wholesale: 194 skills on disk / 189 advertised, not "191 active", and five live-directory skills do carry `status: archived`, so quarantine is not the unused lever this doc claimed. Refreshed ~25 drifted `file:line` refs (`prompt_builder`, `prefetch`, `agent_mcp/skills`, `autonomy`, `vault_round`, `config.yaml`), corrected the DUPLICATE lint threshold to its two-threshold form, and rewrote the vault-route loader clause — `skill_load_defect` replaced the `_load_skill`-is-None check on 2026-09-19, which is what had made retirement unlandable (#777). Filed #1292 (`/api/skills` ignores quarantine and re-parses front matter itself), #1293 (three SkillsPage POSTs hit unregistered routes), #1294 (five independent walks over the skill dirs, only two apply quarantine); appended a re-verification to #750 (deliverer installed on one route only).
+- 2026-12-19 — **stale.** The mechanisms all still run and the config state is exactly as
+  described (`skills.index.descriptions: true`, budget 12,000, clip 100, `chat_scope` absent
+  = `all`, `embed_fusion` on at weight 2 / k 16 / 200 ms, `search_embed_rerank: true`,
+  `pseudo_queries.enabled` and `harness.skill_dispatch.enabled` both absent, three
+  `DISPATCH_RULES`, six `PHANTOM_EXEMPT` names, eight `recall_floor` slugs, tasks #70 weekly
+  and #83 daily), so the drift is in the citations and in one count. Ten drifted `file:line`
+  refs are re-pointed in place and two bare ones are de-numbered: the `include_skills_index`
+  caller (5512 sat on an unrelated comment, and no `include_skills_index` appears in
+  `app/autonomy.py` at all),
+  `_parse_task_file`'s `fallback_fields`, `run_task`'s definition, the `skillDeliver` renderer
+  in `app/harness/loop.py`, `DISPATCH_RULES`, the read-only annotation set, the aggregator's
+  `MODULES` splice, `gate.py`'s `_run_suite` isolated-`$HOME` call and `worktree.py`'s
+  `ensure_round_home`. The quarantine-vocabulary pointer is re-worded rather than re-numbered:
+  the bare span there resolves against `agent_mcp/skills.py`, whose line 248 is `skill_roots`,
+  so the sentence now says that plainly and names `app/prompt_builder.py` for the import
+  without a number. The `AGENT_MENTION_EXEMPT` bound lost its range for the same reason: the
+  span pointed at the sibling-fold machinery, not at the bound, and the bound is already named
+  by its test. One caution for the next pass here: the corpus of unnamed anchors that
+  `tests/test_architecture_coverage_doc_claims.py` caps sat at exactly its
+  `NAMED_SYMBOL_UNNAMED_CEILING` at this head, and that same file pins each doc's
+  continuation pair, so a correction that merely ADDS a numbered pointer — or deletes one —
+  reddens calls for reasons nothing in the diff explains. A new pointer needs the construct
+  named beside it, and a re-point should replace an existing numbered cite in place. The count that went wrong is the lint table's: `render_report`
+  now holds fifteen rows, and the four this page omitted (LINE_CITE, LINE_CITE_STALE,
+  BAD_INTERPOLATION, SCOPED_SKILL) all arrived inside the last 30 days of `skill_lint` commits
+  — the second time that hand-carried number has drifted, which is #5320.
