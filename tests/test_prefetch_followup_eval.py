@@ -434,12 +434,14 @@ PLURAL_COMMAND = "eval/run_prefetch_followup_eval.py --arms raw,focus"
 SINGULAR_COMMAND = "eval/run_prefetch_followup_eval.py --arm raw,focus"
 
 
-def _off_ships_comment() -> str:
+def _switch_ships_comment() -> str:
     """The comment block above `followup_focus_legs_enabled`, joined into one string.
 
     `app/prefetch.py` owns the switch, and its block is the prose a person editing the
-    code reads: it says the arm ships OFF until this A/B is recorded and prints the
-    deciding command in parentheses. Grading the whole file would let any other comment
+    code reads: it says which way the arm ships and prints the deciding command in
+    parentheses. #5326 turned the shipped value from OFF to ON, so what this reader is
+    about is the block's job — state the shipped value and print the command — not the
+    word `OFF`; it asserts the ON wording below. Grading the whole file would let any other comment
     that mentions the runner satisfy a `contains` assert while that block stayed broken,
     so the unit is the block — walked back from the `def` over the two blank lines it
     owns and then over contiguous comment lines, the way
@@ -466,13 +468,13 @@ def _off_ships_comment() -> str:
         "has been cut down or detached from its function and the reader of the switch is "
         "no longer the one this node grades")
     joined = " ".join(body)
-    assert "ships OFF" in joined, (
-        "the block above the switch is not the OFF-ships explanation this node is about — "
-        "the asserts below would be grading some other comment")
+    assert "ships ON" in joined, (
+        "the block above the switch is not the shipped-status explanation this node is "
+        "about — the asserts below would be grading some other comment")
     return joined
 
 
-def test_the_off_ships_comment_prints_a_command_its_own_runner_accepts(monkeypatch):
+def test_the_switch_ships_comment_prints_a_command_its_own_runner_accepts(monkeypatch):
     """#4394 clause 3: the file that owns the switch must not print a command line that
     exits 2.
 
@@ -480,8 +482,11 @@ def test_the_off_ships_comment_prints_a_command_its_own_runner_accepts(monkeypat
     `eval/run_prefetch_followup_eval.py --arms raw,focus`. The runner declares the
     singular (`ap.add_argument("--arm", dest="arms", ...)`), so that copy-paste is an
     argparse exit 2 and no numbers — which is the whole cost of the bug: not a wrong
-    number, no number, on the one measurement standing between an off-by-default
-    retrieval arm and a decision about it.
+    number, no number, on the one measurement standing between a retrieval arm and a
+    decision about it. That decision has since been made and the block now says the arm
+    ships ON (#5326), which changes the block's prose and not the command it must print:
+    a reader holding the ON comment still has to be able to re-run the A/B that decided
+    it, and the command that re-runs it is the same one.
 
     The flag is checked at the boundary that decides it, not by grepping the declaration:
     `fu.main` is called with both spellings, so the plural must be refused with exit code
@@ -495,9 +500,9 @@ def test_the_off_ships_comment_prints_a_command_its_own_runner_accepts(monkeypat
     assert PLURAL_COMMAND.split()[1] not in src, (
         "the bare plural flag is back in the file that owns the switch")
 
-    block = _off_ships_comment()
+    block = _switch_ships_comment()
     assert SINGULAR_COMMAND in block, (
-        f"the OFF-ships block no longer prints the command that decides the arm: "
+        f"the block over the switch no longer prints the command that re-runs its A/B: "
         f"{block[-220:]}…")
 
     with pytest.raises(SystemExit) as plural:
@@ -514,3 +519,64 @@ def test_the_off_ships_comment_prints_a_command_its_own_runner_accepts(monkeypat
     rc = fu.main(["--arm", "raw,focus", "--dry-run", "--gold", str(GOLD),
                   "--ids", "qmd-daemon-other-one"])
     assert rc == 0, "the exact command the comment prints did not run clean"
+
+
+# ── #5326: --json is how a later reader gets the per-case rows, and it printed none ──
+
+def test_the_json_mode_emits_rows_over_a_leg_return_that_holds_a_path(monkeypatch,
+                                                                      capsys):
+    """#5326: `--arm raw,focus --json` exited 1 with 0 bytes on stdout.
+
+    A row's `skills_returned` is deliberately the RAW leg return — see
+    `test_the_skills_must_be_empty_measure_reads_the_raw_return_not_the_names` — and
+    production's skills leg hands back `(score, skill_dict)` pairs whose dict carries the
+    skill's `SKILL.md` as a `PosixPath`. `json.dumps` refuses that, so the machine-readable
+    mode died with `TypeError: Object of type PosixPath is not JSON serializable` while the
+    same command without `--json` ran to completion. That is why the 2026-11-27 A/B left no
+    per-case rows anywhere on disk, and why the measurement file says a later reader cannot
+    re-derive one case's hit: the flag that would have written them was the one that
+    crashed.
+
+    Reproduced here through the runner's own leg-function seam, so no fact store and no
+    skill inventory are opened — the same `default_*_fn` seam the stubbed runner test above
+    relies on. The first half pins the crash mechanism on the row shape; the second half
+    runs `main` in `--json` mode and requires a parseable payload with rows for both arms,
+    which is what an owed-check job reads.
+    """
+    import json
+
+    path = Path("skills") / "youtube-transcript" / "SKILL.md"
+    monkeypatch.setattr(fu, "default_facts_fn", lambda: (lambda q: ["<facts>stub</facts>"]))
+    monkeypatch.setattr(
+        fu, "default_skills_fn",
+        lambda: (lambda q, sid: [(0.9, {"name": "youtube-transcript", "md": path})]))
+    # The runner scores only the facts and skills legs (`run_case` reads just those two),
+    # so these two stubs are the whole store surface a real run touches.
+
+    case = next(c for c in fu.load_cases(GOLD) if c.id == "qmd-daemon-other-one")
+    # The `raw` arm, because it needs no focus object to reach the same row shape; the
+    # `--json` run below exercises both arms through `run_arms`, which builds focus.
+    row = fu.run_case(case, "raw")
+    assert any(isinstance(item[1].get("md"), Path)
+               for item in row["skills_returned"]), (
+        "the row no longer carries a PosixPath, so the crash below cannot be reproduced "
+        "and the json fix is being graded against a shape the runner cannot produce")
+    with pytest.raises(TypeError):
+        json.dumps({"rows": [row]})
+    assert path.name in json.dumps({"rows": [row]}, indent=2, default=str), (
+        "`default=str` is not what stringifies this row, so the runner's json mode would "
+        "still die on it")
+
+    monkeypatch.setattr(sys, "argv", ["run_prefetch_followup_eval.py", "--arm",
+                                      "raw,focus", "--gold", str(GOLD), "--ids",
+                                      case.id, "--json"])
+    assert fu.main() == 0, "--json exited non-zero; the mode that gets rows is broken"
+    payload = json.loads(capsys.readouterr().out)
+    assert {r["arm"] for r in payload["rows"]} == {"raw", "focus"}, (
+        "the json payload did not carry both arms, so a reader cannot A/B it")
+    assert any("skills_returned" in r for r in payload["rows"]), (
+        "the json payload dropped the skills leg's raw return, hiding the field rather "
+        "than serialising it")
+    assert "summary" in payload and payload["summary"], (
+        "the json payload carried rows but no summary, so the rates the table prints are "
+        "still only on stdout")

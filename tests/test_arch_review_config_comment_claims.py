@@ -198,9 +198,11 @@ def _sentence_naming(token: str) -> str:
 
 def test_the_stale_claims_are_gone_from_config():
     """Nothing in `STALE_PHRASES` appears anywhere in the raw file: the two rail
-    claims and #4394's command. The first is the pre-#709 allow-list; the second is
+    claims, #4394's command and #5325's unrun-A/B claim — four literals in three
+    groups. The first is the pre-#709 allow-list; the second is
     pre-#3338; the third is `--arms raw,focus`, a command line the runner cannot
-    parse. All three are banned file-wide rather than pinned out of one block,
+    parse; the fourth is a run described as one that has not happened. All four are
+    banned file-wide rather than pinned out of one block,
     because the rot this file exists for is a comment that drifted away from the code
     it names and nothing noticed: a re-wording that keeps the claim in another
     sentence is the same bug, and a command that moved blocks is still a command a
@@ -322,15 +324,38 @@ def _followup_block() -> str:
     return joined
 
 
+#: The two fragments the block over the switch ended with until #5326 adopted the arm:
+#: an admission that the ruling had not been made, and the false shipped value that
+#: admission explained. Block-scoped (unlike `STALE_PHRASES`, which is a file-wide ban),
+#: because a comment elsewhere may legitimately say a ruling is still owed.
+_UNMADE_RULING_CLAIMS = (
+    "the ship-or-not ruling was never made",
+    "which is why this still ships",
+)
+
+#: What the block says instead, as the one wording this file grades. Pinned literally so
+#: a block that quietly goes back to silence about the decision cannot pass by naming
+#: the command and the numbers alone.
+ADOPTED_DECISION_CLAUSE = "the key is therefore ON"
+
+
+def _unmade_ruling_claims(block: str) -> list[str]:
+    """Which "the decision is still owed" fragments a block carries. Out of the node for
+    the reason every other ban here has a helper: the ban and its control must be one
+    code path.
+    """
+    return [s for s in _UNMADE_RULING_CLAIMS if s in block]
+
+
 def test_the_followup_block_names_the_command_the_runner_accepts():
-    """#4394 clause 1, positive half: the block over `focus_legs: false` prints the
-    command that actually runs.
+    """#4394 clause 1, positive half: the block over `focus_legs: true` prints the
+    command that re-runs the A/B behind it.
 
     Banning the wrong string is only half of it — the reader of this block is being
-    told what to run to decide an off-by-default retrieval experiment, so the block
-    must carry `eval/run_prefetch_followup_eval.py --arm raw,focus` contiguously, the
-    way it can be copied, and must not carry the plural form of it. The flag itself is
-    the runner's to own; tests/test_prefetch_followup_eval.py asks its parser, and
+    told what to run to check a retrieval experiment that is now shipped on, so the
+    block must carry `eval/run_prefetch_followup_eval.py --arm raw,focus` contiguously,
+    the way it can be copied, and must not carry the plural form of it. The flag itself
+    is the runner's to own; tests/test_prefetch_followup_eval.py asks its parser, and
     `app/prefetch.py`'s copy of the same command is pinned there.
     """
     block = _followup_block()
@@ -341,22 +366,28 @@ def test_the_followup_block_names_the_command_the_runner_accepts():
 
 
 def test_the_followup_block_says_the_a_b_ran_and_names_its_numbers():
-    """#5325 clause 2, positive half: the block over an off-by-default arm has to say
+    """#5325 clause 2, positive half: the block over a shipped-on arm has to say
     what is known about it, not merely stop lying.
 
     The ban in clause 1 is not enough on its own — a block that went silent about the
     experiment would pass it while leaving the person holding the switch with no
-    reason for the shipped `false` and no idea where to look. So the block must carry
+    reason for the shipped value and no idea where to look. So the block must carry
     the date the A/B ran, the two target rates it came back with, and the file that
     holds them. The four figures are asserted as the ledger writes them, because a
     block that named a date and no numbers would let a later reader re-run the A/B
     without knowing what it was meant to reproduce.
+
+    #5326 added the half that only becomes meaningful once the arm ships on: the block
+    states the decision, so the two fragments that used to admit it had not been made
+    are banned here (and checked against the sentence they were written for), and the
+    one wording that replaces them is required. A flipped key under a comment that still
+    says the ruling is owed is the same #5325 defect wearing the other sign.
     """
     block = _followup_block()
     assert "the A/B is not run yet" not in block, block[:200] + "…"
     assert "2026-11-27" in block, (
         "the block over `focus_legs:` does not date the A/B, so a reader cannot tell "
-        "whether the shipped false predates or postdates the run")
+        "whether the shipped value predates or postdates the run")
     assert "#4296" in block, (
         "the block does not name where the run came from, which is the only route from "
         "the switch to the rule the numbers are judged against")
@@ -364,6 +395,32 @@ def test_the_followup_block_says_the_a_b_ran_and_names_its_numbers():
         assert figure in block, (
             f"the block no longer carries {figure}, so it no longer states that the "
             f"focus arm finished ahead on BOTH target rates: {block[:200]}…")
+
+    # #5326: the key is now ON, so the block must carry the decision and must stop
+    # carrying the two fragments that explained the shipped `false`. A flipped key under
+    # a comment that still says the ruling is owed is the #5325 defect wearing the other
+    # sign, and neither the figures nor the command would notice — hence both halves.
+    assert _unmade_ruling_claims(block) == [], (
+        "the block over a key that ships ON still admits the ruling was never made, "
+        f"which is what the shipped value is now contradicted by: "
+        f"{_unmade_ruling_claims(block)}")
+    assert ADOPTED_DECISION_CLAUSE in block, (
+        "the block no longer states the decision it is shipping on, so a reader holding "
+        f"the switch cannot tell an adopted arm from an undecided one: {block[:200]}…")
+
+    # Control for both halves, against the block as it stood before #5326 — written out
+    # verbatim because the point is that this wording WAS in the file. Without it a
+    # re-wording could quietly empty the tuple or pick a clause nothing else says.
+    old_block = (
+        "That rule is satisfied on the recorded numbers, yet the ship-or-not ruling was "
+        "never made, which is why this still ships false and why the ruling is owed to "
+        "#4296's owed-check rather than assumed here.")
+    assert _unmade_ruling_claims(old_block) == list(_UNMADE_RULING_CLAIMS), (
+        "the banned fragments no longer match the block they were written to catch, so "
+        "this ban has stopped meaning anything")
+    assert ADOPTED_DECISION_CLAUSE not in old_block, (
+        "the required adopted-decision clause is already in the pre-#5326 wording, so it "
+        "does not distinguish a ruled arm from an unruled one")
 
 
 def test_the_followup_block_s_pointers_resolve():

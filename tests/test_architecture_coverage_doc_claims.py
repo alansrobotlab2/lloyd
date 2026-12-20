@@ -19622,7 +19622,20 @@ def test_the_guard_s_line_cited_anchors_survive_the_count_being_stripped():
 #: the line that states the switch's shipped value. One block carries it, and the
 #: uniqueness assert below is what keeps this node grading one decision rather than
 #: whichever sentence happens to mention the arm.
-_FOCUS_LEGS_ANCHOR = "followup.focus_legs: false"
+_FOCUS_LEGS_ANCHOR = "followup.focus_legs: true"
+
+#: The two sentences `df15ea313` wrote about the deciding numbers, and which its own
+#: child `a729e8df` falsified by writing the artifact: that the file "has still never
+#: been written (re-checked 2026-12-20)" and that the numbers "exist only as an
+#: owed-settled ledger row on a closed item". Both were false the moment they were
+#: published — the file is in the tree — and the arm has since been adopted, so a page
+#: that carries either is reporting a decision nobody has still to make. Listed as
+#: fragments, not whole sentences, because the bullet around them is meant to be
+#: re-wordable.
+_FOCUS_LEGS_UNRECORDED_CLAIMS = (
+    "has still never been written",
+    "owed-settled ledger row on a closed item",
+)
 
 #: What the page used to assert about the deciding command: that `config.yaml` names the
 #: plural and the runner takes the singular. Both halves were true when written — #4394
@@ -19661,6 +19674,14 @@ def _stale_flag_claims(claim: str) -> list[str]:
     return [s for s in _FOCUS_LEGS_FLAG_MISSTATEMENTS if s in claim]
 
 
+def _focus_legs_unrecorded_claims(claim: str) -> list[str]:
+    """Which falsified "those numbers were never written down" claims a block carries.
+    Same shape as `_stale_flag_claims`, and for the same reason: the ban and its control
+    below are one code path, so a renamed fragment cannot quietly retire the check.
+    """
+    return [s for s in _FOCUS_LEGS_UNRECORDED_CLAIMS if s in claim]
+
+
 def test_the_subliminal_page_names_the_command_that_decides_the_followup_arm():
     """#4394 clause 5: the page's `focus_legs` bullet states the deciding command and
     stops reporting a mismatch that has been fixed.
@@ -19668,10 +19689,13 @@ def test_the_subliminal_page_names_the_command_that_decides_the_followup_arm():
     `7ec93dd1` landed this bullet saying the command `config.yaml` names for the A/B
     (`--arms`) is not the flag the runner takes (`--arm`). That was the true state of the
     tree when it was written and is the state #4394 removed: `config.yaml`'s
-    `followup.focus_legs` block and `app/prefetch.py`'s OFF-ships comment now both print
+    `followup.focus_legs` block and `app/prefetch.py`'s switch comment now both print
     `--arm`, so the sentence had to go or the page would be documenting a broken command
     line nobody can now find. What stays is the part that is still a decision rather than
     a bug report: the command that decides, and #4296 as the item that owns the ruling.
+    #5326 then added the other half of what the block owes: the arm was adopted on those
+    numbers, so the bullet states the shipped `true`, says it was adopted, and carries no
+    claim that the artifact was ever missing.
 
     Graded the way this file's header asks. The extracted block is unique and non-empty;
     it still names the command, so the fix cannot be done by deleting the passage; the
@@ -19690,6 +19714,20 @@ def test_the_subliminal_page_names_the_command_that_decides_the_followup_arm():
         f"the page re-published a retired claim about this flag: "
         f"{_stale_flag_claims(claim)}")
 
+    # #5326: the arm is decided, so the block states which way and says on what. An
+    # anchor that survives a flip while the sentence around it reverts to `false` would
+    # keep this node green over the page claiming the opposite of `config.yaml`.
+    assert "followup.focus_legs: true" in claim, (
+        "the block no longer states the shipped value the anchor is set on, so a reader "
+        f"of this bullet cannot tell which way the switch is set: {claim[:180]}…")
+    assert "adopted" in claim, (
+        "the block no longer says the shipped `true` is an adoption of a ruling, which is "
+        "the only reason the page may state the value as decided")
+    assert _focus_legs_unrecorded_claims(claim) == [], (
+        f"the page re-published a claim that the deciding numbers were never written "
+        f"down, which `a729e8df` falsified by writing the artifact: "
+        f"{_focus_legs_unrecorded_claims(claim)}")
+
     old_sentence = (
         "It is off in config.yaml (followup.focus_legs: false) and its A/B is unrecorded "
         "as of 2026-11-20 — the decision sits with #4296, and the command the "
@@ -19698,6 +19736,19 @@ def test_the_subliminal_page_names_the_command_that_decides_the_followup_arm():
     assert _stale_flag_claims(old_sentence) == list(_FOCUS_LEGS_FLAG_MISSTATEMENTS), (
         "the banned fragments no longer match the sentence they were written to catch, so "
         "this node would pass over the very wording it exists to retire")
+
+    # The control for the #5326 ban: the block as `df15ea313` actually shipped it, fed to
+    # the same helper. Written here verbatim because the whole point is that this wording
+    # was in the page and was wrong.
+    old_unrecorded_block = (
+        "It is **off** in config.yaml (followup.focus_legs: false), and the promised "
+        "eval/measurements/prefetch-followup-<date>.md has still never been written "
+        "(re-checked 2026-12-20), so the deciding numbers exist only as an owed-settled "
+        "ledger row on a closed item.")
+    assert _focus_legs_unrecorded_claims(old_unrecorded_block) == list(
+        _FOCUS_LEGS_UNRECORDED_CLAIMS), (
+        "the unrecorded-claim fragments no longer match the block they were written to "
+        "catch, so the ban above has stopped meaning anything")
 
 
 # ── #4259: the #3009 header cites its pins by node name, never by line ───────

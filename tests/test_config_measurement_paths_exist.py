@@ -23,10 +23,11 @@ is the control beside it.
 
 The last two nodes pin the artifact #5325 published, because publishing the numbers is
 what the config comment's pointer was for: the four recorded figures, the run's
-provenance, the adoption rule they are judged against, and the decision status — the
-last of which is deliberately that the arm still ships `false` with the ruling owed.
-This file measures the promise, not the arm: no node here re-runs the A/B or asserts
-which way it should go.
+provenance, the adoption rule they are judged against, and the decision status. #5325
+wrote that status as "still ships `false`, ruling owed" and these nodes pinned it that
+way; #5326 ruled on the numbers and turned the key, so the same nodes now pin an adoption
+— with the bound the adoption came with. What this file does not do is decide the arm:
+no node here re-runs the A/B or asserts which way the key should go.
 """
 
 from __future__ import annotations
@@ -182,15 +183,23 @@ def test_the_followup_measurement_carries_the_four_recorded_figures():
 
 
 def test_the_followup_measurement_records_provenance_the_rule_and_the_open_decision():
-    """#5325 clause 1, provenance half: a reader can tell where the numbers came from,
-    what they were to be judged against, and that no one has judged them yet.
+    """#5325 clause 1, provenance half: a reader can tell where the numbers came from
+    and what they were to be judged against; #5326 clause 5, status half: that the
+    judgement has been made, on what, and with what bound on it.
 
     The provenance tokens are the ones that make the numbers checkable rather than
     merely quoted — the commit they were run at, the date, the runner with the flag it
-    accepts, the item whose ledger holds the source row, and the fact that this file is
-    a transcription rather than a re-run. The status line is the part most likely to go
-    stale: it says the arm ships `false` and the ruling is owed, and if the owed-check
-    job ever flips the key it must rewrite this line in the same commit.
+    accepts, the item whose ledger holds the source row, and the fact that the
+    2026-11-27 figures are a transcription rather than a re-run. The status line is the
+    part most likely to go stale, and #5325 said so: it used to say the arm ships
+    `false` and the ruling is owed, and that if anyone ever flipped the key they must
+    rewrite this line in the same commit. #5326 did flip it and did rewrite it, so what
+    this node now requires of that line is the adoption itself — that the key ships
+    `true`, that a named re-run made the ruling and not the commit that published the
+    figures as OWED, and the vacuity bound beside it. A bare `owed` was the old match
+    and it is gone deliberately: the file still owes three things at its foot, so a
+    substring that loose would have kept passing over a status line that quietly went
+    back to "not decided".
     """
     text = _followup_measurement()
     for token, why in (
@@ -202,10 +211,16 @@ def test_the_followup_measurement_records_provenance_the_rule_and_the_open_decis
          "the ledger row these figures were transcribed from"),
         ("byte-identical", "the reproducibility of the two runs"),
         ("Transcription, not a re-run",
-         "that this file is a back-transcription and not fresh evidence"),
+         "that the 2026-11-27 figures are a back-transcription and not fresh evidence"),
         ("no must-be-empty case got worse", "the adoption rule's third clause"),
-        ("still ships `false`", "the current decision status"),
-        ("owed", "that the ruling is still owed"),
+        ("Decision status: ADOPTED", "the current decision status"),
+        ("ships `true`", "the value the key now ships"),
+        ("The re-run that adopted it",
+         "that a named fresh run, not the table above, made the ruling"),
+        ("not `a729e8dfe`",
+         "that the commit recording this ruling as OWED is not its provenance"),
+        ("passed vacuously at this n",
+         "the bound that the rule's third clause could not be falsified at 0/2 and 0/1"),
     ):
         assert token in text, (
             f"{FOLLOWUP_MEASUREMENT.name} is missing {token} — {why}")

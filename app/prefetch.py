@@ -584,17 +584,23 @@ def _get_session_focus(session_id: str | None) -> SessionFocus | None:
 # on a follow-up; it comes back wrong, and there is no score floor between the
 # match and the rendered `<facts>` block (`_search_fact_records`).
 #
-# The switch below is the experiment, and it ships OFF: until the A/B over
-# `eval/prefetch_followup_queries.yaml` is recorded
-# (`eval/run_prefetch_followup_eval.py --arm raw,focus`), a turn sends exactly
-# the query strings it sends today.
+# The switch below is the experiment, and it ships ON: the A/B over
+# `eval/prefetch_followup_queries.yaml` ran on 2026-11-27
+# (`eval/run_prefetch_followup_eval.py --arm raw,focus`), was re-run on 2026-12-20 with
+# the same table, and `config.yaml` turns the arm on on the strength of it — the
+# figures, the adoption rule and the bound on that rule's third clause are in
+# `eval/measurements/prefetch-followup-2026-11-27.md`. The default below stays False, so
+# a config that never mentions the key still sends exactly the query strings it sent
+# before the arm existed.
 
 
 def followup_focus_legs_enabled() -> bool:
     """`prefetch.followup.focus_legs` (#4032). Default, failure and junk: False.
 
-    Fail-closed on purpose — this is an unmeasured experiment on the retrieval
-    path, so a typo in `config.yaml` must not silently turn it on.
+    Fail-closed on purpose. The arm is measured and `config.yaml` ships it on
+    (#4296's rule, `eval/measurements/prefetch-followup-2026-11-27.md`), but the
+    default here is what a config that never mentions the key gets, and a typo in
+    `config.yaml` must not silently change what the facts and skills legs search.
     """
     try:
         from app.config import CONFIG
@@ -611,8 +617,9 @@ def followup_focus_legs_enabled() -> bool:
 def _facts_skills_query(text: str, focus: SessionFocus | None) -> str:
     """The query the facts and skills legs search for this turn (#4032).
 
-    With `prefetch.followup.focus_legs` off — the shipped default — this returns
-    `text` unchanged, so the query strings a turn sends are exactly today's.
+    With the key off — the default in this file, though `config.yaml` ships it on
+    (#4296's rule) — this returns `text` unchanged, so a config that never mentions
+    the key sends exactly the query strings it sent before the arm existed.
     With it on, a follow-up of fewer than `FOLLOWUP_MAX_CONTENT_WORDS` content
     words gets `focus.enrich_query(text)`: the prior-turn keywords and topics the
     vault legs already search. A message with no focus tracker to ask, or one
@@ -1756,9 +1763,11 @@ def _prefetch_run(text: str, ambient_entries: list, notes: list,
     tracker arrives already resolved from `_prefetch_prepare`, which is why the
     turn's identity had to be threaded this far rather than re-read here.
     """
-    # The query the facts and skills legs search (#4032). `text` on every turn
-    # until `prefetch.followup.focus_legs` is turned on and the turn is a short
-    # follow-up, so the strings below are byte-identical to today's by default.
+    # The query the facts and skills legs search (#4032). `config.yaml` ships
+    # `prefetch.followup.focus_legs` ON, so a short follow-up gets the focus-enriched
+    # query here and every other turn gets `text`. So does every turn under a config that
+    # omits the key, because this module's own default is False — which is what makes the
+    # shipped ON safe to read: the file decides it, not an absent key.
     leg_query = _facts_skills_query(text, focus)
     query_tokens = _query_tokens(leg_query)
 

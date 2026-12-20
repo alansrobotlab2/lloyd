@@ -23,18 +23,21 @@ are named by file, not by count: `tests/test_session_queue.py` and
 `tests/test_ambient_prefetch_retention.py` and `tests/test_session_doc_claims.py`
 over this page's own sentences, and the ambient cases in `tests/test_prefetch.py`.
 Re-measured 2026-11-12 by `--collect-only -q` on each file — collected nodes, not
-passing ones, so the figure ages rather than reassures (only the
-`tests/test_prefetch.py` figure has been re-measured since, on 2026-11-20):
+passing ones, so the figure ages rather than reassures (the
+`tests/test_prefetch.py` figure was re-measured on 2026-12-20, when #5326 shipped the
+follow-up focus arm and added the shipped-config leg the four-file total below does not
+count):
 `tests/test_session_queue.py` 20, `tests/test_active_session_resolution.py` 5,
 `tests/test_ambient_prefetch_retention.py` 16,
 `tests/test_session_doc_claims.py` 15 (56 across those four), and
-`tests/test_prefetch.py` 119 — three arrived with #4392, which pinned that the injected
+`tests/test_prefetch.py` 120 — three arrived with #4392, which pinned that the injected
 leg asks the daemon for both architecture corpora under the deployed `both`, that the
 names come from `agent_mcp.vault`'s one export, and that the ask stays scope-restricted
 on the wire; nine arrived with #4393, which gave the task-ref `#`
 arm a right boundary and a 6-digit budget; six arrived with #4032, which pinned which query the
-facts and skills legs receive on a short follow-up under the off-by-default
-`prefetch.followup.focus_legs` key; four had arrived with #3081, the subliminal `notes`
+facts and skills legs receive on a short follow-up under the code-default-off
+`prefetch.followup.focus_legs` key (shipped ON by #5326, which is why the shipped value and
+this module's default are no longer the same thing); four had arrived with #3081, the subliminal `notes`
 badge for `<next-session-notes>` and the guards around it, and three more with
 #3471, which made a badge require its marker to open a line (and one with the 2026-11-09 skills review's plan-mode pin). Those five are the
 mechanism's surface, and

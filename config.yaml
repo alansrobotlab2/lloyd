@@ -1993,15 +1993,20 @@ prefetch:
   # facts 0/3=0.00 -> 2/3=0.67 and skills 8/9=0.89 -> 9/9=1.00, with every
   # must-be-empty case reaching the same outcome in both arms — and
   # eval/measurements/prefetch-followup-2026-11-27.md holds those figures beside the
-  # adoption rule they are judged against. That rule is satisfied on the recorded
-  # numbers, yet the ship-or-not ruling was never made, which is why this still ships
-  # false and why the ruling is owed to #4296's owed-check rather than assumed here.
+  # adoption rule they are judged against. That rule is satisfied on those figures, the
+  # A/B was re-run on 2026-12-20 and came back with the same table, and the key is
+  # therefore ON — the ruling and the bound on it are recorded in that file's Decision
+  # status line, not left owed. The bound is real: the rule's third clause ("no
+  # must-be-empty case got worse") is unfalsifiable at this n, because both arms earned
+  # 0/2 facts and 0/1 skills on those cases, coming back wrong rather than empty, so
+  # the adoption rests on the two target rates alone.
   # Re-run it with `eval/run_prefetch_followup_eval.py --arm raw,focus` (the runner's
   # flag is the singular `--arm`, #4394) over `eval/prefetch_followup_queries.yaml`;
   # it needs the live fact store and skill inventory. With this false a turn queries
-  # both legs with its own text, byte-identical to before.
+  # both legs with its own text; app/prefetch.py's own default stays False, so a config
+  # that omits this key keeps today's query strings whatever this file says.
   followup:
-    focus_legs: false
+    focus_legs: true
 # #1456: the focus extractor's topic phrases merged into the vault_recall TOOL
 # (never prefetch). off | facts | full; the code default is off. Alone, "facts"
 # measured fact_entity_recall +0.083 [+0.030, +0.152] on the pinned 86-query dev

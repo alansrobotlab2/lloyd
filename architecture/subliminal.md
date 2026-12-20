@@ -290,26 +290,27 @@ facts@6ms vault@140ms` shows when each one arrived.
   and are re-exported from `agent_mcp/facts.py` under their old underscore
   names, which is what prefetch still imports.
 - **Output:** top 2 entities × 3 facts each = ≤6 fact lines, each dated `(YYYY-MM-DD, conf c)` when its record has a date — `event_date`, then `valid_at`, a date in `source_doc`, then `created_at` (`prefetch.facts.dates`, code default on and absent from `config.yaml` here, with `LLOYD_PREFETCH_FACT_DATES` as the eval arm's override; +5 chars a line) — else `(confidence: c)` as before
-- **Query (#4032, shipped off):** this leg and the skills leg normally search the
-  raw message. With `prefetch.followup.focus_legs` on, a message carrying fewer
-  than `FOLLOWUP_MAX_CONTENT_WORDS` (8) noise-filtered content words is handed to
-  both legs as `focus.enrich_query(text)` instead — the arm exists because "and
-  what about the other one?" reduces the skills query to the token `other` while
-  the fuzzy entity matcher answers `one` with `Checkmate-in-One` and `Capital One`.
-  It is **off** in `config.yaml` (`followup.focus_legs: false`), and it is off on a
-  ruling whose numbers were never published: the A/B the arm was parked for —
-  `eval/run_prefetch_followup_eval.py --arm raw,focus` over
+- **Query (#4032, shipped on):** this leg and the skills leg search the raw message
+  unless the turn is a short follow-up. A message carrying fewer than
+  `FOLLOWUP_MAX_CONTENT_WORDS` (8) noise-filtered content words is handed to both legs
+  as `focus.enrich_query(text)` instead — the arm exists because "and what about the
+  other one?" reduces the skills query to the token `other` while the fuzzy entity
+  matcher answers `one` with `Checkmate-in-One` and `Capital One`. It is **on** in
+  `config.yaml` (`followup.focus_legs: true`), adopted on a ruling whose numbers are
+  published, not one whose numbers were never written down: the A/B the arm was parked
+  for — `eval/run_prefetch_followup_eval.py --arm raw,focus` over
   `eval/prefetch_followup_queries.yaml` — was run twice, byte-identical, on 2026-11-27
-  by #4296's owed-check, and the focus arm won on both target rates (facts 0/3 → 2/3,
-  skills 8/9 → 9/9, must-be-empty outcomes unchanged), which is every clause of the
-  adoption rule that item carries. The flag stayed false, the item closed, and the
-  promised `eval/measurements/prefetch-followup-<date>.md` has still never been written
-  (re-checked 2026-12-20), so the deciding numbers exist only as an owed-settled ledger
-  row on a closed item. The runner declares the
-  singular `--arm` (`dest="arms"`), so a plural there exits 2 and buys no numbers —
-  both prose cites of this command said the plural until #4394. `_search_recent_sessions`
-  and `_search_backlog_refs` never take the enriched query — a temporal regex and a
-  `#NNN` extraction are not topic searches.
+  by #4296's owed-check, was re-run on 2026-12-20 and came back with the same table; the
+  focus arm won on both target rates (facts 0/3 → 2/3, skills 8/9 → 9/9, must-be-empty
+  outcomes unchanged), which is every clause of the adoption rule that item carries.
+  `eval/measurements/prefetch-followup-2026-11-27.md` holds those figures, the rule and
+  the bound on it — the unchanged-must-be-empty clause is unfalsifiable at this n, so
+  the adoption rests on the two target rates. The runner declares the singular `--arm`
+  (`dest="arms"`), so a plural there exits 2 and buys no numbers — both prose cites of
+  this command said the plural until #4394. `_search_recent_sessions` and
+  `_search_backlog_refs` never take the enriched query — a temporal regex and a `#NNN`
+  extraction are not topic searches. The default in `app/prefetch.py` stays False, so a
+  config that omits the key keeps the raw message for all four legs.
 - **No LLM:** pure regex + file reads
 
 ### Worker 3: Vault search (QMD)
@@ -889,7 +890,7 @@ Tier-2 topic extraction (above).
 | `VAULT_LEX_STRAGGLE_MAX_S` | 2.0 s | Ladder deadline once the lex leg is straggling |
 | `VAULT_CARRIED_MIN_SLOTS` | 2 | Vault slots reserved for carried-over hits |
 | `SKILL_CACHE_CHECK_S` | 15 s | How often the skill-dir mtime signature is re-checked. Lives in `agent_mcp/skills.py:389` since 2026-11-09 — it was `_SKILL_CACHE_CHECK_S` in `app/prefetch.py` until the cache moved |
-| `FOLLOWUP_MAX_CONTENT_WORDS` | 8 | Content-word floor below which the facts and skills legs may get the focus-enriched query, when `prefetch.followup.focus_legs` is on (#4032; off today) |
+| `FOLLOWUP_MAX_CONTENT_WORDS` | 8 | Content-word floor below which the facts and skills legs may get the focus-enriched query, when `prefetch.followup.focus_legs` is on (#4032; on since 2026-12-20) |
 | `PROMPT_BUDGET_CHARS` | 80,000 | Shared system+injected budget `log_turn_prompt_budget` measures the turn against (`prompt_builder`). Nothing is truncated at it — an overrun is a loud `over_budget=True` in the `PROMPT_BUDGET` line, not a silently cut identity file |
 
 ## Files

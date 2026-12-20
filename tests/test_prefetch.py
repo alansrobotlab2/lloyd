@@ -2068,10 +2068,12 @@ def test_plan_mode_pins_its_playbook_without_steering_the_scorer(monkeypatch):
 # The vault legs have always searched the conversation focus; the facts and
 # skills legs were handed the raw message, and the recent-sessions and backlog
 # legs still are. `prefetch.followup.focus_legs` is the switch under which the
-# first two take the enriched query instead, and it ships off — so the tests
-# below pin BOTH sides: with the key off, a turn must send exactly the strings it
-# sent before this change existed, and with it on, only two of the four legs may
-# see anything new.
+# first two take the enriched query instead. `config.yaml` ships it ON — the A/B that
+# decided it is recorded in eval/measurements/prefetch-followup-2026-11-27.md — while
+# the default inside `app/prefetch.py` stays False, so the tests below pin BOTH sides:
+# a config that never mentions the key must send exactly the strings a turn sent
+# before this change existed, and the shipped config may enrich only two of the four
+# legs on a short follow-up, never all four.
 
 _FU_PREFIX = "the qmd collection daemon keeps timing out on the vault sweep"
 _FU_FOLLOWUP = "and what about the other one?"
@@ -2115,33 +2117,71 @@ def _fu_focus():
     return focus
 
 
-def test_followup_focus_key_ships_off_in_the_shipped_config(monkeypatch):
-    """`config.yaml` says false, and so does the code with no key at all.
-
-    The item's acceptance is that today's behaviour is byte-identical until the
-    A/B is recorded, so the default is a claim about the shipped file, not just
-    about a `False` in the source.
-    """
+def _shipped_prefetch_section():
+    """The real `config.yaml`'s `prefetch:` mapping, parsed from the shipped file."""
     import yaml as _yaml
 
     shipped = _yaml.safe_load(
         (Path(__file__).resolve().parents[1] / "config.yaml").read_text())
-    assert shipped["prefetch"]["followup"]["focus_legs"] is False
+    return shipped["prefetch"]
 
-    # And the code default agrees, so a config that never mentions the key cannot
-    # turn the experiment on by accident.
+
+def test_followup_focus_key_ships_on_in_the_shipped_config(monkeypatch):
+    """`config.yaml` says true, and the code with no key at all still says false.
+
+    The two halves are one node because they are one decision. #4296's adoption rule
+    was satisfied on the A/B recorded in
+    `eval/measurements/prefetch-followup-2026-11-27.md` and re-run on 2026-12-20, and
+    the shipped file turned that ruling on; the fail-closed default inside
+    `app/prefetch.py` stays `False`, so the shipped ON is the file's decision and not
+    the source's, and a config that never mentions the key cannot enable the arm.
+    """
+    assert _shipped_prefetch_section()["followup"]["focus_legs"] is True
+
     import app.config as cfg
 
     monkeypatch.delitem(cfg.CONFIG, "prefetch", raising=False)
     assert prefetch.followup_focus_legs_enabled() is False
 
 
-def test_followup_focus_key_off_sends_every_non_vault_leg_the_raw_text(monkeypatch):
-    """The shipped default: all four non-vault legs get exactly this turn's text.
+def test_the_shipped_config_enriches_facts_and_skills_on_a_short_follow_up(monkeypatch):
+    """What the flip does to a turn, with the real `config.yaml` driving the chooser.
 
-    This is the byte-identical clause. Not one of the four may see a keyword the
-    user did not type, and the skills leg's token set is still the one built from
-    the message alone.
+    The shipped file is loaded rather than a hand-written mapping, so this goes red if
+    the key is turned off again AND if the chooser starts enriching a leg that must
+    stay raw: on a short follow-up the facts and skills legs gain the previous turn's
+    keywords, while `_search_recent_sessions` (a temporal regex over the literal
+    message) and `_search_backlog_refs` (a `#NNN` extraction) still get the raw text.
+    """
+    import app.config as cfg
+
+    monkeypatch.setitem(cfg.CONFIG, "prefetch", _shipped_prefetch_section())
+    assert prefetch.followup_focus_legs_enabled() is True, (
+        "config.yaml no longer ships the key on, so this node is describing a shipped "
+        "state that does not exist")
+
+    seen = _fu_leg_queries(monkeypatch, _fu_focus())
+    for leg in ("facts", "skills"):
+        query = seen[leg]
+        assert query.startswith(_FU_FOLLOWUP), (
+            f"{leg}: the turn's own words must stay in the query, got {query!r}")
+        assert "qmd" in query and "daemon" in query, (
+            f"{leg}: the shipped config did not carry the previous turn's keywords to "
+            f"it: {query!r}")
+    assert seen["skills_tokens"] == prefetch._query_tokens(seen["skills"])
+    assert seen["sessions"] == _FU_FOLLOWUP, "the shipped config enriched the sessions leg"
+    assert seen["backlog"] == _FU_FOLLOWUP, "the shipped config enriched the backlog leg"
+
+
+def test_followup_code_default_sends_every_non_vault_leg_the_raw_text(monkeypatch):
+    """Key absent from the config: all four non-vault legs get exactly this turn's text.
+
+    This is the code's fail-closed default, not the shipped state — `config.yaml` turns
+    the arm on, and
+    `test_the_shipped_config_enriches_facts_and_skills_on_a_short_follow_up` is what
+    pins that. What stays is the invariant that makes the flip safe to ship: the branch
+    taken by a config that omits the key keeps every leg on the raw message, and the
+    skills leg's token set is still the one built from the message alone.
     """
     import app.config as cfg
 

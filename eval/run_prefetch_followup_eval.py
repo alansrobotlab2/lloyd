@@ -29,8 +29,10 @@ only measured hit rate would score that half as a wash. Cases flagged
 `facts_must_be_empty` / `skills_must_be_empty` report the rate at which the leg
 correctly came back with nothing.
 
-Adoption is not this script's call: `prefetch.followup.focus_legs` ships off and
-stays off until the numbers say otherwise. The arms here are chosen by the
+Adoption is not this script's call: the key it scores,
+`prefetch.followup.focus_legs`, was adopted into `config.yaml` on 2026-12-20 on the
+strength of a run of this script, and a re-run here is how a later reader checks that
+ruling rather than trusting it. The arms here are chosen by the
 harness, not by the key, so one run scores both without editing `config.yaml`;
 tests/test_prefetch_followup_eval.py pins that the focus arm equals what
 production's chooser returns with the key on, and tests/test_prefetch.py pins the
@@ -424,7 +426,15 @@ def main(argv: list[str] | None = None) -> int:
     summary = summarise(cases, rows)
     if args.as_json:
         import json
-        print(json.dumps({"rows": rows, "summary": summary}, indent=2))
+        # `default=str` because a row's `skills_returned` is the RAW leg return, and
+        # production's skills leg hands back `(score, skill_dict)` pairs whose dict
+        # carries the SKILL.md as a PosixPath. Without this the machine-readable
+        # mode -- the one an owed-check job reads for per-case rows, which the
+        # recorded 2026-11-27 run never had -- died with
+        # `TypeError: Object of type PosixPath is not JSON serializable` and left 0
+        # bytes on stdout, while the same command without --json completed. Pinned by
+        # test_the_json_mode_emits_rows_over_a_leg_return_that_holds_a_path.
+        print(json.dumps({"rows": rows, "summary": summary}, indent=2, default=str))
     else:
         for row in rows:
             marks = " ".join(
