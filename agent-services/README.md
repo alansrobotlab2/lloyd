@@ -49,7 +49,7 @@ the group prefix (`lloyd-mc:lloyd-backend`, not `lloyd-backend`).
 | Program | Port | Command | GPU | Autostart |
 |---|---|---|---|---|
 | `agent-llm-primary` | 8096 | `bin/start-qwen38-flash-next.sh` | 1 | yes |
-| `agent-llm-secondary` | 8091 | `bin/start-secondary.sh` (`MODEL=qwen4`, Qwen4-35B-A3B on vLLM) | 4 | **no** — `server.py`'s boot reconcile starts it when `secondary_enabled` or `secondary_standby` |
+| `agent-llm-secondary` | 8091 | `bin/start-secondary.sh` (`MODEL=glimmer`, Muse Glimmer 1.5 30B on vLLM) | 4 | **no** — `server.py`'s boot reconcile starts it when `secondary_enabled` or `secondary_standby` |
 | `agent-djev` | 8010, 8011 | `bin/start-djev.sh` | 2 | **no** — `server.py`'s boot reconcile starts it when `djev.enabled` |
 | `lloyd-mc:lloyd-backend` | 8080 | `.venvs/lloyd/bin/python server.py` | — | yes |
 | `lloyd-mc:lloyd-frontend` | 5173 | `npm run dev` (Vite) | — | yes |

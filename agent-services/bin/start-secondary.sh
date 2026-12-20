@@ -10,9 +10,12 @@
 #
 # Two runtimes live here, because the model decides the runtime:
 #
-#   * qwen4          -> vLLM. Qwen4-35B-A3B W4A16 on GPU 4, the slot's occupant
-#                       since 2026-12-08 (agent-llm-secondary.conf sets MODEL,
-#                       GPU and VLLM_VENV). Its own branch below.
+#   * glimmer        -> vLLM. Muse Glimmer 1.5 30B NVFP4 (Marlin W4A16 on SM86) +
+#                       its DFlash-2 drafter, on GPU 4: the slot's occupant since
+#                       2026-12-20 (agent-llm-secondary.conf sets MODEL, GPU and
+#                       VLLM_VENV). Its own branch below.
+#   * qwen4          -> vLLM. Qwen4-35B-A3B W4A16 on GPU 4, the occupant
+#                       2026-12-08 .. 12-20. Its own branch below.
 #   * qwen35 / lfm2  -> vLLM. Small dense models with NVFP4/BF16 weights.
 #   * qwen36         -> llama.cpp. Qwen3.6-35B-A3B only exists at a size that
 #                       fits a 24 GB card as a GGUF Q3, and vLLM cannot serve
@@ -21,6 +24,8 @@
 #                       linear-attention MoE. So the 35B is llama-server.
 #
 # Usage:
+#   MODEL=glimmer GPU=4 VLLM_VENV=~/lloyd/.venvs/vllm-glimmer-1220 ./start-secondary.sh
+#   MODEL=glimmer SPEC_TOKENS=0 ...      # same, without the DFlash-2 drafter
 #   MODEL=qwen4 GPU=4 VLLM_VENV=~/lloyd/.venvs/vllm-qwen4-moe-1208 ./start-secondary.sh
 #   ./start-secondary.sh                 # default model, GPU 2, port 8091
 #   MODEL=qwen36 ./start-secondary.sh    # Qwen3.6-35B-A3B UD-Q3_K_XL (default)
@@ -94,6 +99,45 @@ elif [[ "$MODEL" == "qwen4" ]]; then
   # 19.7 GiB of weights on the card text-only (the README's figure; the vision tower
   # stays off with --limit-mm-per-prompt below).
   QWEN4_WEIGHTS_MIB="${QWEN4_WEIGHTS_MIB:-20173}"
+elif [[ "$MODEL" == "glimmer" ]]; then
+  # meta-models/Muse-Glimmer-1.5-30B-NVFP4 and its DFlash-2 drafter, pinned to the
+  # revisions this branch was measured on, read from the HF cache snapshots.
+  GLIMMER_REV="${GLIMMER_REV:-10be8b0abc62ea899ac715f7d9ad29517b203604}"
+  GLIMMER_DRAFT_REV="${GLIMMER_DRAFT_REV:-29586efd3008f8df8f0c6fd573ec283e3cd85e43}"
+  MODEL_DIR="${MODEL_DIR:-$HOME/.cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-NVFP4/snapshots/$GLIMMER_REV}"
+  DRAFT_DIR="${DRAFT_DIR:-$HOME/.cache/huggingface/hub/models--meta-models--Muse-Glimmer-1.5-30B-NVFP4-assistant/snapshots/$GLIMMER_DRAFT_REV}"
+  # Draft tokens per step; 0 turns the drafter off. Meta's recipe says 15 (block
+  # 16); 7 measured best overall on this card (2026-12-20, decode tok/s, 1 stream /
+  # 4-stream aggregate):
+  #             prose 1   code 1   prose 4   code 4   tokens/step prose, code
+  #   none        45        45       177       176
+  #   15          81       129       149       217      2.27, 3.43
+  #   7           84       112       215       284      2.28, 3.02
+  #   3           78        98       246       311      2.08, 2.62
+  # Verifying 4 x 16 tokens a step is compute-bound on a 3090, so 15 loses to no
+  # drafter on 4-stream prose; 7 keeps single-stream prose at its best and wins
+  # under concurrency. Acceptance runs well under Inco's DFlash-2 figures (4.4-5.7).
+  SPEC_TOKENS="${SPEC_TOKENS:-7}"
+  MAX_LEN="${MAX_LEN:-262144}"
+  # 5.2e9 bytes leaves ~1.5 GiB of the card for prefill activations with the
+  # drafter loaded. 6.2e9 booted (381,777 tokens, 23.6 GiB used) and then OOMed on
+  # the first 50K-token prompt: 312 MiB asked with 325 MiB free (2026-12-20).
+  KV_BYTES="${KV_BYTES:-5200000000}"
+  # FP8 KV only without the drafter. DFlash's context-KV precompute
+  # (qwen3_dflash.py precompute_and_store_context_kv) writes the cache from a Triton
+  # kernel typed fp8e4nv, which Triton refuses below SM89 ("supported fp8 dtypes
+  # are fp8e4b15, fp8e5"): the first request kills the engine. Measured 2026-12-20:
+  # 4e9 bytes pools 486K FP8 tokens without the drafter, 208K BF16 tokens with it.
+  if (( SPEC_TOKENS > 0 )); then
+    KV_DTYPE="${KV_DTYPE:-auto}"
+  else
+    KV_DTYPE="${KV_DTYPE:-fp8}"
+  fi
+  # Text-only weights on the card (--language-model-only: the vision tower is not
+  # loaded), and the drafter's: "Model loading took 14.85 GiB" alone, 16.59 GiB
+  # with the drafter (2026-12-20).
+  GLIMMER_WEIGHTS_MIB="${GLIMMER_WEIGHTS_MIB:-15207}"
+  GLIMMER_DRAFT_MIB="${GLIMMER_DRAFT_MIB:-1782}"
 else
   MAX_LEN="${MAX_LEN:-65536}"
 fi
@@ -146,6 +190,14 @@ else
     KV_MIB=$(( (KV_BYTES + 1048575) / 1048576 ))
     NEED_MIB=$(( QWEN4_WEIGHTS_MIB + KV_MIB + OVERHEAD_MIB ))
     NEED_WHY="weights ${QWEN4_WEIGHTS_MIB} + KV ${KV_MIB} + overhead ${OVERHEAD_MIB}"
+  elif [[ "$MODEL" == "glimmer" ]]; then
+    # Same shape as qwen4: --kv-cache-memory sizes the boot, plus the drafter's
+    # weights when SPEC_TOKENS > 0.
+    KV_MIB=$(( (KV_BYTES + 1048575) / 1048576 ))
+    DRAFT_NEED_MIB=0
+    (( SPEC_TOKENS > 0 )) && DRAFT_NEED_MIB=$GLIMMER_DRAFT_MIB
+    NEED_MIB=$(( GLIMMER_WEIGHTS_MIB + DRAFT_NEED_MIB + KV_MIB + OVERHEAD_MIB ))
+    NEED_WHY="weights ${GLIMMER_WEIGHTS_MIB} + drafter ${DRAFT_NEED_MIB} + KV ${KV_MIB} + overhead ${OVERHEAD_MIB}"
   elif [[ "$MODEL" == "qwen36" ]]; then
     WEIGHTS_MIB=0
     if MODEL_BYTES=$(stat -c '%s' "$MODEL_FILE" 2>/dev/null); then
@@ -354,6 +406,76 @@ if [[ "$MODEL" == "qwen4" ]]; then
     ${EXTRA_ARGS:-}
 fi
 
+# -------------------------------------------------- vLLM: Muse Glimmer 1.5 --
+if [[ "$MODEL" == "glimmer" ]]; then
+  # Muse Glimmer 1.5 30B, Meta's QAD-trained NVFP4 checkpoint, on one RTX 3090.
+  # architecture/vllm.md "The secondary on GPU 4" is the long version; the venv
+  # (setup/setup-vllm-glimmer.sh) is main@0baddc705 + draft PR #75696.
+  #
+  #   * NVFP4 on SM86 is served weight-only: FP4 Marlin with bf16 activations, no
+  #     flag needed (vLLM's recipe for the RTX 4090 runs it the same way).
+  #   * --language-model-only: the 1.8B perception encoder is not loaded, which
+  #     leaves its ~1.3 GiB to the KV cache. Lloyd sends this slot no images.
+  #   * DFlash-2 drafter (meta-models/...-NVFP4-assistant, ~2.8B, W4A16 NVFP4):
+  #     drafts a 16-token block in one pass from 5 of the target's hidden layers;
+  #     rejection sampling keeps the target's distribution. SPEC_TOKENS=0 turns it
+  #     off. vLLM refuses min_p / logit_bias under speculative decoding.
+  #   * KV: vLLM's hybrid allocator gives the 39 sliding-window layers the same
+  #     share of the pool as the 13 global ones, so the token capacity is about a
+  #     quarter of what the global layers alone would hold. FP8 doubles it; the
+  #     checkpoint's trained NVFP4 KV (nvfp4_swa_fp8) is Blackwell-only.
+  #   * Reasoning cannot be turned off: the template knows low | medium | high |
+  #     xhigh (default xhigh) and raises on anything else, so --reasoning-effort-map
+  #     folds Lloyd's "none" (finalizer.py) and the other OpenAI names onto the
+  #     nearest level.
+  #   * Sampling: generation_config.json (temp 1.0, top_p 0.95, top_k 64) is
+  #     vLLM's default source, the model card's recommendation.
+  if [[ ! -x "$VLLM_VENV/bin/python" ]]; then
+    echo "vLLM venv not found at $VLLM_VENV" >&2
+    echo "Build it: bash $PROJECT_DIR/setup/setup-vllm-glimmer.sh" >&2
+    exit 1
+  fi
+  for d in "$MODEL_DIR" $( (( SPEC_TOKENS > 0 )) && echo "$DRAFT_DIR" ); do
+    if [[ ! -f "$d/config.json" ]]; then
+      echo "Model not found at $d" >&2
+      echo "Download it first:" >&2
+      echo "  hf download meta-models/Muse-Glimmer-1.5-30B-NVFP4 --revision $GLIMMER_REV" >&2
+      echo "  hf download meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant --revision $GLIMMER_DRAFT_REV" >&2
+      exit 1
+    fi
+  done
+  SPEC_ARGS=()
+  if (( SPEC_TOKENS > 0 )); then
+    SPEC_ARGS=(--speculative-config "{\"method\": \"dflash\", \"model\": \"$DRAFT_DIR\", \"num_speculative_tokens\": $SPEC_TOKENS}")
+  fi
+  export FLASHINFER_WORKSPACE_BASE="${FLASHINFER_WORKSPACE_BASE:-$VLLM_VENV}"
+  export MAX_JOBS="${MAX_JOBS:-4}"
+
+  echo "==> secondary: Muse Glimmer 1.5 30B NVFP4 on GPU $GPU, port $PORT, ctx $MAX_LEN, kv ${KV_BYTES} B $KV_DTYPE, dflash $SPEC_TOKENS"
+  exec "$VLLM_VENV/bin/vllm" serve "$MODEL_DIR" \
+    --served-model-name Muse-Glimmer-1.5-30B-NVFP4 secondary \
+    --port "$PORT" \
+    --host 127.0.0.1 \
+    --tensor-parallel-size 1 \
+    --language-model-only \
+    --max-model-len "$MAX_LEN" \
+    --max-num-seqs "$MAX_SEQS" \
+    --max-num-batched-tokens 4096 \
+    --kv-cache-dtype "$KV_DTYPE" \
+    --kv-cache-memory "$KV_BYTES" \
+    --generation-config auto \
+    --enable-prefix-caching \
+    --enable-prompt-tokens-details \
+    --no-enable-log-requests \
+    --scheduling-policy priority \
+    --enable-auto-tool-choice \
+    --tool-call-parser muse_glimmer \
+    --reasoning-parser muse_glimmer \
+    --reasoning-effort-map '{"none": "low", "minimal": "low", "max": "xhigh"}' \
+    "${SPEC_ARGS[@]}" \
+    ${EXTRA_ARGS:-}
+fi
+
 case "$MODEL" in
   lfm2)
     MODEL_DIR="${MODEL_DIR:-$PROJECT_DIR/llm/models/LiquidAI-LFM2.5-2.6B}"
@@ -371,7 +493,7 @@ case "$MODEL" in
     PARSER_ARGS=(--tool-call-parser qwen3_xml --reasoning-parser qwen3)
     ;;
   *)
-    echo "Unknown MODEL='$MODEL' (expected: qwen4 | qwen36 | qwen35 | lfm2)" >&2
+    echo "Unknown MODEL='$MODEL' (expected: glimmer | qwen4 | qwen36 | qwen35 | lfm2)" >&2
     exit 2
     ;;
 esac

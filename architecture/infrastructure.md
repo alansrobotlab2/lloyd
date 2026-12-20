@@ -76,7 +76,7 @@ servers is answering for voice — and the header now says so;
 | 1 | RTX PRO 6000 Blackwell | 96 GB | the primary LLM, vLLM (`agent-llm-primary`) |
 | 2 | RTX 3090 | 24 GB | djev, DiffusionGemma on vLLM (`agent-djev`) at `GPU_UTIL=0.97` since 2026-09-20, see [[djev]]. The secondary LLM (`agent-llm-secondary`, llama.cpp until 2026-12-08) shared this card as an either/or until it moved to GPU 4 and to vLLM on that date, and a third conf pinned it until #4029 removed that on 2026-11-11 |
 | 3 | RTX 3090 | 24 GB | Qwen3-TTS 1.7B on vLLM-Omni (`agent-tts-omni`, `:8093`) — the TTS the voice path actually uses since 2026-10-09, UUID-pinned to this card by both its conf and its launcher; its two `VLLM::StageEngineCoreProc` stages are the ~9.6 GB resident here, see [[voice]] |
-| 4 | RTX 3090 | 24 GB | the secondary LLM since 2026-12-08: Qwen4-35B-A3B W4A16 on vLLM (`agent-llm-secondary`, `:8091`), its n-gram table on NVMe; on standby (`secondary_standby: true`, `secondary_enabled: false`), so nothing routes to it — see [[vllm]] "The secondary on GPU 4". Added 2026-10-07 alongside GPU 3; qmd held it from 2026-11-10 to 2026-12-08 |
+| 4 | RTX 3090 | 24 GB | the secondary LLM since 2026-12-08 (`agent-llm-secondary`, `:8091`): Muse Glimmer 1.5 30B NVFP4 + DFlash-2 drafter on vLLM since 2026-12-20, Qwen4-35B-A3B W4A16 before; on standby (`secondary_standby: true`, `secondary_enabled: false`), so nothing routes to it — see [[vllm]] "The secondary on GPU 4". Added 2026-10-07 alongside GPU 3; qmd held it from 2026-11-10 to 2026-12-08 |
 
 The two cards added on 2026-10-07 are index 3 and 4, and by model alone they are
 indistinguishable from 0 and 2: the PCI bus id that separates them is in
@@ -126,10 +126,9 @@ The heading is the **llama.cpp arm's** rule, and that arm is not what answers on
 port therefore survive a runtime swap, which is exactly the 2026-09-06 failure
 this section was written for; `models.secondary.expect_model` is
 what says whether the slot holds what the table above claims. What the vLLM arm
-is *not* is single-tenant: `--max-num-seqs 4` against a 131,072-token window
-with an fp8 KV pool, and its 19.1 GiB FP8 n-gram table kept on NVMe
-(`--engram-config disk_offload`) because host RAM is the scarce thing beside the
-primary's pinned table — [[vllm]] "The secondary on GPU 4" is the long version.
+is *not* is single-tenant: `--max-num-seqs 4` against a 262,144-token window
+(`MODEL=glimmer`, a 320K-token BF16 pool beside the DFlash-2 drafter) — [[vllm]]
+"The secondary on GPU 4" is the long version.
 
 llama.cpp is what divides `--ctx-size` across slots, so the full 262,144 window
 being the point and `--parallel 1` following from it belongs to the

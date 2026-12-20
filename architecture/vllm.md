@@ -160,7 +160,89 @@ carries the slot table and the identity probe in full.)
   `base_url` resolves from `models:` for the chosen model — *not* from
   `default_model_base_url()`, which always returns the primary's endpoint.
 
-### 1.2 The secondary on GPU 4: Qwen4-35B-A3B, on standby (2026-12-08)
+### 1.2 The secondary on GPU 4: Muse Glimmer 1.5 30B, on standby (2026-12-20)
+
+**What runs.** `agent-llm-secondary` (port 8091) is `agent-services/bin/start-secondary.sh`
+`MODEL=glimmer` on GPU 4. The checkpoint is `meta-models/Muse-Glimmer-1.5-30B-NVFP4`
+@ `10be8b0a` with its DFlash-2 drafter `meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant`
+@ `29586efd`, both read from HF cache snapshots. The venv is `.venvs/vllm-glimmer-1220`
+(`agent-services/setup/setup-vllm-glimmer.sh`): vLLM main `0baddc705` plus one patch,
+`setup/patches/vllm-pr75696-muse-glimmer-1.5.patch`. It still runs on standby, unrouted
+(see "Standby" below).
+
+**Why this checkpoint on a 3090.** Glimmer 1.5 is a dense 29.6B model. 13 of its 52
+layers are global attention and the other 39 use a 2048-token window, with 2 KV heads,
+so long context is cheap. Meta ships two QAD-trained 4-bit schemes:
+
+- **NVFP4** is the one vLLM loads. On SM86 `modelopt.py` serves it as FP4-weight Marlin
+  with bf16 activations, the way vLLM's own RTX 4090 recipe runs it.
+- **INT4** is a packed format that standard engines don't load.
+- **unsloth's UD-Q4_K_XL GGUF** re-rounds the trained grid. Meta's GETTING_STARTED puts
+  that at about 3% perplexity, and it needs llama.cpp.
+
+Meta measures NVFP4 closer to BF16 than INT4 (1.3% vs 2.0% average loss).
+
+**Why the patch.** `MuseGlimmerForConditionalGeneration` is already in main (the 1.0
+text architecture). The 1.5 NVFP4 checkpoint also quantizes `embed_tokens` and the
+vision encoder, and those load only with draft PR vllm-project/vllm#75696 (head
+`6194ca62`). That PR changes one file, `muse_glimmer.py`. `0baddc705` is its merge base,
+so the patch applies exactly. Retire the patch once #75696 lands.
+
+**Launcher settings** (each has a comment in the script):
+
+| Setting | Value | Why |
+|---|---|---|
+| Text only | `--language-model-only` | Leaves the 1.8B vision encoder off the card |
+| Drafter | DFlash-2, `num_speculative_tokens` 7 (`SPEC_TOKENS`, 0 = off) | 7 measured best on this card (table below); Meta's recipe says 15 |
+| KV cache | BF16, `--kv-cache-memory 5200000000` | 320,071 tokens with the drafter loaded. FP8 KV crashes the drafter on SM86: its context-KV kernel is Triton `fp8e4nv`, which Triton refuses below SM89. FP8 is the default when `SPEC_TOKENS=0`. 6.2e9 booted (381,777 tokens) and then OOMed on the first 50K prompt |
+| Context | `MAX_LEN=262144` | Matches `models.secondary.context_length`; needles pass at 253K |
+| Parsers | `--tool-call-parser muse_glimmer --reasoning-parser muse_glimmer` | ATEM tool calls and channel-scoped reasoning |
+| Effort | `--reasoning-effort-map` none/minimal → low, max → xhigh | The template knows only low, medium, high and xhigh, and raises on anything else. `finalizer.py` sends `none`. Thinking cannot be turned off; `enable_thinking` is ignored |
+| Sampling | `--generation-config auto` | temp 1.0, top_p 0.95, top_k 64 (the model card's) |
+
+**Measured** on 2026-12-20, hand-run on port 8091 (GPU 4 carries nothing else, and the slot is unrouted).
+Decode is streamed tok/s at reasoning effort high with 1024 tokens; prefill is TTFT on
+unique prompts.
+
+| Drafter tokens | Prose, 1 stream | Code, 1 stream | Prose, 4 streams | Code, 4 streams | Tokens/step (prose, code) |
+|---|---|---|---|---|---|
+| none | 45 | 45 | 177 | 176 | — |
+| 15 | 81 | 129 | 149 | 217 | 2.27, 3.43 |
+| **7 (default)** | **84** | **112** | **215** | **284** | 2.28, 3.02 |
+| 3 | 78 | 98 | 246 | 311 | 2.08, 2.62 |
+
+Checking 4 x 16 draft tokens a step is compute-bound on a 3090, which is why 15 loses
+to no drafter on 4-stream prose. Acceptance runs well under Inco's DFlash-2 figures
+(4.4-5.7 tokens/step on Glimmer 1.0).
+
+| Measurement | Result |
+|---|---|
+| Weights on the card | 14.85 GiB text-only, 16.59 GiB with the drafter |
+| GPU 4 | 22.6 GiB after boot, 23.7 GiB peak at a 253K prompt |
+| Boot | 83-95 s (warm cache) |
+| Prefill | ~1.6k tok/s at 5K, 1.5k at 50K, 1.3k at 118K, 1.0k average to 253K. A dense 30B costs ~58 GFLOP per prompt token, so this is roughly what the card can compute; the drafter doesn't change it. Qwen4-A3B did 7.3k |
+| Needles | pass at 50K (TTFT 33 s), 127K (101 s), 253K (247 s) |
+| Max context (no drafter) | `SPEC_TOKENS=0 KV_BYTES=6600000000 MAX_LEN=786432`: an FP8 pool of 954,051 tokens, 23.3 GiB peak. Needles pass at 496K (TTFT 9.9 min) and 761K (19.0 min). Nearly the full 1M window fits on the card; prefill time is what limits it in practice |
+
+**Gaps before routing anything here** (none of these matter on standby):
+
+- `response_format` json_schema is not enforced on a plain answer.
+  `MuseReasoningParser.is_reasoning_end` flips only when a tool channel opens. The
+  structured-output gate waits on that same signal, so its grammar never applies to a
+  `to=user` answer. This affects `RunOptions.final_schema` and
+  `scripts/automod/secondary_reader.py`.
+- `tool_choice: "none"` beside a `tools` array: the model still writes an ATEM call,
+  and raw `<|start|>assistant to=...` framing leaks into `content`. This affects the
+  final_schema completion, which resends the tools with `tool_choice: "none"`.
+- vLLM refuses `min_p` and `logit_bias` under speculative decoding. Lloyd sends neither
+  today.
+
+#### Previous occupant: Qwen4-35B-A3B (2026-12-08 .. 12-20)
+
+To revert, set `MODEL="qwen4"` and `VLLM_VENV=".../.venvs/vllm-qwen4-moe-1208"` in
+`agent-llm-secondary.conf`, and `expect_model: Qwen4-35B-A3B` with `context_length:
+131072` in config.yaml. The venv and checkpoint stay on disk.
+
 
 **What runs.** `agent-llm-secondary` (`:8091`) is `agent-services/bin/start-secondary.sh`
 `MODEL=qwen4` on GPU 4, a 3090 nothing else is pinned to. The checkpoint is
@@ -232,15 +314,15 @@ outputs:
 | 4 concurrent | 314 tok/s aggregate (86 per stream) |
 | 20K-token prompt | TTFT 2.8 s (~7.3k tok/s prefill) |
 
-**Standby, not in use.** `secondary_standby: true` makes the backend's boot
+**Standby, not in use** (this applies to whichever model holds the slot). `secondary_standby: true` makes the backend's boot
 reconcile start it, and `app/llm_slots.py::should_run` answers "should the
 process be up". `secondary_enabled: false` is untouched: `resolve_model_alias`
 still sends every `secondary` caller to the primary,
 `app/secondary_models.py` keeps its jobs there, and the `requires_slot` arm
 guard and the task linter read `is_enabled`, which is the flag alone. So
 nothing Lloyd runs reaches this engine. It is watched like one: Services tab,
-engine card, health checks, and `models.secondary.expect_model:
-Qwen4-35B-A3B` in the identity sweep. Making it a slot Lloyd uses is the
+engine card, health checks, and `models.secondary.expect_model`
+(`Muse-Glimmer-1.5-30B` since 2026-12-20) in the identity sweep. Making it a slot Lloyd uses is the
 deliberate flip of `secondary_enabled` plus a backend restart.
 
 The two optional slots no longer share a card, so `_sync_llm_slots` lost its

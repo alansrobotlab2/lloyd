@@ -15,8 +15,9 @@ agent:
   max_turns_ceiling_worker: 300
   permission_mode: bypassPermissions
 # Authoritative switch for USING the secondary LLM slot (:8091). Since
-# 2026-12-08 the slot is Qwen4-35B-A3B W4A16 on vLLM on GPU 4 (its own RTX 3090,
-# n-gram table on NVMe; architecture/vllm.md "The secondary on GPU 4"). While
+# 2026-12-20 the slot is Muse Glimmer 1.5 30B (NVFP4 served W4A16, DFlash-2
+# drafter) on vLLM on GPU 4, its own RTX 3090; Qwen4-35B-A3B W4A16 held it from
+# 2026-12-08 (architecture/vllm.md "The secondary on GPU 4"). While
 # this is false, `resolve_model_alias` sends every `secondary` request to the
 # primary, whether or not the engine is running.
 #
@@ -1157,15 +1158,16 @@ models:
   secondary:
     alias: secondary
     base_url: http://127.0.0.1:8091
-    # The launcher's MAX_LEN for MODEL=qwen4 (an FP8 pool of ~155K tokens).
-    context_length: 131072
+    # The launcher's MAX_LEN for MODEL=glimmer (a BF16 pool of ~320K tokens with
+    # the drafter; prefill runs ~1.3-1.6k tok/s, so a full window is minutes).
+    context_length: 262144
     display_name: Secondary (Local)
-    # vLLM serves this slot since 2026-12-08 (agent-services/bin/start-secondary.sh,
-    # MODEL=qwen4, `--served-model-name Qwen4-35B-A3B-W4A16 secondary`). The
-    # other branches of that script serve other models under this identical
+    # vLLM serves this slot (agent-services/bin/start-secondary.sh, MODEL=glimmer
+    # since 2026-12-20, `--served-model-name Muse-Glimmer-1.5-30B-NVFP4 secondary`).
+    # The other branches of that script serve other models under this identical
     # alias and port, so a reverted launcher is invisible without this check.
-    # Was Qwen3.6-35B-A3B (llama.cpp, MODEL=qwen36).
-    expect_model: Qwen4-35B-A3B
+    # Was Qwen4-35B-A3B (MODEL=qwen4, 2026-12-08), Qwen3.6-35B-A3B before that.
+    expect_model: Muse-Glimmer-1.5-30B
     env:
       ANTHROPIC_API_KEY: no-key-required
       ANTHROPIC_BASE_URL: http://127.0.0.1:8091
@@ -1779,7 +1781,10 @@ automod:
     # 1200 chars and cannot express per-entry retire/keep). The `shadow` arm and
     # its ledger fields ship unchanged. An absent or unrecognised value is `off`.
     confirm: off
-    confirm_engine: grader   # or `secondary` (Qwen4, GPU 4): scripts/automod/secondary_reader.py
+    # `secondary` reads scripts/automod/secondary_reader.py, written against Qwen4: it
+    # sends response_format json_schema, which Glimmer 1.5's muse_glimmer reasoning
+    # parser does not enforce on a plain answer (architecture/vllm.md §1.2).
+    confirm_engine: grader   # or `secondary` (GPU 4)
   landing:
     # How long the backend may stay busy with NOTHING of the pool's in flight
     # (a chat turn, a leaked counter) before a landing gives up. While a

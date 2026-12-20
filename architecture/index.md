@@ -101,7 +101,7 @@ each index is lives in [[vllm]] §2. This table is the glance map.
 | 1 | RTX PRO 6000 96 GB | primary LLM (vLLM) |
 | 2 | RTX 3090 24 GB | `agent-djev` (DiffusionGemma on vLLM) |
 | 3 | RTX 3090 24 GB | the TTS the voice path actually uses (`agent-tts-omni`, :8093) since 2026-10-09 |
-| 4 | RTX 3090 24 GB | the secondary LLM, Qwen4-35B-A3B on vLLM (`agent-llm-secondary`, :8091), on standby since 2026-12-08 |
+| 4 | RTX 3090 24 GB | the secondary LLM, Muse Glimmer 1.5 30B on vLLM since 2026-12-20 (Qwen4-35B-A3B from 12-08) (`agent-llm-secondary`, :8091), on standby |
 
 ## Retired (in git history alone)
 
