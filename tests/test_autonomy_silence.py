@@ -31,10 +31,19 @@ is #642's, and the empty-response status decision, whose terminal-block half is
 #832's. The delivery-side substring test in
 `workers/sources/scheduled_task.py` runs against the 300-char head preview and
 is #642's to move as well.
+
+The last section (#5340) does move the STATUS, on one shape only: a run whose
+terminal block is the sentinel AND which dispatched no tool call at all. That is a
+different question from the four above — those ask 'did the run ask to be left
+alone', this one asks 'was there any run to leave alone' — and it is bounded the
+other way too: a sentinel that followed a tool call, and a tool-less run that
+answered in ordinary prose, both stay successes. Read the four `silent: true`
+records quoted there before widening either half of that predicate.
 """
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -404,3 +413,222 @@ def test_a_guarded_run_that_signs_off_silent_is_still_recorded_silent(
     assert out["meta"]["acceptance_grade"]["grade"] == "graded_pass"
     assert [l for l in body.split("## Response", 1)[1].splitlines()
             if l.strip()][-1].strip() == "[SILENT]"
+
+
+# ── #5340: a `[SILENT]` sign-off that never dispatched a tool ─────────────────
+#
+# The two records one run left, and they disagree:
+# `~/lloyd-data/autonomy-runs/108/run_108_20261219_212704.md` is `status: success`
+# with `silent: true`, `num_turns: 1`, `duration_seconds: 6.2` and zero tool calls,
+# and its `workers.db` row `run_scheduled-task_20261219_212703_6b10db` (queue_id
+# 36071) carries `summary` and `response_json` both `"\n\n[SILENT]"`. Task #108 is
+# the solidcraft repo sync; the run that "completed" reached no tool at all, and
+# `~/Projects/solidcraft/.git/FETCH_HEAD` is stamped `2026-12-18 13:26:11 -0800` —
+# the PREVIOUS run's own minute — so no fetch happened on the 19th. The decline was
+# real; the completion was not. What booked it as a completion is this file's own
+# `silent` flag read as a verdict on delivery, with nothing asking whether the run
+# had done anything to deliver news about.
+#
+# The false-positive bound, so nobody has to re-derive it: of the 1374 retained
+# records in `~/lloyd-data/autonomy-runs` that carry a `silent` key, exactly 4 are
+# `silent: true`. Three of them worked first and legitimately declined delivery —
+# `run_24_20261219_150312` (1015.4 s, 49 turns), `run_53_20261208_100907` (921.1 s,
+# 52 turns) and `run_53_20261214_203743` (1394.2 s, 53 turns) — so the predicate
+# below is the sentinel AND the absence of a tool call, and it fires on one run in
+# 1374. Reading the sentinel alone would fail all three of those; reading the
+# absence of tools alone would fail a run that had nothing to do but say so.
+
+def test_a_silent_sign_off_that_dispatched_no_tool_call_is_recorded_failed(
+        harness, runs_dir):
+    """Clause 1. `[SILENT]` declines DELIVERY; it has never been a claim that the
+    task ran. A run that signed off without reaching a tool cannot know whether
+    there was anything to report, because it looked at nothing.
+
+    Under the code being changed this fails: the sentinel path wrote
+    `status: success`, `failure_count: 0`, `last_run` stamped and the task back to
+    `up_next`, which is precisely the state in which nothing downstream alerts —
+    #108 sat at 0 failures and 0 consecutive failures across the whole 7-day window
+    while its daily fetch did not run.
+    """
+    harness(_task(), _assistant_blocks("[SILENT]"))
+
+    out = asyncio.run(autonomy.run_task(68))
+
+    assert out["success"] is False
+    assert out["status"] == "failed", (
+        "a sentinel with no tool call behind it is zero work, and zero work is not "
+        "a completion; the record a person greps has to say so too")
+    fm, body = _record(runs_dir, 68)
+    assert fm["status"] == "failed"
+    assert fm["silent"] is True, (
+        "the decline still stands and is still the reason no notification fired; "
+        "what changed is the run's status, not the sentinel's meaning")
+    assert out["meta"]["silent"] is True
+    assert "[SILENT]" in body, "the record has to show the block it judged"
+
+
+def test_the_zero_work_silent_failure_is_infra_and_spends_no_retry_budget(
+        harness, runs_dir, monkeypatch):
+    """Clause 2. The retry budget belongs to the task; this shape is the model
+    signing off, which is the same charge the empty-response branch already makes
+    for a fast, tool-less turn (`infra = (not saw_tool_call) and duration <
+    _INFRA_EMPTY_MAX_SECONDS`). Reclassifying it as `task` would let a model that
+    stubs out nightly disable its own schedule, which is the fleet-wide disable
+    `1d1bbb6` exists to prevent.
+
+    A task starting at `failure_count: 2` of `max_retries: 5`, because `0 → 1` is
+    the same assertion wearing the fixture's own default clothes.
+    """
+    fields_written: list[dict] = []
+
+    def _spy(_task_id, **fields):
+        fields_written.append(fields)
+
+    harness(_task(failure_count=2, max_retries=5), _assistant_blocks("[SILENT]"))
+    # Re-patched after `harness`, which installs its own no-op for this symbol.
+    monkeypatch.setattr(autonomy, "_update_task_field", _spy)
+
+    out = asyncio.run(autonomy.run_task(68))
+
+    assert out["failure_kind"] == "infra"
+    fm, _ = _record(runs_dir, 68)
+    assert fm["failure_kind"] == "infra"
+    assert fm["failure_count"] == 2, (
+        f"the record carries the count the next task failure will be counted "
+        f"against, unchanged; got {fm.get('failure_count')}")
+    assert out["disabled"] is False
+    assert not [f for f in fields_written if "failure_count" in f], (
+        f"the task file was written a spent budget; the calls were "
+        f"{fields_written}")
+    assert [f for f in fields_written if "infra_failure_count" in f], (
+        "the failure went down the infra route rather than merely being labelled "
+        "it, so #1085's bounded rest is what applies here")
+
+
+def test_the_zero_work_silent_record_names_the_sentinel_not_the_empty_wording(
+        harness, runs_dir):
+    """Clause 3. Two different things a reader has to be able to tell apart: a turn
+    that returned no text at all (the server said nothing) and a turn that said
+    exactly `[SILENT]` and reached no tool (the model declined, having done nothing).
+    Before this they were one summary string, and the only text difference was that
+    one of them had the word "empty" in it.
+    """
+    harness(_task(), _assistant_blocks("[SILENT]"))
+
+    out = asyncio.run(autonomy.run_task(68))
+
+    fm, body = _record(runs_dir, 68)
+    summary = str(fm["summary"])
+    assert "[SILENT]" in summary, f"summary was {summary!r}"
+    assert "0 tool call" in summary, f"summary was {summary!r}"
+    assert not summary.startswith("empty response"), (
+        f"the empty-response wording has to stay the empty-response wording, or "
+        f"'the server returned nothing' and 'the model signed off having done "
+        f"nothing' collapse into one row; summary was {summary!r}")
+    assert "empty" not in fm, (
+        "`empty: true` is the empty-turn marker and this turn was not empty — it "
+        f"returned the sentinel itself; keys were {sorted(fm)}")
+    assert "[SILENT]" in str(out["error"]) and "0 tool call" in str(out["error"])
+    assert "## Why this is recorded as a failure" in body, (
+        "the record has to say which way it went where a person reads it, not only "
+        "in front matter")
+
+
+def test_a_silent_sign_off_that_dispatched_a_tool_call_is_still_a_success(
+        harness, runs_dir):
+    """Clause 4. The three legitimate `silent: true` records of the 1374 —
+    `run_24_20261219_150312` (1015.4 s, 49 turns), `run_53_20261208_100907` (921.1 s,
+    52 turns) and `run_53_20261214_203743` (1394.2 s, 53 turns) — all did the work
+    and then declined to be surfaced. A guard that read the sentinel alone would
+    fail every one of them and, worse, charge three healthy tasks with failures.
+    """
+    harness(_task(), _assistant_blocks(NARRATION, "[SILENT]", tool_after=1))
+
+    out = asyncio.run(autonomy.run_task(68))
+
+    assert out["success"] is True
+    fm, _ = _record(runs_dir, 68)
+    assert fm["status"] == "success"
+    assert fm["silent"] is True
+    assert "failure_kind" not in fm, (
+        "a run that worked and declined delivery is not a failure at all, so it "
+        "carries no failure classification")
+
+
+def test_a_zero_tool_run_that_returned_ordinary_prose_is_still_a_success(
+        harness, runs_dir):
+    """Clause 5. The guard reads the sentinel, not the absence of tools. Plenty of
+    tasks have nothing to do and say so in prose without ever opening a tool — a
+    guard keyed on the zero would fail every quiet night the fleet has ever had.
+    """
+    harness(_task(), _assistant_blocks(PROSE))
+
+    out = asyncio.run(autonomy.run_task(68))
+
+    assert out["success"] is True
+    fm, _ = _record(runs_dir, 68)
+    assert fm["status"] == "success"
+    assert fm["silent"] is False
+    assert "failure_kind" not in fm
+
+
+def test_the_zero_work_silent_failure_survives_the_adapter_onto_the_runs_row(
+        harness, monkeypatch, tmp_path):
+    """The process boundary the item's own evidence sits on: `run_task` →
+    `workers/sources/scheduled_task.py::execute` → `workers.pool.normalize_result`
+    → `runs.status` / `runs.meta_json` in `workers.db`.
+
+    The row this change is about, `run_scheduled-task_20261219_212703_6b10db`, is
+    `status: success` THERE, with `summary` and `response_json` both
+    `"\n\n[SILENT]"` — and `execute` ends in a hand-written whitelist that lifts
+    named keys only, which is how `claims` was severed from its verifier (#945). A
+    verdict that lived only in `run_task`'s dict would die on that whitelist and the
+    fix would be a no-op in production, so the assertion that matters is on the
+    normalised row, not on the dict.
+    """
+    from workers import sources
+    from workers.pool import normalize_result
+    from workers.sources import scheduled_task
+
+    harness(_task(failure_count=2, max_retries=5), _assistant_blocks("[SILENT]"))
+    result = asyncio.run(autonomy.run_task(68))
+    assert result["status"] == "failed" and result["failure_kind"] == "infra", (
+        "the guard never fired, so the row below would be asserted against a run "
+        "that was never a failure")
+
+    async def _run_task(_task_id, max_duration=None):
+        return result
+
+    monkeypatch.setattr(autonomy, "run_task", _run_task)
+    monkeypatch.setattr(scheduled_task, "_vllm_healthy", lambda *_a, **_k: True,
+                        raising=False)
+    monkeypatch.setattr(scheduled_task, "_discord_notify_task_complete",
+                        _no_notify, raising=False)
+    monkeypatch.setattr(scheduled_task, "_find_task_file",
+                        lambda _tid: tmp_path / "108-solidcraft-repo-sync.md",
+                        raising=False)
+    monkeypatch.setattr(scheduled_task, "_parse_task_file",
+                        lambda _p: {"id": "108", "name": "solidcraft-repo-sync",
+                                    "status": "up_next", "frequency": "daily",
+                                    "notify_on_complete": False}, raising=False)
+    monkeypatch.setattr(sources, "get_sources_config", lambda: {})
+
+    item = SimpleNamespace(
+        id=36071, source="scheduled-task",
+        payload={"task_id": "108", "attempt": 1, "max_attempts": 2},
+        run_id="run_scheduled-task_20261219_212703_6b10db")
+    norm = normalize_result(item, asyncio.run(scheduled_task.execute(item)))
+
+    assert norm["status"] == "failed", (
+        f"the queue row still reads the run as a completion; status was "
+        f"{norm['status']!r}")
+    assert norm["meta"].get("failure_kind") == "infra", (
+        f"`failure_kind` did not survive the adapter into what becomes "
+        f"`runs.meta_json`; meta was {norm['meta']}")
+    assert "[SILENT]" in norm["summary"] and "0 tool call" in norm["summary"], (
+        f"the row's summary is the one thing the fleet watchdog prints; it was "
+        f"{norm['summary']!r}")
+
+
+async def _no_notify(*_a, **_k):
+    return None

@@ -454,12 +454,25 @@ def test_the_silent_sentinel_now_reaches_the_ledger_line_it_is_read_from(run_dri
     to report writes, and it writes it at the END. Under the head slice the marker
     could not be in the ledger line at all once a run had narrated, so any consumer
     reading that line saw prose with no verdict. The run is still judged silent
-    through `meta`, which is what `compute_health` reads."""
+    through `meta`, which is what `compute_health` reads.
+
+    The stream carries a tool call because this node is about the ledger line of a
+    run that DID the work and then declined delivery. A sentinel with no tool call
+    behind it is recorded `failed` and its summary names the sentinel and the zero
+    tool calls instead of the response's closing (#5340, clause 1 and clause 3), so
+    a fixture left at two prose blocks would be asserting a tail slice on a row that
+    no longer holds one."""
     narration = ("Now let me look at the inbox, then the calendar, then the reminders. "
                  * 10 + "\n")
-    # Two assistant turns, as a run that worked before it answered actually emits
-    # them: the sentinel is the TERMINAL block, which is what `run_task` reads.
-    stream = (_text_stream(narration.rstrip()) + _text_stream("[SILENT]"))
+    # Two assistant turns around one dispatched tool call, as a run that worked
+    # before it answered actually emits them: the sentinel is the TERMINAL block,
+    # which is what `run_task` reads.
+    stream = (_text_stream(narration.rstrip())
+              + [{"type": "tool_call", "call_id": "c1", "name": "Bash",
+                  "args_json": "{}", "summary": "Checking the inbox"},
+                 {"type": "tool_result", "call_id": "c1",
+                  "content": "1 unread, nothing actionable"}]
+              + _text_stream("[SILENT]"))
     text = narration + "[SILENT]\n"
     captured = run_driver(stream)
     out = asyncio.run(autonomy.run_task(24))

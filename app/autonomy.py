@@ -91,7 +91,7 @@ from app.run_acceptance import (
     grade_run,
     parse_acceptance,
 )
-from app.silent_sentinel import is_silent_response, run_is_silent
+from app.silent_sentinel import SILENT_SENTINEL, is_silent_response, run_is_silent
 from app.tool_surface import TOOL_SURFACE_KEY, unusable_tool_surface
 from app.paths import LLOYD_HOME  # the checkout root, not this file's directory
 
@@ -6433,6 +6433,74 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                        "declared_artifact": str(task["output_artifact"]),
                        "artifact_complete_marker": marker or None,
                        "artifact_evidence": cap_artifact or None},
+            )
+
+        # #5340: the sentinel declines DELIVERY; it has never been a claim that the
+        # task ran, and until now nothing on this path asked whether the run had
+        # done anything to have news about. `run_108_20261219_212704` signed off
+        # `[SILENT]` after one turn, 6.2 s and ZERO tool calls, and was booked
+        # `status: success` with `failure_count: 0`, `last_run` stamped and the task
+        # back to `up_next` — exactly the state in which nothing downstream alerts —
+        # while the solidcraft fetch that task exists to run never happened:
+        # `~/Projects/solidcraft/.git/FETCH_HEAD` stayed at the previous run's own
+        # minute, `2026-12-18 13:26:11 -0800`. The empty-response branch above
+        # already classifies this shape as infra when the block is literally empty
+        # (`infra = (not saw_tool_call) and duration < _INFRA_EMPTY_MAX_SECONDS`), so
+        # a turn that returned nothing failed and a turn that returned the sentinel
+        # succeeded, on one and the same absence of work. The session's own reasoning
+        # — 586 of its 593 output tokens — was spent deciding "There's no concrete
+        # task here" over three blocks it named `autonomy_briefing`,
+        # `meta_cognition` and `task_self_repair`, none of which exists in this
+        # codebase; the prompt that was actually sent carried the whole SKILL.md.
+        #
+        # Both halves of the predicate are load-bearing, and the corpus says so. Of
+        # the 1374 retained records under `autonomy-runs` that carry a `silent` key,
+        # exactly 4 are `silent: true`; three of those did the work first and
+        # legitimately declined delivery — `run_24_20261219_150312` (1015.4 s, 49
+        # turns), `run_53_20261208_100907` (921.1 s, 52) and `run_53_20261214_203743`
+        # (1394.2 s, 53). The sentinel alone would fail all three; the absence of a
+        # tool call alone would fail every quiet night a task reported in prose
+        # without opening one. Together they fire on one record in 1374.
+        #
+        # Nothing else in the tree reached this shape: #4920's tool-surface marker
+        # needs erroring tool results, #3596's cap-out needs `stop_reason:
+        # max_turns`, and the acceptance grade is deliberately verdict-free (#623),
+        # which is why task #108's `graded_fail` on the identical `tool_called: Bash`
+        # check — added 2026-11-03, sixteen days BEFORE the run, and byte-identical
+        # to the one the adjacent run graded `graded_pass` score 1.0 on — charged a
+        # false completion instead of a failure.
+        #
+        # `kind="infra"`, for the reason the empty branch gives: the model signed
+        # off, which is not the task failing, so `failure_count` and the retry
+        # budget are untouched and #1085's bounded rest is what applies.
+        if is_silent and not saw_tool_call:
+            return await _record_failure(
+                task, task_id, run_id, started_at, now,
+                # Names the sentinel and the missing work, and is deliberately NOT
+                # the empty-response wording: "the turn returned nothing" and "the
+                # turn signed off [SILENT] having run nothing" have to stay two
+                # grep-able rows, so nobody opens a body to tell them apart.
+                summary=(f"signed off {SILENT_SENTINEL} with 0 tool calls after "
+                         f"{duration:.0f}s (stop_reason={stop_reason}, "
+                         f"turns={num_turns}, tool_errors={len(tool_errors)})"),
+                body=(f"## Prompt\n\n{prompt[:500]}...\n\n## Response\n\n"
+                      f"{final_response}\n\n"
+                      f"## Why this is recorded as a failure\n\n"
+                      f"The run's terminal block was exactly `{SILENT_SENTINEL}` — "
+                      f"how a task says it checked and found nothing worth "
+                      f"surfacing — and it dispatched no tool call at all. A run "
+                      f"that reached nothing cannot have checked anything, so the "
+                      f"decline has no finding behind it. Charged as infra: the "
+                      f"model signed off before working, which is not the task "
+                      f"failing, so the retry budget stays the task's and the next "
+                      f"scheduled fire runs it again."),
+                kind="infra",
+                # `silent` stays on the record: the sentinel is still exactly what
+                # the run said, and #1507's flag means "the terminal block is the
+                # sentinel" on every exit path, not only the successful one.
+                # `empty` is deliberately absent — this turn said something, and the
+                # two markers must never mean the same thing.
+                extra={**meta, "saw_tool_call": False, "silent_zero_work": True},
             )
 
         record = _write_run_record(
