@@ -54,6 +54,18 @@ file's subject is the same one widened: `config.yaml` is read before a knob is t
 and a command line in it that cannot run is the same defect as a rail description that
 is no longer true, so `STALE_PHRASES` carries both kinds and `BROKEN_COMMAND_PHRASES`
 says why the command half is a literal rather than the token `--arms`.
+
+#5325 widened it a third way, and this one is the reason the file exists at all. The
+same follow-up block said `OFF: the A/B is not run yet` for three weeks after #4296's
+owed-check had run the A/B twice, byte-identical, on 2026-11-27 and come home with
+numbers that satisfy the block's own adoption rule. A rail claim and a broken command
+both have code to diff against; a sentence about whether an experiment has happened
+has none, so nothing could notice and the only durable record of the run was an
+`owed_settled` ledger row on a closed item. `UNRUN_EXPERIMENT_PHRASES` bans that claim,
+and the positive nodes beside it (`test_the_followup_block_says_the_a_b_ran_and_names_its_numbers`
+and `test_the_followup_block_s_pointers_resolve`) are what stop the ban being the whole
+fix: deleting the sentence would leave the reader of the switch with no reason at all
+for the shipped `false`.
 """
 
 from __future__ import annotations
@@ -89,7 +101,24 @@ BROKEN_COMMAND_PHRASES = (
     "--arms raw,focus",
 )
 
-STALE_PHRASES = RAIL_CLAIM_PHRASES + BROKEN_COMMAND_PHRASES
+#: #5325's entry, and the third kind of stale claim this file has caught. The block
+#: over `prefetch.followup.focus_legs` carried "OFF: the A/B is not run yet" from
+#: commit 384360370 (the commit that introduced the arm) through 2026-12-19, which is
+#: after #4296's owed-check ran that A/B twice on 2026-11-27 — so for a month the
+#: comment over the switch described a measurement that had already happened as one
+#: that had not, and the numbers that would have contradicted it sat in a vault ledger
+#: row. Banned file-wide like the other two, because the rule is not "fix that
+#: paragraph" but "config.yaml must not describe a run that happened as one that has
+#: not". The literal is the whole clause and not the fragment `not run yet`, which is
+#: ordinary honest prose elsewhere on this box (`app/autonomy.py`'s catch-up message,
+#: `scripts/mine-trajectories.py`'s empty-bucket note) and a fragment ban would have
+#: reached into those for nothing.
+UNRUN_EXPERIMENT_PHRASES = (
+    "the A/B is not run yet",
+)
+
+STALE_PHRASES = (RAIL_CLAIM_PHRASES + BROKEN_COMMAND_PHRASES
+                 + UNRUN_EXPERIMENT_PHRASES)
 
 #: What the ban fires on, kept here so the positive control and the ban are the
 #: same code path — a control that searches differently than the ban proves nothing.
@@ -228,6 +257,37 @@ def test_the_broken_command_ban_is_not_vacuous():
         "token and would have broken a working command line to fix a broken one")
 
 
+def test_the_unrun_experiment_ban_is_not_vacuous():
+    """#5325 clause 3, and the third pass of the same instrument — `_stale_hits`, the
+    ban's own search function, so this cannot report a hit the ban would miss.
+
+    The positive text is the line config.yaml actually shipped, quoted verbatim off
+    `config.yaml:1991` as it stood at #5325's triage, and the expectation is exactly
+    ONE hit: the ban fires on the claim, not on the sentence around it.
+
+    The negative half is the part that matters most here. `architecture/subliminal.md`
+    carries the dated spelling `A/B unrun` inside a paragraph that re-measures itself
+    three sentences later, and that prose is legitimate history — a ban that swept the
+    short spelling would turn corrected history into a violation and get the paragraph
+    deleted instead of left alone. Note also what the ban is NOT: a case-insensitive or
+    fragment match, which is why the two neighbours above it are literals too.
+    """
+    stale_line = (
+        "  # either way. OFF: the A/B is not run yet. The command that decides is")
+    assert _stale_hits(stale_line) == ["the A/B is not run yet"], (
+        "the ban no longer fires on the sentence it was written to catch, so clause 1 "
+        "would pass over a config that still tells a reader the A/B is pending when "
+        "#4296's owed-check settled it on 2026-11-27")
+    dated_history = (
+        "**Query (#4032, shipped off):** the A/B unrun as of 2026-11-20; re-measured "
+        "2026-12-19 and the arm is still off on a ruling whose numbers were never "
+        "published.")
+    assert _stale_hits(dated_history) == [], (
+        "the ban now fires on the short dated spelling `A/B unrun`, which is legitimate "
+        "dated history in architecture/subliminal.md and would have that paragraph "
+        "deleted rather than left as the record it is")
+
+
 # --- clause 1's positive half: the block over followup.focus_legs --------------
 
 def _followup_block() -> str:
@@ -278,6 +338,59 @@ def test_the_followup_block_names_the_command_the_runner_accepts():
         "the block over `focus_legs:` no longer prints the command that decides the "
         f"arm: {block[:200]}…")
     assert "--arms raw,focus" not in block, block[:200] + "…"
+
+
+def test_the_followup_block_says_the_a_b_ran_and_names_its_numbers():
+    """#5325 clause 2, positive half: the block over an off-by-default arm has to say
+    what is known about it, not merely stop lying.
+
+    The ban in clause 1 is not enough on its own — a block that went silent about the
+    experiment would pass it while leaving the person holding the switch with no
+    reason for the shipped `false` and no idea where to look. So the block must carry
+    the date the A/B ran, the two target rates it came back with, and the file that
+    holds them. The four figures are asserted as the ledger writes them, because a
+    block that named a date and no numbers would let a later reader re-run the A/B
+    without knowing what it was meant to reproduce.
+    """
+    block = _followup_block()
+    assert "the A/B is not run yet" not in block, block[:200] + "…"
+    assert "2026-11-27" in block, (
+        "the block over `focus_legs:` does not date the A/B, so a reader cannot tell "
+        "whether the shipped false predates or postdates the run")
+    assert "#4296" in block, (
+        "the block does not name where the run came from, which is the only route from "
+        "the switch to the rule the numbers are judged against")
+    for figure in ("0/3=0.00", "2/3=0.67", "8/9=0.89", "9/9=1.00"):
+        assert figure in block, (
+            f"the block no longer carries {figure}, so it no longer states that the "
+            f"focus arm finished ahead on BOTH target rates: {block[:200]}…")
+
+
+def test_the_followup_block_s_pointers_resolve():
+    """The seam #5325 is really about: the block's claim is a POINTER, so the pointer
+    has to resolve in the same tree.
+
+    A comment that says "the numbers are in eval/measurements/<file>" is exactly as
+    checkable as the file it names, and for a month it named a `<date>` placeholder
+    that had never been written — which is why the sentence ban alone would not have
+    caught this: the ban asks whether the file named in the comment exists, and nothing
+    asked it. Here the block names a concrete dated artifact, so this node reads that
+    artifact and requires the same four figures in it, which is the only way a comment
+    and an artifact can be shown to agree rather than merely to both exist.
+    """
+    block = _followup_block()
+    assert "eval/measurements/prefetch-followup-2026-11-27.md" in block, (
+        "the block over `focus_legs:` no longer names the artifact that holds its "
+        "numbers, so the pointer this clause exists to publish is missing again")
+    artifact = REPO / "eval/measurements/prefetch-followup-2026-11-27.md"
+    assert artifact.is_file(), (
+        f"{artifact} is named over the switch but is not in the tree — the exact shape "
+        "of the #5325 finding, where the promise outlived the measurement")
+    text = artifact.read_bytes().decode("utf-8")
+    for figure in ("0/3=0.00", "2/3=0.67", "8/9=0.89", "9/9=1.00"):
+        assert figure in text, (
+            f"the block quotes {figure} but {artifact.name} does not carry it, so "
+            "comment and artifact disagree")
 
 
 # --- clause 2: owners, not a directory list ----------------------------------

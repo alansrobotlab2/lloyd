@@ -1988,11 +1988,18 @@ prefetch:
   # focus-enriched query the two vault legs have always searched, so "and what
   # about the other one?" is searched with the previous turns' keywords instead of
   # the token `other`. The recent-sessions and backlog legs keep the raw message
-  # either way. OFF: the A/B is not run yet. The command that decides is
-  # `eval/run_prefetch_followup_eval.py --arm raw,focus` (the runner's flag is the
-  # singular `--arm`, #4394) over `eval/prefetch_followup_queries.yaml`, and those
-  # numbers land in eval/measurements/prefetch-followup-<date>.md. With this false
-  # a turn queries both legs with its own text, byte-identical to before.
+  # either way. The A/B RAN on 2026-11-27 (#4296's owed-check, HEAD c1c64834, two
+  # byte-identical runs) and the focus arm finished ahead on BOTH target rates —
+  # facts 0/3=0.00 -> 2/3=0.67 and skills 8/9=0.89 -> 9/9=1.00, with every
+  # must-be-empty case reaching the same outcome in both arms — and
+  # eval/measurements/prefetch-followup-2026-11-27.md holds those figures beside the
+  # adoption rule they are judged against. That rule is satisfied on the recorded
+  # numbers, yet the ship-or-not ruling was never made, which is why this still ships
+  # false and why the ruling is owed to #4296's owed-check rather than assumed here.
+  # Re-run it with `eval/run_prefetch_followup_eval.py --arm raw,focus` (the runner's
+  # flag is the singular `--arm`, #4394) over `eval/prefetch_followup_queries.yaml`;
+  # it needs the live fact store and skill inventory. With this false a turn queries
+  # both legs with its own text, byte-identical to before.
   followup:
     focus_legs: false
 # #1456: the focus extractor's topic phrases merged into the vault_recall TOOL
