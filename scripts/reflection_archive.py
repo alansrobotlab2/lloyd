@@ -107,11 +107,61 @@ READ = re.compile(
 #: it only reads, and made `skill_rule_violations` refuse every vault round that
 #: edited that skill. `test_a_past_participle_is_not_an_instruction` pins both
 #: legs, and the instruction forms that must still bind.
+#:
+#: The flag is what makes the third category reachable. `re.IGNORECASE` is on
+#: purpose — the verbs arrive capitalized ("**Consolidate signals:** Merge all …")
+#: as often as lowercase — and the same flag lets the alternation match a
+#: *capitalized proper noun*: the clause stamp "clause added 2026-12-19 by
+#: Knowledge Write #39" put a `write` token 254 characters before an unrelated
+#: `_pipeline/reflection/signals-latest.md` mention and recruited the read-only
+#: `nightly-reflection-knowledge-analysis` as a bound writer a second time
+#: (#5333, four weeks after #4177 deleted the participle `written`). Dropping the
+#: flag is not the fix: it would also unbind `Write everything into <path>`, which
+#: is the first shape #436 needs to catch. What has to be instruction-shaped is
+#: the *test applied to the token*, not the token list, so the token list stays
+#: and :func:`instruction_verb` is the only reader of it.
 PROSE_WRITE = re.compile(
     r"\b(?:merge|merges|consolidate|consolidates|regenerate|regenerates"
     r"|write|writes)\b",
     re.IGNORECASE,
 )
+
+#: The tail of a multi-word proper noun: a Capitalized word, then more Capitalized
+#: words, ending on the separator that joins the next token. `[A-Z][a-z.]+` rather
+#: than `[A-Z]\w*` so an instruction typed in caps ("READ AND MERGE EVERYTHING
+#: INTO …") is not mistaken for a name — the word in front of a name's second half
+#: is Capitalized-shaped prose, not shouting. The separator admits `Knowledge-Write`
+#: and `Knowledge/Write` as well as the spaced spelling.
+_PROPER_NOUN_TAIL = re.compile(r"[A-Z][a-z.]+(?:[ -/][A-Z][a-z.]*)*[ -/]\Z")
+
+
+def _names_the_agent(text: str, at: int) -> bool:
+    """True when the token starting at `at` is the tail of a proper noun.
+
+    "Knowledge Write #39" is the name of the job that authored a clause; the word
+    `Write` inside it is the second half of that name and prescribes nothing, the
+    same way `written` reported a clock rather than ordering a write. Two
+    conditions, both of English rather than of this corpus: a name's tail is
+    capitalized, and it stands directly after another capitalized word. A
+    lowercase verb keeps binding whatever sits in front of it, so a line that
+    begins "Knowledge write everything into …" is still an instruction.
+    """
+    if not text[at].isupper():
+        return False
+    return bool(_PROPER_NOUN_TAIL.search(text[:at]))
+
+
+def instruction_verb(text: str) -> re.Match[str] | None:
+    """The first `PROSE_WRITE` token in `text` that is a verb of instruction.
+
+    Both legs of the tier decision call *this*, never `PROSE_WRITE.search`: the
+    same-class recurrence #5333 describes needs the exclusion on the walk-back too,
+    and a rule applied to one of two write surfaces is not a rule.
+    """
+    for m in PROSE_WRITE.finditer(text):
+        if not _names_the_agent(text, m.start()):
+            return m
+    return None
 
 COPY = re.compile(r"(?<![A-Za-z0-9_])cp\b|shutil\.copy")
 
@@ -194,6 +244,12 @@ def _heading_verb(body_lines: list[str], idx: int) -> str | None:
     meets, and gives up at a blank line, a heading, or six non-blank lines — far
     enough for a nested bullet, not far enough to borrow a verb from the previous
     section.
+
+    An authorship stamp on one of those walked-back lines is not a verb: the
+    sentence that ends "(clause added … by Knowledge Write #39 …)" names the job
+    that wrote the *clause*, and #5333 is this leg recruiting it. The walk-back
+    therefore asks :func:`instruction_verb` and keeps climbing, exactly as it
+    climbs past a blank-looking line that carries neither verb nor `Read`.
     """
     walked = 0
     for j in range(idx - 1, -1, -1):
@@ -203,7 +259,7 @@ def _heading_verb(body_lines: list[str], idx: int) -> str | None:
         if prev.lstrip().startswith("#"):
             return None
         if (TOOL_WRITE.search(prev) or VAULT_WRITE.search(prev)
-                or WRITE_TO.search(prev) or PROSE_WRITE.search(prev)):
+                or WRITE_TO.search(prev) or instruction_verb(prev)):
             return "prose-write"
         if READ.search(prev):
             return "read"
@@ -222,12 +278,18 @@ def prose_write_before_path(line: str, needle: str) -> bool:
     "`Read(file_path="<path>")` — Same rule for the handoff write below" mentions a
     write that belongs to a different file, and reading a report does not make a
     reader a writer. An instruction puts its verb in front of its object.
+
+    Position is not enough on its own, which is #5333: a clause's authorship stamp
+    ("… by Knowledge Write #39 …") can sit in front of the path by hundreds of
+    characters and says nothing about that path. So the token in front of the path
+    must also be a verb — :func:`instruction_verb`, the same test the walk-back
+    leg applies, not a second copy of it.
     """
     at = line.find(needle)
     if at < 0:
         return False
     head = line[:at]
-    return bool(WRITE_TO.search(head) or PROSE_WRITE.search(head))
+    return bool(WRITE_TO.search(head) or instruction_verb(head))
 
 
 def line_tier(body_lines: list[str], idx: int, line: str, needle: str) -> str:

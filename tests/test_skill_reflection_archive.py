@@ -141,6 +141,7 @@ the past tense its skill's status demands.
 from __future__ import annotations
 
 import ast
+import inspect
 import re
 import subprocess
 import sys
@@ -1339,6 +1340,137 @@ def test_the_instruction_forms_still_bind_after_the_tense_fix():
         assert ra.skill_rule_violations("s", body), verb
 
 
+#: #5333's false positive, transcribed from the clause that caused it:
+#: `skills/nightly-reflection-knowledge-analysis/SKILL.md` line 366, committed to
+#: the vault as `4e58d8207` on 2026-12-19 by the nightly knowledge write. The
+#: `write`-class token is the second half of the authoring job's name —
+#: `Knowledge Write #39` — and it sits 254 characters in front of an unrelated
+#: mention of the live report, which is the position #4177's rule reads as an
+#: instruction. Four weeks after #4177 deleted the participle `written`, the same
+#: read-only skill was bound again, by a noun this time.
+_AGENT_STAMP = (
+    "(clause added 2026-12-19 by Knowledge Write #39, on addition A3 of that "
+    "cycle's handoff)"
+)
+
+#: The stamped clause and the skill's only real access to the report, shaped like
+#: lines 366 and 211 of that file: the stamp precedes the path on the same logical
+#: line, and the one instruction the skill actually issues is a `Read`.
+_STAMPED_BODY = "\n".join([
+    "### 3. Quote only what was printed",
+    "**A quotation is a measurement: no clause that this pass attributes to a "
+    "named file may be booked unless the same turn printed the grep** "
+    f"{_AGENT_STAMP}, before anything is quoted from `{_SLIVE}`.",
+    f'- The body, when it is wanted: `Read(file_path="{_SLIVE}")`.',
+    "",
+])
+
+#: The walk-back shape: a bare path bullet with no verb of its own, under a clause
+#: whose stamp is two lines above it. No blank line and no heading stands between
+#: them, so `_heading_verb` reaches the stamp — and six preceding logical lines is
+#: how far it is allowed to reach.
+_STAMPED_WALKBACK = "\n".join([
+    "**A quotation is a measurement: no clause this pass attributes to a named "
+    f"file may be booked unless the grep was printed {_AGENT_STAMP}.**",
+    "Its `## Repair Note` R1 to R4 is four such quotations failing in one file.",
+    f"- `{_SLIVE}`",
+    "",
+])
+
+
+def _raw_regex_reads(fn) -> list[str]:
+    """Every bare `PROSE_WRITE` name in a tier function's own code."""
+    tree = ast.parse(inspect.getsource(fn))
+    return [n.id for n in ast.walk(tree)
+            if isinstance(n, ast.Name) and n.id == "PROSE_WRITE"]
+
+
+def test_an_authorship_stamp_is_not_an_instruction_on_either_leg():
+    """#5333: an authorship stamp names the job that wrote a clause, not the write.
+
+    Three things are pinned here, and the first is what makes the other two worth
+    reading: the raw alternation still matches the token — this is not a case of a
+    word that was never in the regex. So the fix has to be the test applied to the
+    match, and both legs have to apply it. The walk-back leg is the one a
+    single-site fix would have missed: a stamp landing within the six lines above a
+    bare path bullet re-creates the same bound writer, which is the
+    one-surface-is-not-a-guard failure this round exists to avoid.
+    """
+    head = _STAMPED_BODY.splitlines()[1].split(_SLIVE)[0]
+    # The verdict first, so the failure names the misbind rather than a missing
+    # symbol: without the fix this is `prose-write`, which is the whole item.
+    assert classify(_STAMPED_BODY, "signals-latest") not in ra.BOUND_TIERS, (
+        f"the stamped clause bound the report again: "
+        f"{classify(_STAMPED_BODY, 'signals-latest')}"
+    )
+    assert classify(_STAMPED_BODY, "signals-latest") == "read", (
+        "the skill's one real instruction — a Read — should decide the tier"
+    )
+    assert ra.skill_rule_violations("s", _STAMPED_BODY) == [], (
+        "automod_vault_land would refuse any round editing a skill whose only "
+        "write-class word is the name of the job that edited it last"
+    )
+    # The walk-back leg, alone: no `Read` bullet, so the bare bullet's tier can only
+    # come from the two lines above it, and neither of them prescribes a write.
+    assert classify(_STAMPED_WALKBACK, "signals-latest") not in ra.BOUND_TIERS, (
+        f"`_heading_verb` climbed to an authorship stamp: "
+        f"{classify(_STAMPED_WALKBACK, 'signals-latest')}"
+    )
+    assert ra.skill_rule_violations("s", _STAMPED_WALKBACK) == [], (
+        "the walk-back leg alone still produced a refusal"
+    )
+    # Non-vacuity, after the verdicts: the word *is* in the alternation and in the
+    # head, so what excluded it is the instruction test and not a narrower regex.
+    assert ra.PROSE_WRITE.search(head), (
+        "the fixture stopped containing the token, so nothing above proves anything"
+    )
+    assert ra.instruction_verb(head) is None, (
+        "a capitalized job name in a provenance stamp is being read as a verb of "
+        f"instruction again: {ra.instruction_verb(head)}"
+    )
+    # One verb test, not two: neither leg may read the raw alternation again, or a
+    # future stamp exclusion has to be written twice and will be written once.
+    for fn in (ra.prose_write_before_path, ra._heading_verb):
+        assert _raw_regex_reads(fn) == [], (
+            f"{fn.__name__} consults PROSE_WRITE directly again, so the "
+            "instruction test no longer governs both legs of the tier decision"
+        )
+    # A hyphenated or slashed spelling of the same name is the same noun.
+    assert ra.instruction_verb("clause added by Knowledge-Write #39") is None
+    assert ra.instruction_verb("clause added by Knowledge/Write #39") is None
+
+
+def test_a_capitalized_instruction_still_binds_past_the_provenance_rule():
+    """The relaxed rule still catches its target: a capitalized verb is a verb.
+
+    The obvious wrong fix is to make the alternation case-sensitive, which would
+    unbind every instruction that begins its line or its sentence capitalized —
+    including the shape this item's acceptance names. Each line below is an
+    instruction, and each must still bind `prose-write`, owe the dated `cp`, and be
+    refused by the vault writer without one. The last two are the rule's edges: a
+    verb typed in caps, and a lowercase verb that merely happens to follow a
+    capitalized word.
+    """
+    instructions = [
+        f"Write the merged report into `{_SLIVE}`",
+        f"1. Merge all `signals-*.md` into `{_SLIVE}`",
+        f"**Consolidate the analysis:** regenerate `{_SLIVE}` from the dated copies",
+        f"READ AND MERGE EVERYTHING INTO `{_SLIVE}`",
+        f"Knowledge write the summary back to `{_SLIVE}`",
+    ]
+    for line in instructions:
+        body = line + "\n"
+        assert classify(body, "signals-latest") == "prose-write", (
+            f"a real instruction stopped binding: {line}"
+        )
+        assert any("no dated-copy archive step" in p
+                   for p in archive_problems(body, "signals-latest")), line
+        assert ra.skill_rule_violations("s", body), (
+            f"the vault writer would land a skill that overwrites the report in "
+            f"prose with no archive step: {line}"
+        )
+
+
 @pytest.mark.live_vault
 def test_the_read_only_knowledge_analysis_skill_is_not_a_bound_writer(skills):
     """The same verdict, measured on the live skill rather than on a transcription.
@@ -1452,7 +1584,8 @@ def test_a_bound_writer_names_every_report_it_owes_by_full_path(skills):
             if ra.COPY.search(ln) and ra.archive_dest(stem).search(ln):
                 continue  # an archive copy may name its source relatively
             head = ln[:at]
-            if ra.WRITE_TO.search(head) or ra.PROSE_WRITE.search(head) or ra.TOOL_WRITE.search(head):
+            if (ra.WRITE_TO.search(head) or ra.instruction_verb(head)
+                    or ra.TOOL_WRITE.search(head)):
                 offenders.setdefault(f"{name}:{stem}", []).append(ln.strip()[:100])
     assert offenders == {}, (
         f"bound writers name a report by bare filename in a write instruction, "
