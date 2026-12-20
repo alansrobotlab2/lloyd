@@ -63,7 +63,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -74,6 +74,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 import app.autonomy as A                                    # noqa: E402
+import workers.fleet_watchdog as fw                          # noqa: E402
 from app.discord_notify import (                            # noqa: E402
     DAILY_NOTE_FOLD_STATE_ENV, _alarm_family, _doubled, _family_reading,
     discord_alert)
@@ -127,6 +128,86 @@ NEXTRUN_3 = ("3 up_next task(s) more than one period past their own next_run, wh
 UNDECLARED_ALARM = ("2 autonomy task file(s) unparseable and INVISIBLE to the "
                     "scheduler: 0001-nightly.md, 0002-config.md")
 
+# ── the research alarm texts, BUILT by their shipped producer, not transcribed ───
+#
+# The block above is transcribed off the daily notes, because #2694 graded the fold
+# against what was actually on the page. The research arms below are built by
+# `workers.fleet_watchdog` instead, for the reason #5250 already gives in
+# `tests/test_research_artifact_watch.py`: what has to fold is the head that builder
+# emits TODAY, and a transcription that drifted would leave a family matching a
+# sentence nobody produces — a green test over an unfixed page.
+
+def _loss(name: str) -> dict:
+    """One never-committed note, shaped as `app.research_untracked_probe` writes it.
+
+    The fields are the 2026-12-13 cohort's measurements (a 284 s bracket, the same vault
+    HEAD at both samples, the sync client RUNNING as one pid across the window), from
+    `tests/test_research_artifact_watch.py`. The fold only ever reads the head sentence,
+    and the head is built from the LENGTH of the list passed to the producer, so what
+    this returns matters only in being a loss the producer will accept.
+    """
+    return {
+        "path": f"knowledge/research/{name}",
+        "absolute_path": f"/home/alansrobotlab/obsidian/knowledge/research/{name}",
+        "first_detected_missing_at": "2026-12-13T01:22:48.948739+00:00",
+        "bracket_start": "2026-12-13T01:18:04.559980+00:00",
+        "bracket_end": "2026-12-13T01:22:48.948739+00:00",
+        "bracket_seconds": 284,
+        "tracked": "never_tracked",
+        "head_at_bracket_start": "1feea222f",
+        "head_at_bracket_end": "1feea222f",
+        "sync_at_bracket_start": {"program": "agent-obsidian-sync", "state": "RUNNING",
+                                 "pid": 1755, "uptime": "2 days, 23:49:00"},
+        "sync_at_bracket_end": {"program": "agent-obsidian-sync", "state": "RUNNING",
+                               "pid": 1755, "uptime": "2 days, 23:53:45"},
+        "sync_pid_changed_over_bracket": False,
+    }
+
+
+def _untracked_message(count: int) -> str:
+    """The shipped untracked-loss alert for a beat that lost `count` notes (#4865).
+
+    One message per beat naming that beat's whole cohort, which is why the count in its
+    head is the reading the fold must weigh: a fourth report of the SAME cohort is not a
+    worse vault.
+    """
+    return fw._research_untracked_loss_message(
+        [_loss(f"2026-12-13-lost-note-{i}.md") for i in range(count)])
+
+
+def _registry_message(prev: int, cur: int) -> str:
+    """The shipped registry alert when the missing count moved from `prev` to `cur`.
+
+    `new_paths` is what makes the arm fire at all (#4743 alerts on a newly-missing path,
+    not on a count), so this lists `cur` of them and the builder chooses its verb from
+    the two counts — "rose" only when the count truly rose.
+    """
+    return fw._research_artifact_message(
+        {"count": prev}, {"count": cur},
+        [f"knowledge/research/2026-12-13-lost-note-{i}.md" for i in range(cur)])
+
+
+UNTRACKED_ONE = _untracked_message(1)
+UNTRACKED_THREE = _untracked_message(3)
+UNTRACKED_FOUR = _untracked_message(4)
+UNTRACKED_SIX = _untracked_message(6)
+REGISTRY_1 = _registry_message(0, 1)
+REGISTRY_3 = _registry_message(1, 3)
+REGISTRY_4 = _registry_message(3, 4)
+REGISTRY_6 = _registry_message(3, 6)
+
+#: The blind-watch alarm (#5310) — the watchdog that says either research arm stopped
+#: READING. Deliberately not a fold family: its producer already holds a 24 h cooldown of
+#: its own (`_RESEARCH_BLIND_ALERT_KEY`), and the alarm that reports a dead watch is the
+#: one alarm this box cannot afford to fold.
+_BLIND_LAST_GOOD = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+BLIND_WATCH = fw._research_blind_message(
+    arm="_check_research_untracked", source=fw._RESEARCH_UNTRACKED_WM_SOURCE,
+    cadence_seconds=fw._RESEARCH_UNTRACKED_SAMPLE_SECONDS,
+    fail_log=fw._RESEARCH_UNTRACKED_FAIL_LOG, clean=_BLIND_LAST_GOOD,
+    now=_BLIND_LAST_GOOD + timedelta(hours=9), unread=2,
+    action=fw._RESEARCH_UNTRACKED_BLIND_ACTION)
+
 _ALERT_LINE = re.compile(r"^- \d{2}:\d{2} [A-Z]{2,5} — ")
 
 
@@ -154,6 +235,23 @@ def _lines(notes: Path) -> list[str]:
 
 def _state(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+_FOLD_CLAUSE_ANYWHERE = re.compile(r"\[daily-note fold: ([^\]]*)\]")
+
+
+def _fold_clauses(notes: Path) -> list[str]:
+    """Every fold clause in today's note, in write order — for a MULTI-LINE alarm body.
+
+    `_fold_clause_text` grades one flat line, which is what a scheduler alarm is. A
+    research alarm's body is multi-paragraph and `app.autonomy.append_daily_alert_line`
+    embeds it verbatim (`entry = f"\\n- {…} — {body}\\n"`), so its clause is the tail of
+    the LAST spilled physical line and no per-line helper can reach it —
+    `~/obsidian/memory/2026-12-12.md` shows that spill on the real page. Counting bullets
+    with `_lines` is still the count of fires, because a spilled continuation never
+    starts with `- HH:MM TZ —`.
+    """
+    return _FOLD_CLAUSE_ANYWHERE.findall(_note(notes).read_text(encoding="utf-8"))
 
 
 _FOLD_CLAUSE = re.compile(r"\[daily-note fold: (.*)\]$")
@@ -254,7 +352,8 @@ def test_the_two_alarms_that_share_a_page_are_two_families():
 
 
 def test_an_alarm_no_family_claims_is_never_folded(fold):
-    """The safety property the two declared families buy their bound with.
+    """The safety property every declared family buys its bound with, and the branch the
+    table's own size must never widen by accident.
 
     A third producer — an alarm added next month, or the unparseable-file one above,
     which shares the route and no cause sentence — gets today's behaviour: one note
@@ -692,3 +791,205 @@ def test_a_refused_note_line_does_not_spend_the_day(fold, monkeypatch):
         "the fold recorded a line on the page that the note refused: "
         + (fold["state"].read_text(encoding="utf-8")
            if fold["state"].exists() else "<no state>"))
+
+
+# ═══════════════════════════════════════════════════════════ #5328 · research arms
+# The two research arms are declared families, and stay two findings
+#
+# Every node above folds an alarm the table already declared, and the table declared
+# exactly two until now: `queue-age` and `past-next-run`, both scheduler alarms. The two
+# research arms were in neither, which is the whole of why
+# `~/obsidian/memory/2026-12-12.md` carries five research alarm lines — three of them the
+# identical single-loss head at 17:22, 19:24 and 21:17 for one deleted note — and why a
+# loss store that has not changed since that instant keeps re-offering one finding as
+# though it were new.
+# ════════════════════════════════════════════════════════════════════════════════
+
+def test_each_shipped_research_head_is_a_declared_research_family():
+    """Clause 1: the heads the shipped research builders produce today are folded, and
+    folded as RESEARCH families rather than inside somebody else's day budget.
+
+    Pre-fix this node cannot pass: `_ALARM_FAMILIES` declared only `queue-age` and
+    `past-next-run`, `_alarm_family` returned None for every research body, and
+    `grep -c 'research' app/discord_notify.py` was 0. The two research families are two
+    entries beside those two, and the singular and plural heads of the untracked builder
+    are ONE family — one watch over one store, the way #2692's two stall prefixes are one
+    stall.
+    """
+    assert UNTRACKED_ONE.splitlines()[0] == (
+        "Research note deleted from the vault with no git trace"), UNTRACKED_ONE[:120]
+    assert UNTRACKED_THREE.splitlines()[0] == (
+        "3 research notes deleted from the vault with no git trace"), UNTRACKED_THREE[:120]
+    assert REGISTRY_1.startswith(
+        "Research registry: notes missing from disk rose from 0 to 1"), REGISTRY_1[:120]
+
+    seen: dict[str, object] = {}
+    for label, message in (("single loss", UNTRACKED_ONE),
+                           ("three losses", UNTRACKED_THREE),
+                           ("registry rise", REGISTRY_1)):
+        family = _alarm_family(message)
+        assert family is not None, (
+            f"{label}: the fold still claims nothing matching a shipped research head, "
+            "so every fire of it writes its own line")
+        assert family.name.startswith("research"), (
+            f"{label} folded as {family.name!r}: a research loss folded into a scheduler "
+            "family spends that family's one line a day instead of owning its own")
+        assert family.name not in ("queue-age", "past-next-run"), family.name
+        seen[label] = family
+
+    assert seen["single loss"] is seen["three losses"], (
+        "the singular and plural heads of ONE builder are one finding; two families "
+        "would let one cohort post twice a day by crossing the count-of-one boundary")
+    assert seen["registry rise"] is not seen["single loss"], (
+        "the registry arm (a topic row whose note is gone from disk) and the untracked "
+        "arm (a file that never reached a commit) are two findings over two stores: one "
+        "'research' family would let a registry loss fold behind an untracked line "
+        "already on the page")
+
+
+def test_three_fires_of_one_untracked_loss_write_one_line_and_count_two_folds(fold):
+    """Clause 2: the 2026-12-12 shape, replayed. Three fires of the single-loss message
+    on one day put ONE bullet on the page, and the state records the two that were folded.
+
+    Those three fires (17:22, 19:24, 21:17) were the same note, the same bracket, and no
+    reading — the singular head carries no digit at all. So the line's own clause must
+    promise only the calendar day. A clause that mentioned doubling here would be the
+    defect #3062 already convicted on the real page: a fold naming a gate that cannot fire
+    for the reading printed beside it.
+    """
+    _fire(UNTRACKED_ONE)
+    _fire(UNTRACKED_ONE)
+    _fire(UNTRACKED_ONE)
+
+    lines = _lines(fold["notes"])
+    assert len(lines) == 1, (
+        f"{len(lines)} bullets for three fires of one untracked loss. Three is the "
+        f"2026-12-12 shape this item is about; one is the bound: {lines}")
+    record = _state(fold["state"])["families"]["research-untracked-loss"]
+    assert record["emitted"] is True, record
+    assert record["suppressed"] == 2, (
+        f"the count of what the fold destroyed is the one number it cannot keep, and it "
+        f"reads {record['suppressed']} where it must read 2: {record}")
+    assert record["last_reading"] is None, (
+        f"the singular head has no digit, so this fire has no tripwire; a baseline "
+        f"invented as 0 would re-emit on any later reading: {record}")
+
+    clauses = _fold_clauses(fold["notes"])
+    assert len(clauses) == 1, clauses
+    assert "this alarm writes at most one line a day here" in clauses[0], clauses[0]
+    assert "next calendar day" in clauses[0], clauses[0]
+    assert "doubles" not in clauses[0], (
+        f"a reading-less line promising a doubling gate — #3062's defect, on the research "
+        f"arm: {clauses[0]}")
+
+
+def test_the_untracked_tripwire_is_the_loss_count_not_the_number_of_fires(fold):
+    """Clause 3: what pierces the untracked fold is a cohort TWICE as big, not a fourth
+    report of the same size.
+
+    3 losses writes the line; a 4-loss fire is no doubling and stays folded; a 6-loss fire
+    is one, and the line it writes carries the folded count. The distinction is the item's:
+    how many lines a watch emits is a property of the watch, and how many notes are gone is
+    the finding.
+    """
+    family = _alarm_family(UNTRACKED_THREE)
+
+    assert _family_reading(family, UNTRACKED_THREE) == 3.0
+    assert _family_reading(family, UNTRACKED_SIX) == 6.0, (
+        "the reading must be the loss COUNT in the head, so the tripwire is the size of "
+        "the cohort and not how many times the beat ran")
+
+    _fire(UNTRACKED_THREE)
+    assert len(_lines(fold["notes"])) == 1, _lines(fold["notes"])
+    _fire(UNTRACKED_FOUR)
+    assert len(_lines(fold["notes"])) == 1, (
+        "4 losses is not double 3, so the page must still hold one bullet for this "
+        f"family: {_lines(fold['notes'])}")
+    assert _state(fold["state"])["families"]["research-untracked-loss"]["suppressed"] == 1
+
+    _fire(UNTRACKED_SIX)
+    assert len(_lines(fold["notes"])) == 2, (
+        "6 against a page reading 3 is the doubling the fold is contractually not allowed "
+        f"to suppress; bullets: {len(_lines(fold['notes']))}")
+    clauses = _fold_clauses(fold["notes"])
+    assert len(clauses) == 2, clauses
+    assert "1 earlier fire" in clauses[1] and "folded into this line" in clauses[1], (
+        f"the second line must carry the count of what the fold destroyed: {clauses[1]}")
+    assert "6 research notes lost" in clauses[1], (
+        "the clause must name the reading that broke the fold, in this family's own unit: "
+        f"{clauses[1]}")
+    assert _state(fold["state"])["families"]["research-untracked-loss"]["last_reading"] == 6.0
+
+
+def test_a_registry_loss_is_its_own_family_and_reads_the_current_count(fold):
+    """Clause 4: the registry arm keeps its own line and its own reading.
+
+    Its reading is the CURRENT missing count — the second number the builder prints,
+    because `_family_reading` returns `group(1)` alone and the capture sits after
+    `rose from N to`. So a rise to 6 pierces a page already reading 3, and a rise to 4 does
+    not. And a registry fire on a day that already holds an untracked-loss bullet still
+    writes: two findings, two lines — the rule the fold's own header states, and the reason
+    the research arms are two families and not one.
+    """
+    registry = _alarm_family(REGISTRY_3)
+
+    assert _family_reading(registry, REGISTRY_3) == 3.0, (
+        "rose from 1 to 3 must read 3 — the count the page now holds, not the count it "
+        "came from")
+    assert _family_reading(registry, REGISTRY_6) == 6.0
+    assert _family_reading(registry, REGISTRY_4) == 4.0
+
+    _fire(UNTRACKED_ONE)
+    _fire(REGISTRY_3)
+    lines = _lines(fold["notes"])
+    assert len([ln for ln in lines if "Research note deleted" in ln]) == 1, lines
+    assert len([ln for ln in lines if "Research registry:" in ln]) == 1, (
+        "a registry loss folded behind an untracked bullet is one finding hiding another: "
+        f"{lines}")
+    assert _state(fold["state"])["families"]["research-registry-missing"]["last_reading"] == 3.0
+
+    _fire(REGISTRY_4)
+    assert len([ln for ln in _lines(fold["notes"]) if "Research registry:" in ln]) == 1, (
+        "3 to 4 is not a doubling of 3, so the registry family must still hold to one "
+        f"line: {_lines(fold['notes'])}")
+
+    _fire(REGISTRY_6)
+    assert len([ln for ln in _lines(fold["notes"]) if "Research registry:" in ln]) == 2, (
+        "3 to 6 doubles the emitted reading and must pierce, without disturbing the "
+        f"untracked family's line: {_lines(fold['notes'])}")
+    assert len([ln for ln in _lines(fold["notes"])
+                if "Research note deleted" in ln]) == 1, (
+        "the registry arm's second line must not spend the untracked arm's one line")
+
+
+def test_the_blind_watch_alarm_and_an_undeclared_alarm_are_still_never_folded(fold):
+    """The tail of #5328 clause 1: widening the table must not change the fate of an
+    alarm it does not claim.
+
+    Two shapes, because the safety property lives in the `None` branch and not in the
+    research arms. The blind-watch alarm (#5310) shares the word `Research` with the two new
+    families and must STILL return None: it is the watchdog that says those arms stopped
+    reading, its producer already holds a 24 h cooldown of its own
+    (`_RESEARCH_BLIND_ALERT_KEY`), and folding the alarm that reports a dead watch is how a
+    dead watch becomes invisible. Leaving it undeclared is a decision, not an oversight, and
+    this node is what stops a later widening from sweeping it up because its head also begins
+    with `Research`.
+
+    The undeclared task-file alarm is the same branch from the other side: a producer that
+    arrived after the fold and has no family still gets its line per fire.
+    """
+    blind_family = _alarm_family(BLIND_WATCH)
+    assert blind_family is None, (
+        f"the blind-watch head {BLIND_WATCH.splitlines()[0][:60]!r} is now folded as "
+        f"{blind_family.name!r}, so a watch that stayed dead all day gets to say so once")
+    assert _alarm_family(UNDECLARED_ALARM) is None
+
+    _fire(BLIND_WATCH)
+    _fire(BLIND_WATCH)
+    _fire(UNDECLARED_ALARM)
+    _fire(UNDECLARED_ALARM)
+
+    lines = _lines(fold["notes"])
+    assert len([ln for ln in lines if "Research watch blind" in ln]) == 2, lines
+    assert len([ln for ln in lines
+                if "autonomy task file(s) unparseable" in ln]) == 2, lines

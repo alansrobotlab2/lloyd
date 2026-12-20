@@ -324,8 +324,10 @@ async def test_the_line_is_written_with_discord_home_channel_null(aut):
     `app/discord_notify.discord_alert` returned after a warning, which is when #85's
     disable alert fired three times in 38 minutes and reached nobody — and that was
     the reason this alert was written straight to the daily note instead of routed
-    through it. Since #1592 the same call appends the refused alarm to the note
-    itself (app/discord_notify.py:506-509), so the null below is a premise about the
+    through it. Since #1592 the same call hands the refused alarm to
+    `_survive_the_dropped_alert`, whose unconfigured branch
+    (app/discord_notify.py:566-569) appends it to today's daily note, so the null
+    below is a premise about the
     transport this box ships with, not a claim that an alarm goes unseen.
 
     The premise is read out of `config.yaml`, the file that decides it, and is NOT
@@ -414,8 +416,11 @@ async def test_the_fast_failure_line_has_no_discord_code_path_at_all(aut, monkey
 # `discord_alert`) and `app/autonomy.py` is imported by this test process, so the
 # sentences under test are claims about code that does not run here — reading the
 # docstring string and locating the branch in the other module's source is what
-# crosses it. `tests/test_autonomy_failure_alert.py:1500`'s citation of
-# `app/discord_notify.py:490-492` is CORRECT (the `if not appended:` warning inside
+# crosses it. That locator is also what #5328 clause 5 leans on: the two research
+# alarm families this file's sibling round adds push every line below
+# `_ALARM_FAMILIES` along by 60, so the citations below had to be re-pointed by
+# measuring, not by counting. `tests/test_autonomy_failure_alert.py:1506`'s citation of
+# `app/discord_notify.py:550-552` is CORRECT (the `if not appended:` warning inside
 # `_survive_the_dropped_alert`) and is deliberately outside this scope.
 
 # Phrases that describe `discord_alert` as if it still dropped an alarm on the
@@ -1497,7 +1502,8 @@ def test_a_drop_item_the_backend_cannot_be_read_back_is_left_as_it_stands(
 
 
 async def test_the_drop_branch_says_so_when_the_note_refuses_the_alert(aut, caplog):
-    """Clause 5: the witness `app/discord_notify.py:490-492` has never had.
+    """Clause 5: the witness the `logger.warning` inside
+    `_survive_the_dropped_alert` (app/discord_notify.py:550-552) has never had.
 
     Before #1736 the drop path appended and returned unconditionally, so the only
     branch that ever KNEW an alarm had been lost kept its knowledge to itself; #1736

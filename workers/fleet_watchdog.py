@@ -2106,8 +2106,8 @@ def _throughput_alert_message(census: dict) -> str:
 
     Both counts are named because "137 failed runs" alone cannot be checked against
     anything, and the day is named twice with the clock on it: the census counts UTC
-    days while the note file is keyed to `NOTE_DAY_TZ = America/Los_Angeles`
-    (`app/discord_notify.py:126`), so the 00:xxZ failures of a UTC day land in the
+    days while the note file is keyed to `NOTE_DAY_TZ` = "America/Los_Angeles"
+    (app/discord_notify.py:144), so the 00:xxZ failures of a UTC day land in the
     PREVIOUS note. A line that said only "yesterday" would be read against the wrong
     day by the one person it is written for, so it says which clock it counts and
     that this note is keyed to another.
@@ -3394,7 +3394,7 @@ def _research_untracked_loss_message(losses: list[dict]) -> str:
     now comes FIRST, above the per-note blocks rather than after them. The only route on
     which a person ever reads this alert is
     `app/discord_notify._survive_the_dropped_alert`, which writes the body to today's
-    daily note as `message[:1000]` (`app/discord_notify.py:459`). Measured on the real
+    daily note as `message[:1000]` (`app/discord_notify.py:519`). Measured on the real
     2026-12-12 payload, a one-note fire is 2181 chars with the literal command at offset
     1182 and its addressee at 1377 — both past the fold, so the line a human reads carried
     neither, which is what the three untracked-loss lines in `memory/2026-12-12.md` show.

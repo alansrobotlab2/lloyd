@@ -6,7 +6,7 @@ The two live witnesses are `~/obsidian/memory/2026-10-29.md` and
 first two of them byte-identical (1,663 B each, sha256 prefix `be3db231c51c`),
 5,146 B of 6,872 B. Every scheduler alarm line on those same pages carries an explicit
 fold clause (`[daily-note fold: this alarm writes at most one line a day here …]`,
-`app/discord_notify.py:346-349`), so the writer that goes through the scheduler is
+`app/discord_notify.py:406-409`), so the writer that goes through the scheduler is
 capped at one line a day by construction and the one that does not supplied 75-88 % of
 the bytes on the page a person reads. `backlog/1592`'s `ruling:` makes that daily note
 the destination of record for alarms with nowhere else to go, which makes this an
@@ -217,7 +217,7 @@ def test_a_fold_line_names_the_title_how_many_fires_it_folds_and_the_newest_stam
 
     The exact bytes are pinned, because a fold whose wording is not pinned is a fold a
     later edit can quietly turn into prose. It opens with the scheduler's own head
-    (`[daily-note fold: `, `app/discord_notify.py:346-349`), which is the clause every
+    (`[daily-note fold: `, `app/discord_notify.py:406-409`), which is the clause every
     guardian alarm line on `memory/2026-10-29.md` already quotes as a promise. The third
     firing then has to UPDATE that line rather than add a second one: the acceptance says
     one body plus AT MOST one fold line, and an hourly incident that ran forty hours is

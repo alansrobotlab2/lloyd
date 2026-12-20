@@ -823,7 +823,7 @@ def test_the_addressee_stays_inside_the_arms_that_have_a_copy_to_restore():
 # A person never reads this alert in a terminal. `discord.home_channel` is null with an
 # empty token by Alan's standing ruling, so `app.discord_notify.discord_alert` takes its
 # drop branch and `_survive_the_dropped_alert` writes the body onto today's daily note as
-# `message[:1000]` (`app/discord_notify.py:459`). One loss block is ~1000 chars on its own,
+# `message[:1000]` (`app/discord_notify.py:519`). One loss block is ~1000 chars on its own,
 # so a recoverable paragraph placed AFTER the blocks is cut out of the line entirely:
 # measured on the real 2026-12-12 payload, a one-note message is 2181 chars with the
 # literal command at 1182 and its addressee at 1377, and a three-note message is 4204 chars

@@ -100,6 +100,20 @@ async def _discord_notify_task_complete(task_id: int, task_name: str, response_p
 # human content on the surface a person reads, 8 lines on 2026-10-09 and 10 on
 # 2026-10-12, with 29 of the 37 from one alarm family and 8 from the other.
 #
+# A family, and never a TOPIC: the two research arms in the table are one subject and
+# two findings, and they stay two entries because of the rule in `_AlarmFamily`'s own
+# docstring below — the two alarms that share a page are two findings.
+#
+# Why the research arms are here (#5328): `~/obsidian/memory/2026-12-12.md` carries five
+# research alarm lines, three of them the identical single-loss head at 17:22, 19:24 and
+# 21:17 — one deletion, three lines, and no declared family permitted to fold any of
+# them. The store those alarms read then sat unchanged from that same instant, which is
+# how a dead watch keeps re-offering one finding for a week. What the table claims is
+# only the mechanical half: a repeat of either arm's shipped shape now costs one line a
+# day, and a cohort twice the size of the one on the page still speaks — except on the
+# day that opened on the singular head, which has no reading and holds to the day roll.
+# The 2026-12-16 re-arrival is untouched: its title and head match no string here.
+#
 # What is folded is therefore an alarm FAMILY, never a byte-identical body: those 37
 # lines are 33 distinct bodies, because `workers/fleet_watchdog.py` embeds the
 # per-fire reading in the sentence (`oldest claimable queue item is {N} min old`,
@@ -107,8 +121,12 @@ async def _discord_notify_task_complete(task_id: int, task_name: str, response_p
 # A family is a declared cause, and the number that has to DOUBLE to break the fold
 # is declared with it — the fold may never become a silence that nothing can pierce.
 # An alarm with no declared family is never folded at all: one more producer than the
-# two measured here is today's behaviour (a line per fire), which is the failure mode
-# this box can survive, beside the one it cannot (a silent note).
+# families measured into the table below is today's behaviour (a line per fire), which is
+# the failure mode this box can survive, beside the one it cannot (a silent note). The
+# research blind-watch alarm is left undeclared ON PURPOSE — it is the watchdog for the
+# two arms below, its producer already holds a 24 h cooldown of its own
+# (`workers/fleet_watchdog.py::_RESEARCH_BLIND_ALERT_KEY`), and folding the alarm that
+# says "the watch is dead" is how a dead watch becomes invisible.
 
 #: Env override for the fold's state file, honoured at every call. Third member of
 #: the pair `app.autonomy` keeps for the note writer and its witness ledger
@@ -170,6 +188,48 @@ _ALARM_FAMILIES: tuple[_AlarmFamily, ...] = (
                          r"their own next_run"),
         reading=re.compile(r"^(\d+) [^:;|]*task\(s\) more than one period past"),
         unit="task(s) past their next_run"),
+    _AlarmFamily(
+        name="research-untracked-loss",
+        # `workers/fleet_watchdog.py::_research_untracked_loss_message` names the whole
+        # never-committed cohort of one 4 min beat, and its head counts them: the
+        # singular sentence for one note, `{N} research notes …` for more. They are one
+        # finding — one watch over one store — so both spellings are one family, the way
+        # #2692's two stall prefixes are. Splitting them would let one cohort of losses
+        # post twice a day by crossing the count-of-one boundary, which on 2026-12-12 it
+        # did three times over: the same singular head fired at 17:22, 19:24 and 21:17
+        # and put three lines on the page for one deletion.
+        match=re.compile(r"^(?:\d+ research notes|Research note) deleted from the "
+                         r"vault with no git trace"),
+        # THE LOSS COUNT, not the number of lines: what ends the fold is a cohort twice
+        # as big as the one already on the page, not a fourth report of the same size.
+        # Only the plural head carries a digit, so a fire about a single note has no
+        # reading and no tripwire and holds until the calendar day rolls — the shape
+        # `_fold_fire` already documents for a reading-less fire, and the honest one:
+        # inventing a baseline of 1 for the singular head would make any two-note cohort
+        # read as a doubling. The `?` keeps the singular from matching (it has no leading
+        # digit) rather than letting it read as zero.
+        reading=re.compile(r"^(\d+) research notes? deleted from the vault"),
+        unit="research notes lost"),
+    _AlarmFamily(
+        name="research-registry-missing",
+        # The registry arm (`_research_artifact_message`) watches a different store
+        # through a different read: a topic ROW whose note is gone from disk, against a
+        # file that never reached a commit. One subject is not one finding — the rule in
+        # this module's `_AlarmFamily` docstring, that the two alarms which share a page
+        # are two findings — so the two research arms are two families and a registry
+        # loss can never hide behind an untracked one already on the page.
+        match=re.compile(r"^Research registry:"),
+        # The CURRENT missing count, which is the SECOND number the builder prints: a
+        # rise reads `notes missing from disk rose from {prev} to {cur}`, and
+        # `_family_reading` returns `group(1)` alone, so the capture sits on `cur` —
+        # 3-to-6 pierces a line already reading 3, and 3-to-4 does not. The builder's
+        # `fell` and level arms (a swap at a tying count) carry no rise and so have no
+        # tripwire: they fold to the day roll, which is right, because neither says the
+        # store got worse. Both heads put this number inside the first 100 characters,
+        # which is inside the `message[:1000]` the note line carries, so the reading the
+        # clause quotes is a reading the reader can check off the page.
+        reading=re.compile(r"rose from \d+ to (\d+)"),
+        unit="notes missing from disk"),
 )
 
 

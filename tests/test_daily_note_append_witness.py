@@ -2244,11 +2244,13 @@ def test_marking_a_folded_alarm_is_refused_so_the_fold_cannot_be_un_folded():
     one finding back into a line per fire.
 
     The fixtures are read out of `app.discord_notify._ALARM_FAMILIES` itself rather than
-    typed from memory, and the node asserts it covered both declared families: a family
+    typed from memory, and the node asserts it covered EVERY declared family: a family
     added later without a fixture here is a family this guard has silently stopped
     weighing. Both `queue-age` heads are checked, because #2692 is the reason that family
     has two spellings and a guard that knew only one would un-fold the alternating alarm
-    the fold was widened to catch.
+    the fold was widened to catch, and both `research-untracked-loss` heads (#5328 clause 5)
+    for that same reason, because that builder counts its cohort in its head too, so a guard
+    that knew only one spelling would un-fold the alarm across the count-of-one boundary.
     """
     from app.alarms import INSTANT, AlarmKindError, mark_clause
     import app.discord_notify as discord_notify
@@ -2260,6 +2262,16 @@ def test_marking_a_folded_alarm_is_refused_so_the_fold_cannot_be_un_folded():
                       "is 240 min old"],
         "past-next-run": ["13 draft/up_next task(s) more than one period past their own "
                           "next_run — 3 of them more than two periods"],
+        # #5328: the two research arms, with both heads of the family that spells its
+        # count two ways. The real bodies are multi-paragraph, but the guard weighs the
+        # HEAD alone — the fold matches with `re.match` — so this is what a marker would
+        # have to displace to un-fold them.
+        "research-untracked-loss": [
+            "Research note deleted from the vault with no git trace",
+            "3 research notes deleted from the vault with no git trace"],
+        "research-registry-missing": [
+            "Research registry: notes missing from disk rose from 1 to 3 since the last "
+            "check"],
     }
     assert {f.name for f in discord_notify._ALARM_FAMILIES} == set(heads), (
         f"the fold declares {[f.name for f in discord_notify._ALARM_FAMILIES]}, this node "
