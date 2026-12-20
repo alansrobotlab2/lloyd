@@ -19,7 +19,7 @@ summary: GPU 2's structured-decision engine — how it is served, its wire
   that say rank with it and do not gate on it.
 type: reference
 status: implemented
-date: 2026-11-20
+date: 2026-12-20
 ---
 
 # djev — the structured-decision engine on GPU 2
@@ -625,6 +625,22 @@ Since #1336 put djev in as the recall's ranker, the dispatch's first arm is
 `if ranker == "djev":`, which ranks the pool and returns; this hook is the
 `elif reranker is None:` below it. It is **structurally dark**, not quiet.
 
+**The log now carries a size bound the recorder enforces itself (#4410, landed
+2026-11-20, after this page's last review).** Before it `_write` only appended:
+the store reached 478,739,826 bytes against the 256 MB the `djev.shadow`
+defaults declare, with no logrotate stanza, tmpfiles entry or timer covering it.
+Now a row that would pass the cap renames the log to `shadow.jsonl.bak-<YYYYMMDD>`
+beside it — the bound is read through `config()` on the write path,
+`MAX_BACKUPS` = 2 rotations are kept, and the newest row per seam is carried into
+the fresh file so a rotation cannot leave a seam reading `dark`. Two consequences
+run through this page: `shadow.seam_log`'s `rows` is the window since the newest
+rotation and not the store's history, so the counts quoted below are
+re-derivable only against the file the probe opened; and a calibration corpus
+counted off this log is now bounded by the cap rather than by traffic (§7.3). The
+store as at 2026-12-20 is `shadow.jsonl` at 195 MB with `shadow.jsonl.bak-20260927`
+(12 MB, the hand quarantine) and `shadow.jsonl.bak-20261120` (479 MB) beside it,
+plus `shadow.fixtures.jsonl`, the rows quarantined on 2026-09-27 (§11).
+
 The row stream is read from `djev_status`, not from this page: `shadow.seam_log`
 reports rows and newest row per seam off `shadow.jsonl` itself, and
 `shadow.structurally_dark` names the seam the dispatch itself cannot reach. Re-measure
@@ -991,6 +1007,18 @@ calibration's ruling, and the four-corpus spread above is what says no round can
 make it today. Only if djev stops being the recall's ranker does the seam record
 again, and `--floors` reporting `n` past 84 is what would say it had. Read §11
 before trusting it.
+
+**What the log's size bound did to that corpus afterwards (#4410, landed
+2026-11-20).** The recorder now renames an over-cap log aside and refills it with
+one newest row per seam (§6.1), so the file `--floors` counts is the window since
+the newest rotation and `n` is no longer monotone in traffic. Probe 2026-12-20:
+the live `shadow.jsonl` holds **4** `rerank` rows, 491 `dedupe`, 253 `entity` and
+194,760 `action_review`. The 84 answers above are no longer re-derivable from the
+live file — they survive only in the older rotations. That does not touch the
+ruling, which rests on the four-corpus spread and not on this log, but it does
+retire the reopen test as worded: `n` cannot pass 84 out of a log that is
+recycled below it, so the seam's corpus has to be snapshotted outside the
+rotating file before a rising `n` can mean anything again (filed 2026-12-20).
 
 ### 7.4 djev reads option names, not only their order (#1452, 2026-09-24)
 
@@ -1399,7 +1427,7 @@ Tests: `tests/test_djev_client.py`, `test_djev_tools.py`,
 | `eval/djev_name_prior_probe.py`, `eval/djev/seeded_canvas_probe.py`, `scripts/djev_determinism_probe.py` | the name-prior probe (§7.4) and the two repeat probes (§8.2) |
 | `agent-services/bin/start-djev.sh`, `agent-services/setup/setup-djev.sh`, `agent-services/bin/bench-djev.py` | serving, setup, the bench |
 | `agent-services/supervisor/conf.d/agent-djev.conf` | the program and every tuning knob |
-| `~/.local/state/lloyd-djev/` | `shadow.jsonl`, `dropped_at_shutdown.json` |
+| `~/.local/state/lloyd-djev/` | `shadow.jsonl` and its `shadow.jsonl.bak-<YYYYMMDD>` rotations (#4410), `shadow.fixtures.jsonl` (the 2026-09-27 quarantine), `dropped_at_shutdown.json` |
 
 ---
 
@@ -1827,7 +1855,9 @@ djev on Lloyd's traffic; the recall eval decides.
   (0.208 / 0.263 / 0.217) and floors (0.50 / 0.40 / 0.80 / 0.60),
   `shadow.structurally_dark` answering with `rerank` and `shadow.seam_log`
   holding **9 `rerank` rows, newest 2026-10-11T17:44Z, dark**, which is §6.1
-  unchanged, `RECALL_RERANKER = "qmd"` with the `djev` arm and kill switch wired,
+  unchanged, `RECALL_RERANKER` wired both ways — corrected 2026-12-20, where this
+  line read `= "qmd"`: `agent_mcp/vault.py:281` ships `"djev"`, and `"qmd"` is the
+  §9.5 rollback arm, as the page's own diagram and §8.1 state,
   the 0.7 addressee gate, `action_review.mode: shadow` with `warn` out of
   `MODES`, `nightly: 4800.0`, `SHUTDOWN_FLUSH_S = 5.0` through the MODULES hook,
   and `SERVICES["agent-djev"]` declaring `"port": 8011`. The name-prior result
@@ -1847,3 +1877,23 @@ djev on Lloyd's traffic; the recall eval decides.
   reading the store: `stats()` still walks every line — measured 4.3-4.7 s warm against
   the 477 MB file on 2026-11-20 — synchronously on every `djev_status`, and whether
   capping the file is enough there is still open.
+- 2026-12-20 — **stale**. Mechanism current, three claims were not. (1) The entry
+  above stated the shipped recall ranker as `RECALL_RERANKER = "qmd"`; it is
+  `"djev"` (`agent_mcp/vault.py:281`), which this page asserts in four other
+  places, so the disagreement was inside the document — corrected in place. (2) The
+  body never carried what #4410 built: §6.1 and §10 now describe the enforced byte
+  bound, the dated rotation beside the log, its two-backup ceiling and the
+  newest-row carry, and say what a rotation does to `shadow.seam_log`'s `rows`. (3)
+  The rotation recycles the calibration corpora: `rerank` measures **4** rows live
+  against §7.3's 84, and `dedupe` 491 against §6.2's 897, so the reopen condition
+  that §7.3 states as `n` passing 84 cannot fire from a log the cap truncates —
+  §7.3 carries the reading and the caveat, and the fix (snapshot the corpus outside
+  the rotating file) is filed rather than made. Also noted, not changed: #4410's
+  key name cannot be written into the body before the Review log without moving the
+  anchor `tests/test_djev_doc_claims.py::_cap_passage` slices on, so §6.1 names the
+  bound by its behaviour; the 2026-09-21 entry's nightly-ceiling anchor
+  `workers/sources/automod_regression.py:231` has drifted to the
+  `LATENCY_BUDGET_MS` block at `workers/sources/automod_regression.py:430`; and the
+  eval-only `--djev-scan` arm (`eval/run_eval.py`, `scripts/djev_scan_ab.py`,
+  `tests/test_djev_scan_arm.py`) is a djev decision workload this page's consumer
+  list (§1, §8, §10) still does not name.
