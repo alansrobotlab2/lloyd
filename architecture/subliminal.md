@@ -2,7 +2,7 @@
 segment: architecture
 tags: [architecture,subliminal,memory,prefetch]
 type: architecture
-updated: 2026-11-20
+updated: 2026-12-20
 status: implemented
 ---
 
@@ -220,7 +220,8 @@ facts@6ms vault@140ms` shows when each one arrived.
   builtin root until 2026-11-09 (`e9e2d20e`): it never existed on this box, so
   the entry has been deleted from `_BUILTIN_SKILL_DIRS` rather than skipped at
   walk time, and `SKILLS_DIRS` is one path long on this host. Re-counted
-  2026-11-19: 218 dirs, 208 retrievable, 10 quarantined by `status:`. One walker decides
+  2026-12-20: 229 dirs, 218 retrievable, 11 quarantined by `status:` (218 dirs / 208
+  retrievable / 10 quarantined on 2026-11-19). One walker decides
   what a live skill is: `prompt_builder` imports `iter_active_skills` and
   `is_quarantined_skill_file` from that module and takes its walk roots from
   `SKILLS_DIRS` rather than carrying its own copy, so the advertised index and
@@ -237,7 +238,11 @@ facts@6ms vault@140ms` shows when each one arrived.
   the arm is on). Fixes #311, where generic stopword queries pulled
   powerpoint/youtube skills into graph-classifier sessions. Body hits are a
   tiebreaker, not a qualifier.
-- **Output:** first skill full body (≤6000 chars), second skill excerpt (≤500 chars)
+- **Output:** first skill full body (≤6000 chars), second skill excerpt (≤500 chars),
+  planned together by `_skill_injection_plan`. `prefetch.skills.push` (P5's pull arm,
+  shipped **true** on this host) is the kill switch for the whole plan: false injects
+  neither body nor excerpt, leaving the index and `skills_read` as the only route, and
+  the offer rows are still written with `landed: false` (#3305's attribution)
 - **Thresholds:** ≥3.0 for the first, ≥4.0 for the second
 - **Cache:** in-memory skill list, rebuilt only when a `SKILL.md` mtime changes
   (a `(dir, mtime)` signature over the walk roots is re-checked at most every 15 s,
@@ -248,7 +253,7 @@ facts@6ms vault@140ms` shows when each one arrived.
   because the eval runners and tests patch that name. Name/description/tag/body token sets are memoized on each cached dict
   by `skills._skill_token_sets` under a private `_tok` key, so scoring the
   whole set is one set intersection per skill (~0.2–1 ms; 283 skills when
-  this was measured, 208 today) instead of re-tokenizing 1.5 MB of bodies
+  this was measured, 218 on 2026-12-20) instead of re-tokenizing 1.5 MB of bodies
   per turn.
 - **Quarantine:** a skill whose frontmatter `status:` is one of `inactive`,
   `archived`, `disabled`, `retired`, `quarantined` is excluded from retrieval
@@ -284,18 +289,23 @@ facts@6ms vault@140ms` shows when each one arrived.
   Both helpers live in `agent_mcp/retrieval.py` since the #340 module split
   and are re-exported from `agent_mcp/facts.py` under their old underscore
   names, which is what prefetch still imports.
-- **Output:** top 2 entities × 3 facts each = ≤6 fact lines, each dated `(YYYY-MM-DD, conf c)` when its record has a date — `event_date`, then `valid_at`, a date in `source_doc`, then `created_at` (`prefetch.fact_date`; `prefetch.facts.dates`, code default on, +5 chars a line) — else `(confidence: c)` as before
+- **Output:** top 2 entities × 3 facts each = ≤6 fact lines, each dated `(YYYY-MM-DD, conf c)` when its record has a date — `event_date`, then `valid_at`, a date in `source_doc`, then `created_at` (`prefetch.facts.dates`, code default on and absent from `config.yaml` here, with `LLOYD_PREFETCH_FACT_DATES` as the eval arm's override; +5 chars a line) — else `(confidence: c)` as before
 - **Query (#4032, shipped off):** this leg and the skills leg normally search the
   raw message. With `prefetch.followup.focus_legs` on, a message carrying fewer
   than `FOLLOWUP_MAX_CONTENT_WORDS` (8) noise-filtered content words is handed to
   both legs as `focus.enrich_query(text)` instead — the arm exists because "and
   what about the other one?" reduces the skills query to the token `other` while
   the fuzzy entity matcher answers `one` with `Checkmate-in-One` and `Capital One`.
-  It is **off** in `config.yaml` (`followup.focus_legs: false`) and its A/B is
-  unrecorded as of 2026-11-20 — the decision sits with #4296, and what decides it is
+  It is **off** in `config.yaml` (`followup.focus_legs: false`), and it is off on a
+  ruling whose numbers were never published: the A/B the arm was parked for —
   `eval/run_prefetch_followup_eval.py --arm raw,focus` over
-  `eval/prefetch_followup_queries.yaml`; nothing has written the promised
-  `eval/measurements/prefetch-followup-<date>.md` yet. The runner declares the
+  `eval/prefetch_followup_queries.yaml` — was run twice, byte-identical, on 2026-11-27
+  by #4296's owed-check, and the focus arm won on both target rates (facts 0/3 → 2/3,
+  skills 8/9 → 9/9, must-be-empty outcomes unchanged), which is every clause of the
+  adoption rule that item carries. The flag stayed false, the item closed, and the
+  promised `eval/measurements/prefetch-followup-<date>.md` has still never been written
+  (re-checked 2026-12-20), so the deciding numbers exist only as an owed-settled ledger
+  row on a closed item. The runner declares the
   singular `--arm` (`dest="arms"`), so a plural there exits 2 and buys no numbers —
   both prose cites of this command said the plural until #4394. `_search_recent_sessions`
   and `_search_backlog_refs` never take the enriched query — a temporal regex and a
@@ -312,8 +322,9 @@ facts@6ms vault@140ms` shows when each one arrived.
   workers); personal and people are left to the explicit tool. The last three
   were added 2026-09-03: 8 of 20 eval queries expect docs there, and the
   agent's own design docs and task notes are what it needs mid-task. Warm lex
-  cost for 6 → 9 collections: +5–30 ms; the tenth is unmeasured and owed on
-  #4392, since the daemon serializes.
+  cost for 6 → 9 collections: +5–30 ms. The tenth was measured on 2026-11-20 despite the
+  daemon serializing: **+0.2 ms mean** on the lex leg, 86/86 inside the 300 ms budget and
+  inside `VAULT_LEX_SOFT_WAIT_MS` warm and cold, hybrid unchanged.
   This list is also what keeps prefetch on qmd's **per-collection** path, and
   since #504 so does everyone else's: `_qmd_daemon_search` used to send
   `collections: []` for a caller whose list was a superset of `VAULT_SEGMENTS`
@@ -338,22 +349,28 @@ facts@6ms vault@140ms` shows when each one arrived.
   this host) and `app.prefetch` splices it into `VAULT_COLLECTION_SLOTS` in place of
   the architecture slot. So under `both` the leg that injects `<vault-context>` into
   every turn searches **both** corpora: the qmd `architecture` collection —
-  `~/obsidian/architecture`, 32 `.md` files on disk as of 2026-11-19 (qmd's index
-  still reports 36 for it) and none newer than 2026-10-31, a clone of these docs
-  refreshed only in patches, whose `subliminal.md` is a 9,791-byte file dated
-  2026-08-23 — and `lloyd-architecture`, `~/lloyd/architecture`, this checkout's live
-  pages, edited and landed as code. Before #4392 `app.prefetch` mapped mode→name
+  `~/obsidian/architecture`, 32 `.md` files on disk re-counted 2026-12-20 and still
+  roughly a third shorter than the live tree (its newest file is `knowledge-graph.md`,
+  2026-12-03), a clone of these docs refreshed only in patches, whose `subliminal.md`
+  is still the 9,791-byte file dated 2026-08-23 — and `lloyd-architecture`,
+  `~/lloyd/architecture`, this checkout's live pages (37 `.md` on 2026-12-20), edited
+  and landed as code and re-indexed on a landing by `qmd-watcher.sh`. Before #4392 `app.prefetch` mapped mode→name
   itself with a `== "repo"` ternary that honoured one of the three modes, so under
   `both` every turn was handed the stale clone and none of the live docs. The
   widening
   changed no request shape — the list is still not a superset of `VAULT_SEGMENTS`,
   so the ask stays pool-equals-limit, which
   `tests/test_prefetch.py::test_vault_leg_sends_both_architecture_corpora_to_the_daemon`
-  reads off the wire. What it cost is still open: the `both` decision was priced on
-  the recall path only (+0.061 mrr_doc over the 79 doc-gold queries,
-  `eval/measurements/architecture-collection-2026-11-10.md`), and the 86-query
-  prefetch eval has not been re-run with the tenth collection in scope, nor the
-  vault leg's wall time taken against the 300 ms budget — both owed on #4392.
+  reads off the wire. What it cost is measured, on both paths. The recall path was
+  priced first (+0.061 mrr_doc over the 79 doc-gold queries,
+  `eval/measurements/architecture-collection-2026-11-10.md`); #4392's owed-check then
+  re-ran the prefetch eval over the then-current gold set with and without the tenth
+  name on 2026-11-20: merged doc_hit 0.186 → 0.233 and MRR 0.100 → 0.124, hybrid alone
+  0.151 → 0.198, 4 paired gains and 0 losses, slots/query 3.33 → 3.30 — McNemar
+  p=0.125, so at that n the gain is not significant and one of the four gains is a
+  scorer substring coincidence. Ruling: **keep** `both` for prefetch permanently, the
+  widening free on latency (`prefetch-4392-AB-20261120-105424.json` and
+  `prefetch-4392-latency-20261120-105325.json`, both under `EVAL_BASELINES_DIR`).
 - **Two legs, sequenced:**
   - **3a `lex` only** — 6–50 ms per call once the terms are warm, 0.5–1.3 s
     on a term's first sight. Waited on for at most 150 ms after the other
@@ -378,8 +395,9 @@ facts@6ms vault@140ms` shows when each one arrived.
     `VecIndex` replaced the exact scans that made it 1.1–3.0 s), so the wait
     loop holds the turn for it up to the budget, and `_fuse_fresh_vault`
     merges it with 3a's hits. The two are not a superset of each other — on
-    the 86-query prefetch eval lex alone scored doc_hit 0.140, hybrid alone
-    0.151, fused 0.221 — so neither replaces the other. Replaying the real
+    on the 2026-09-24 prefetch eval lex alone scored doc_hit 0.140, hybrid alone
+    0.151, fused 0.221 (the 2026-11-20 re-measure of the same legs, tenth collection
+    in scope, reads 0.093 / 0.198 / 0.233) — so neither replaces the other. Replaying the real
     `_prefetch_run` over the gold set as a first turn: hybrid landed 86/86,
     doc_hit 0.151 → 0.221, MRR 0.093 → 0.114 (7 queries better, 1 worse),
     turn p50 27 → 62 ms and p90 301 → 89 ms (the old path pinned 14 of 86
@@ -466,16 +484,16 @@ precision-first parallel source that sidesteps that entirely.
   nothing tells it apart. What the boundary does not reach is a date written
   with separators: `#2026-04-21` and `dated 2026-04-21` each still capture
   `2026`, an open precision hole recorded on #4393.
-  Live IDs span 9–4391 (9–387 when this was written, 9–3080 on 2026-10-20 —
-  roughly 1,300 new ids a month), which collides with HTTP status codes and millisecond
+  Live IDs span 9–5324 (9–387 when this was written, 9–3080 on 2026-10-20, 9–4391
+  on 2026-11-19 — roughly a thousand new ids a month), which collides with HTTP status codes and millisecond
   values, so a **bare** number is also rejected when followed by a unit
   (`300ms`, `512mb`, `3 sec`) or preceded by code/port context (`HTTP 302`,
   `returned a 404`, `port 8080`, `BUDGET_MS = 300`). `#NNN` is never filtered.
 - **Source:** `~/obsidian/backlog/*.md`, indexed by leading task ID. The
-  directory is re-stat'ed every 60 s (4,329 `.md` files on 2026-11-19, 3,018 on
-  2026-10-20; a full scandir+stat pass over that many measures 8.7 ms, so the
-  minute boundary costs ~0.015 ms/s of
-  averaged GIL time) and only files whose
+  directory is re-stat'ed every 60 s (5,261 `.md` files on 2026-12-20, 4,329 on
+  2026-11-19, 3,018 on 2026-10-20; a full scandir+stat pass over today's 5,261 measures
+  16.1 ms, so the minute boundary averages ~0.27 ms/s of
+  GIL-held time) and only files whose
   mtime changed are re-read and parsed; the old rebuild re-parsed every file
   (~216 ms of GIL-held CPU landing inside the budget once a minute). A stale
   cache is retained on rescan failure rather than breaking prefetch.
@@ -910,11 +928,14 @@ Tier-2 topic extraction (above).
 `eval/run_eval.py` + `eval/vault_recall_queries.yaml` — hand-written queries over
 the live personal vault, scored for `entity_hit` / `doc_hit` / `topk_overlap`
 against expected entities and documents. Written to baseline retrieval before and
-after graph-vote re-ranking changes. The gold set is **86 queries** on 2026-11-19
-(single 19, multi-hop 19, hard 12, technical 16, fuzzy 11, recent 9), not the 20
+after graph-vote re-ranking changes. The gold set is **88 queries** re-counted
+2026-12-20 (single 19, multi-hop 19, hard 12, technical 18, fuzzy 11, recent 9), not the 20
 this page counted on 2026-09-20 — it stood at 81 until `15bc6fc5` (2026-11-10)
-added the five extra `technical` ones — and `run_prefetch_eval.py` loads the same
-file, so its "dev set of 20" is 86 too. #1552 re-pointed every `expect_docs` path that had gone
+added the five extra `technical` ones, and #4357 (2026-11-24) took it 86 → 88 with two
+rows naming `plans/` documents — and `run_prefetch_eval.py` loads the same
+file, so its "dev set of 20" is 88 too. The size is self-declared in a `GOLD SET SIZE`
+comment in the yaml and `tests/test_eval_corpus_guard.py` re-counts it against the rows,
+so a growth is loud rather than silent. #1552 re-pointed every `expect_docs` path that had gone
 unreadable, so any comparison against an artifact older than that is void.
 
 **Baselines left the repo:** `app.paths.EVAL_BASELINES_DIR` is now
@@ -967,7 +988,7 @@ Two things to be honest about:
 ### Prefetch-path eval
 
 `eval/run_prefetch_eval.py` runs the `vault_recall_queries.yaml` set (81 queries
-on 2026-11-10, the day this section's first table ran; 86 today — it was 20 when
+on 2026-11-10, the day this section's first table ran; 88 re-counted 2026-12-20 — it was 20 when
 this section was first written, and the second table is from then) through the vault leg as
 deployed, as a *first turn* (fresh `SessionFocus`, no prior context — the
 hardest case), and scores `doc_hit` / MRR against `expect_docs` for the lex
@@ -1172,3 +1193,19 @@ with the genuinely correct answer, never an easier target.
   task-ref regex has no right boundary, so `#20260421` cites Task #2026 today and
   every 5-digit id will cite a wrong task from ~2027-04); both confirmed by running
   `_search_backlog_refs` and the two live collection lists, not by reading.
+- **2026-12-20:** re-read against the tree; **stale** — the mechanisms all still hold
+  (badge tuple 12/10, budget, the #4392 `architecture_collections` single mapper, the
+  #4393 right boundary, #4267's one session walk, the 15 s skill cache and its
+  still-absent pseudo-query cache all re-verified), and what moved was measurements and
+  two claims the tree has since answered. Corrected: the skill inventory (229 dirs /
+  218 retrievable / 11 quarantined), the backlog store (5,261 files, ids to 5324, and a
+  re-stat pass re-measured at 16.1 ms — the averaged-GIL figure was a factor of ten off),
+  the gold set (86 → 88 queries, `technical` 16 → 18, #4357 the growth), and the vault's
+  `architecture` clone (32 files, newest 2026-12-03; the "qmd reports 36" parenthetical
+  was the *repo* collection's count, dropped as unresolvable). Both #4392 owed legs
+  landed on 2026-11-20, so the tenth collection is no longer "unmeasured" and the
+  `both`-for-prefetch cost is recorded rather than open. `prefetch.fact_date` was a
+  phantom key — the real switch is `prefetch.facts.dates` — and `prefetch.skills.push`,
+  the live kill switch for the whole skill-push plan, is now named. The `focus_legs`
+  bullet no longer says the A/B is unrecorded: it was run on 2026-11-27 and the focus
+  arm won on both rates, which is the filed item, not a doc fix.
