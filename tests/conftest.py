@@ -1143,6 +1143,14 @@ def _isolate_djev_shadow(tmp_path_factory):
     `_write()` opens `SHADOW_LOG`, `_record_pending_drops()` writes
     `PENDING_DROPS`, and both `mkdir` `STATE_DIR`.
 
+    #5330 adds two more, and they are the leak that matters most: a rotation now
+    FOLDS the rows it cut into `shadow.corpus.jsonl`, which is the append-only
+    calibration corpus `eval/djev/replay.py --floors` reads to set a floor. A test
+    that rotates a fixture log without repointing it would write fixture rows into
+    the one file the floors are calibrated from — permanently, because nothing ever
+    rewrites it — which is #1324's defect shape with a longer half-life. Same
+    reasoning as above: patched at session scope, no teardown.
+
     Pinned by `tests/test_djev_shadow_isolation.py`, whose child-pytest node is
     #1324's reproduction (`HOME=$FH pytest tests/test_backlog_dedupe.py
     tests/test_backlog_spawn_loop.py` must leave no shadow log in `$FH`) run as
@@ -1157,6 +1165,8 @@ def _isolate_djev_shadow(tmp_path_factory):
     djev_shadow.STATE_DIR = root
     djev_shadow.SHADOW_LOG = root / "shadow.jsonl"
     djev_shadow.PENDING_DROPS = root / "dropped_at_shutdown.json"
+    djev_shadow.SHADOW_CORPUS = root / djev_shadow.CORPUS_NAME
+    djev_shadow.CORPUS_SOURCES = root / djev_shadow.CORPUS_SOURCES_NAME
 
 
 @pytest.fixture

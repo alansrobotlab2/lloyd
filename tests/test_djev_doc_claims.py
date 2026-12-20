@@ -2428,3 +2428,98 @@ def test_section_sevens_measurements_and_the_canvas_rejection_are_untouched():
     assert _flat7(_CANVAS_REJECTION) in _flat7(_section(text, "## 2. Serving")), (
         "§2.2's #1345 rejection is gone, and with it the one prior rejection this "
         "page has always carried")
+
+
+# ---------------------------------------------------------------------------
+# §7.3's reopen condition after #5330: what it counts on, and the anchor that
+# keeps the `max_log_mb` guard pointed at its own passage
+# ---------------------------------------------------------------------------
+
+#: The corpus's name comes from the code, not from a literal here. The one property that
+#: keeps the corpus alive is that `_prune_backups`' glob cannot name it, so the prose is
+#: graded against the constant the prune actually uses: rename `BACKUP_PREFIX` to cover
+#: `shadow.corpus.` and this node goes red with it.
+def _corpus_constants():
+    from app import djev_shadow
+    return djev_shadow.CORPUS_NAME, djev_shadow.BACKUP_PREFIX
+
+
+def test_section_7_3_states_the_reopen_count_as_a_corpus_count_with_its_window_dated():
+    """§7.3 has to say WHICH file the reopen count comes from, and over what window.
+
+    The reopen condition is `--floors` reporting `n` past 84. Before #5330 that number
+    came from `shadow.jsonl`, which the recorder renames aside at its byte cap and refills
+    with one row per seam — so `n` moved DOWN at a rotation and a rise could never be
+    attributed to a rollback window, and worse, the same command printed n=48 (min 0.8572)
+    or n=84 (min 0.7546, p05 0.8548) depending on which file it was pointed at, with
+    nothing in the payload naming the file. A count with no file against it cannot be
+    dated, and an undatable count cannot be a reopen condition.
+
+    So the paragraph that carries the corpus name is required to carry the whole reading
+    together: the count (84), the basis (`on the corpus`), the probe date, and the two
+    rollback dates the 84 rows came from. Split across four paragraphs in three sections
+    they would stop entailing anything, which is how §7.3 lost the provenance of its own
+    figure the first time.
+    """
+    text = _doc_text()
+    corpus_name, backup_prefix = _corpus_constants()
+    heading = re.search(r"^### 7\.3 .*$", text, re.M)
+    assert heading, "there is no §7.3 heading to scope to"
+    body = _section(text, heading.group(0))
+    flat = _flat(body)
+    assert FLOOR_REOPEN in flat, "§7.3 has lost the reopen phrase itself"
+
+    paras = [p for p in body.split("\n\n") if corpus_name in p]
+    assert paras, (
+        f"§7.3 never names the corpus file {corpus_name!r}, so the reopen condition is "
+        "still a bare `n` past 84 with no file behind it — and the log it was counted on "
+        "shrinks at every rotation, which is #5330")
+    para = _flat("\n\n".join(paras))
+    assert "on the corpus" in para, (
+        f"the §7.3 paragraph naming {corpus_name!r} does not say the reopen count is read "
+        "ON the corpus, which is the whole difference between a rising number and a "
+        "number that only ever fell")
+    assert re.search(r"past \*{0,2}84", para), (
+        f"the reopen threshold in the corpus paragraph is no longer 84, so the figure "
+        f"{FLOOR_PROBE} froze is not the one the sentence re-opens against")
+    assert FLOOR_PROBE in para, (
+        "the corpus paragraph dropped the probe date: a count needs the date it was read, "
+        "since the corpus is now a window that grows")
+    assert FLOOR_ANSWERS in para and FLOOR_REQUESTS in para, (
+        "the corpus paragraph lost 84 or 9, the answers and requests of the frozen basis")
+    for d in FLOOR_WINDOWS:
+        assert d in para, (
+            f"the corpus paragraph no longer names {d}, one of the two rollback windows "
+            "the 84 answers came from; §7.3's own sentence calls a corpus without a dated "
+            "window a fabrication")
+    assert corpus_name.startswith("shadow.") and not corpus_name.startswith(
+        backup_prefix), (
+        f"the corpus name {corpus_name!r} is inside the prune prefix {backup_prefix!r}; "
+        "the doc claims the prune cannot reach it, and the code would have to agree")
+
+
+def test_the_max_log_mb_anchor_is_still_below_the_review_log():
+    """The `max_log_mb` passage `_cap_passage` slices on has not moved.
+
+    `_cap_passage` takes `[first index of 'max_log_mb'] - 400 : +2000`, so the FIRST
+    occurrence anywhere in the document is the guard's anchor: the key name arriving in
+    §6.1 or §10 would silently re-point the whole bound passage at a different paragraph,
+    and the guard would grade that one and call it green. The first occurrence therefore
+    has to stay where the 2026-12-20 review pass put it — inside the Review log, after its
+    heading — which is a position check and not just "the guard is green today".
+
+    The second assert runs the real guard over the current text rather than trusting this
+    one: a position that moved into ANOTHER wrong passage would satisfy the index test and
+    still be ungraded, and #4951's lesson is that an anchor check and the anchor's own
+    check are two different instruments.
+    """
+    text = _doc_text()
+    assert "## Review log" in text, "the Review log heading is gone; nothing anchors here"
+    at = text.index("max_log_mb")
+    assert at > text.index("## Review log"), (
+        "`max_log_mb` now appears before the Review log heading, so the passage "
+        "`_cap_passage` slices has moved off the sentences #4410's bound is described by")
+    assert _cap_passage_problems(text, enforced=True, prefix="shadow.jsonl.bak-",
+                                 max_backups=2) == [], (
+        "the anchor test above is green but the passage it now slices no longer describes "
+        "the recorder: the guard is grading a different paragraph")

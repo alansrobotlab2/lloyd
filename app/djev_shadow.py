@@ -71,7 +71,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from app import djev
 
@@ -427,8 +427,212 @@ def _rotate(now: float | None = None) -> bool:
         with SHADOW_LOG.open("a", encoding="utf-8") as fh:
             for raw in carried:
                 fh.write(raw + "\n")
+    # The rows this cut moved aside are the calibration corpus's next append (#5330):
+    # the live log is now a window, and a `label_mass` floor counted off a window shrinks
+    # at every cap hit. Folded after the carry so a store that cannot take the fold still
+    # keeps its seams lit, and inside its own `try` so a fold failure cannot skip the
+    # prune either.
+    try:
+        fold_into_corpus(backup, reason="rotation")
+    except Exception as exc:  # noqa: BLE001 — the corpus is never worth a dark seam
+        logger.debug("djev shadow: corpus fold failed after a rotation: %s", exc)
     _prune_backups()
     return True
+
+
+# ---------------------------------------------------------------------------
+# The calibration corpus (#5330)
+# ---------------------------------------------------------------------------
+#
+# A rotation moves the traffic log aside and refills it with one row per seam, so the
+# live file is a WINDOW and any count read off it goes DOWN at every cap hit. The
+# `label_mass` floors are calibrated against row counts — `architecture/djev.md` §7.3
+# froze 84 rerank answers and §6.2 897 dedupe rows — so a count a threshold was read
+# off must not be shrinkable by the file that stores it. The rotated-out rows are
+# therefore folded, once per file, into an append-only corpus:
+#
+#   shadow.jsonl            traffic log: capped, recycled  -> seam_log's liveness rows
+#   shadow.corpus.jsonl     every row ever rotated out     -> `replay.py --floors`
+#
+# The name is deliberately OUTSIDE `BACKUP_PREFIX`: `_prune_backups` is the only
+# deleter that reaches this directory and its glob is that prefix, so a corpus sharing
+# the prefix would be deleted two rotations after the one that wrote it.
+# `shadow.fixtures.jsonl`, the 2026-09-27 hand quarantine already in this store, is the
+# file-shaped precedent; what was missing was a writer and a reader agreeing on it.
+CORPUS_NAME = "shadow.corpus.jsonl"
+
+#: One line per file folded into the corpus: digest, name, rows, why, when. Idempotence
+#: lives here rather than in a per-row index — a file is folded once, so re-running the
+#: seed over a seeded store adds nothing, and this stays a dozen lines a year instead of
+#: two million. A fold that died before journaling duplicates rows, which is why the
+#: reader (`read_unique_rows`) collapses them rather than trusting the writer.
+CORPUS_SOURCES_NAME = "shadow.corpus.sources.tsv"
+
+SHADOW_CORPUS = STATE_DIR / CORPUS_NAME
+CORPUS_SOURCES = STATE_DIR / CORPUS_SOURCES_NAME
+
+
+def _fold_digest(path: Path) -> str | None:
+    """sha256 of a file's bytes, or None when it cannot be read.
+
+    Content, not name: a rotation renames the log, so the same bytes arrive under two
+    names and a name-keyed journal would fold one window twice.
+    """
+    h = hashlib.sha256()
+    try:
+        with Path(path).open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _folded_digests() -> set[str]:
+    """The journal's digests — every file already folded into the corpus."""
+    out: set[str] = set()
+    try:
+        with Path(CORPUS_SOURCES).open("r", encoding="utf-8") as fh:
+            for line in fh:
+                if line.strip():
+                    out.add(line.split("\t", 1)[0])
+    except OSError:
+        pass                                   # no journal yet: nothing is folded
+    return out
+
+
+def fold_into_corpus(path: "Path | str", *, reason: str = "fold") -> dict:
+    """Append every row of one shadow-format file to the corpus, once per file.
+
+    Returns what it did rather than raising: the caller on the rotation path must be
+    able to report a fold that did not happen without losing the rotation, and the seed
+    route reports one line per backup it found.
+
+    The lines are appended verbatim (no re-dump), for the same reason `_rotate` carries
+    rows verbatim: the row IS the observation and re-serialising it rewrites the
+    distribution the floors are measured on. A file whose digest is already in the
+    journal is skipped, so the seed is idempotent.
+    """
+    src = Path(path)
+    digest = _fold_digest(src)
+    if digest is None:
+        return {"source": src.name, "folded": False, "reason": "unreadable", "rows": 0}
+    if digest in _folded_digests():
+        return {"source": src.name, "folded": False, "reason": "already-folded",
+                "rows": 0}
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    rows = 0
+    with src.open("r", encoding="utf-8", errors="replace") as fr, \
+            Path(SHADOW_CORPUS).open("a", encoding="utf-8") as fw:
+        for line in fr:
+            line = line.rstrip("\n")
+            if not line.strip():
+                continue
+            fw.write(line + "\n")
+            rows += 1
+    try:
+        with Path(CORPUS_SOURCES).open("a", encoding="utf-8") as fh:
+            fh.write(f"{digest}\t{src.name}\t{rows}\t{reason}\t"
+                     f"{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n")
+    except OSError:
+        # The rows are already in the corpus; losing the journal costs idempotence on
+        # the next run of the seed, and the reader collapses the duplicate rows.
+        logger.debug("djev shadow: could not journal the corpus fold", exc_info=True)
+    return {"source": src.name, "folded": True, "reason": reason, "rows": rows,
+            "corpus": str(SHADOW_CORPUS)}
+
+
+def seed_corpus(store: "Path | None" = None) -> dict:
+    """Fold the store's existing rotated logs into the corpus.
+
+    The salvage route (#5330): §7.3's 84 rerank answers and §6.2's 897 dedupe rows now
+    exist only inside `shadow.jsonl.bak-*`, and `_prune_backups` deletes the oldest of
+    those at the next two cap hits. It READS each backup — no rename, no rewrite, no
+    delete, so a fold that went wrong still has its source on disk — and folds oldest
+    first so the corpus's own order follows the traffic's. Re-running it adds no row:
+    every file's digest is already journalled.
+    """
+    root = Path(STATE_DIR) if store is None else Path(store)
+    found: list[tuple[float, Path]] = []
+    for p in root.glob(f"{BACKUP_PREFIX}*"):
+        try:
+            found.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    report: dict[str, Any] = {"store": str(root), "corpus": str(SHADOW_CORPUS),
+                             "found": len(found), "folded": [], "skipped": [],
+                             "rows": 0}
+    for _, bak in sorted(found):
+        res = fold_into_corpus(bak, reason="seed")
+        (report["folded"] if res["folded"] else report["skipped"]).append(res)
+        report["rows"] += res["rows"]
+    return report
+
+
+def read_unique_rows(path: "Path | str") -> "Iterator[dict]":
+    """Every DISTINCT row of a shadow-format file, in file order, each once.
+
+    A byte-identical row twice is one observation counted twice, and the corpus holds
+    some legitimately: `_rotate` carries the newest row per seam back into the live log,
+    so the rotation after next folds that same row a second time. A floor percentile read
+    off a duplicated sample is a different measurement, so every reader of the corpus
+    comes through here — one writer and one reader agreeing on one count.
+
+    Identity is the whole line, hashed (`sha1`) rather than held, so reading a corpus of
+    two million rows costs a set of digests and not a second copy of the file.
+    """
+    seen: set[str] = set()
+    try:
+        fh = Path(path).open("r", encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    with fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            key = hashlib.sha1(line.encode("utf-8", "replace")).hexdigest()
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                yield rec
+
+
+def corpus_stats(path: "Path | None" = None) -> dict:
+    """Distinct rows and `label_mass` answers per seam, counted on the corpus.
+
+    The corpus-backed count. It is NOT `seam_log_stats()`'s `rows`: that one stays the
+    LOG's count because it is the #1372 liveness signal, and a corpus-backed `rows` can
+    never go dark — the whole point of the corpus is that it does not shrink.
+    """
+    src = Path(SHADOW_CORPUS) if path is None else Path(path)
+    out: dict[str, Any] = {"corpus": str(src), "exists": src.is_file(), "rows": 0,
+                           "duplicate_rows": 0, "seams": {}}
+    for rec in read_unique_rows(src):
+        out["rows"] += 1
+        seam = str(rec.get("seam") or "-")
+        s = out["seams"].setdefault(seam, {"rows": 0, "label_mass": 0})
+        s["rows"] += 1
+        d = rec.get("djev")
+        if isinstance(d, dict):
+            for a in (d.get("answers") or {}).values():
+                if isinstance(a, dict) and isinstance(a.get("label_mass"),
+                                                      (int, float)):
+                    s["label_mass"] += 1
+    try:
+        with src.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.strip():
+                    out["duplicate_rows"] += 1
+    except OSError:
+        out["duplicate_rows"] = 0
+    out["duplicate_rows"] = max(0, out["duplicate_rows"] - out["rows"])
+    return out
 
 
 def _enforce_cap(incoming_bytes: int, cfg: dict | None = None) -> bool:

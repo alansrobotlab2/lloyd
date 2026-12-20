@@ -188,3 +188,160 @@ def test_the_regression_check_uses_this_file_s_names():
     env = R._replayed({"X": "1"}, tmp := "/tmp/x.sqlite", R.ARM_CURRENT)
     assert env == {"X": "1", djev.REPLAY_ENV: tmp, djev.REPLAY_ARM_ENV: "current",
                    djev.REPLAY_ANCHOR_ENV: "baseline"}
+
+
+# ---------------------------------------------------------------------------
+# The calibration corpus (#5330): where --floors counts, and what it says it read
+# ---------------------------------------------------------------------------
+#
+# `shadow.jsonl` is renamed aside at the recorder's byte cap and refilled with one row
+# per seam, so a seam's count read off it goes DOWN at every cap hit. Measured
+# 2026-12-20 on the live store: `floors_from_shadow(shadow.jsonl)` reports `rerank`
+# n=48 (min 0.8572, p05 0.9078) while `floors_from_shadow(shadow.jsonl.bak-20261120)`
+# reports n=84 (min 0.7546, p05 0.8548) — the figures `architecture/djev.md` §7.3 froze
+# from probe 2026-10-26. Two different distributions out of one command, and nothing in
+# the payload said which window was read. So `--floors` counts the append-only corpus the
+# rotation folds into, and names the file it read.
+
+import importlib.util
+import pathlib
+import sys
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+def _load_replay():
+    """Import `eval/djev/replay.py` by path.
+
+    `eval/` is not a package (no `__init__.py`, and `eval` is a builtin name), and the
+    node below crosses the CLI boundary rather than re-implementing it, so the module has
+    to be loaded the way a caller on the box loads it.
+    """
+    existing = sys.modules.get("djev_replay_under_test")
+    if existing is not None:
+        return existing
+    spec = importlib.util.spec_from_file_location(
+        "djev_replay_under_test", _ROOT / "eval" / "djev" / "replay.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["djev_replay_under_test"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+R = _load_replay()
+
+
+def _shadow_store(tmp_path, monkeypatch, *, corpus_rows=None, log_rows):
+    """A store with a corpus and a traffic log holding DIFFERENT distributions.
+
+    The two files have to be distinguishable or these nodes prove nothing about which one
+    was read: three answers here against two there, at different `label_mass` values.
+    """
+    from app import djev_shadow
+    corpus = tmp_path / djev_shadow.CORPUS_NAME
+    log = tmp_path / "shadow.jsonl"
+    if corpus_rows is not None:
+        corpus.write_text("\n".join(corpus_rows) + "\n")
+    log.write_text("\n".join(log_rows) + "\n")
+    monkeypatch.setattr(djev_shadow, "SHADOW_CORPUS", corpus)
+    monkeypatch.setattr(R, "SHADOW_LOG", log)
+    return corpus, log
+
+
+def _mass_row(ts, seam, lm):
+    return json.dumps({"ts": ts, "seam": seam, "n_questions": 1,
+                       "djev": {"answers": {"q0": {"label_mass": lm,
+                                                   "argmax": "0"}}}})
+
+
+def test_the_floors_count_the_corpus_and_not_the_rotating_log(tmp_path, monkeypatch):
+    """Corpus present → counted there, and the payload says so in both fields.
+
+    The reopen condition in §7.3 is `--floors` reporting `n` past 84, and a count that
+    moves DOWN at a rotation can never satisfy it. Pinning which file is read is what
+    makes the number mean anything: the two figures above came out of the same live
+    command on 2026-12-20 depending only on which file it was pointed at.
+    """
+    corpus, log = _shadow_store(
+        tmp_path, monkeypatch,
+        corpus_rows=[_mass_row(1_779_000_000.0, "rerank", 0.7546),
+                     _mass_row(1_779_100_000.0, "rerank", 0.8548),
+                     _mass_row(1_779_200_000.0, "rerank", 0.9619)],
+        log_rows=[_mass_row(1_780_000_000.0, "rerank", 0.9993)])
+
+    out = R.floors_from_shadow()
+
+    assert out["source"] == "corpus", (
+        f"--floors reported source {out['source']!r} while a corpus exists; counting the "
+        "log is what made §7.3's 84 read as 48")
+    assert out["log"] == str(corpus), (
+        f"the payload names {out['log']!r}, not the corpus at {corpus}: a figure with no "
+        "file against it cannot be dated, which is the defect #5330 is about")
+    assert out["seams"]["rerank"]["n"] == 3, out["seams"]
+    assert out["seams"]["rerank"]["min"] == pytest.approx(0.7546), out["seams"]
+    assert log.is_file(), "the traffic log has to survive being unread"
+
+
+def test_the_floors_read_the_log_only_when_there_is_no_corpus(tmp_path, monkeypatch):
+    """No corpus, or an empty one → the log, and `source` says `log`.
+
+    A store that has never rotated has no corpus, and falling back there is the only
+    honest answer; but an EMPTY corpus is the same shape as that store and must not be
+    reported as a corpus count of zero, which is how a floor would get calibrated against
+    nothing. Both edges are asserted because the reopen test reads both as "no data".
+    """
+    _corpus, log = _shadow_store(tmp_path, monkeypatch, corpus_rows=None,
+                                 log_rows=[_mass_row(1_780_000_000.0, "dedupe", 0.61),
+                                           _mass_row(1_780_000_100.0, "dedupe", 0.83)])
+    out = R.floors_from_shadow()
+    assert out["source"] == "log" and out["log"] == str(log), out
+    assert out["seams"]["dedupe"]["n"] == 2, out
+
+    log.parent.joinpath("shadow.corpus.jsonl").write_text("")   # 0 bytes
+    empty = R.floors_from_shadow()
+    assert empty["source"] == "log" and empty["log"] == str(log), (
+        f"an empty corpus was reported as the source with {empty['rows']} rows: a floor "
+        "read off it would be calibrated against nothing while claiming to be dated")
+
+
+def test_the_floors_count_a_carried_row_once_not_twice(tmp_path, monkeypatch):
+    """A rotation carries the newest row per seam into the new log, so the fold after
+    next writes that same row into the corpus a second time. `n` is distinct observations:
+    a percentile over a sample where one request appears twice is a different measurement
+    from the one §7.3 froze, and it is the one a floor would be set from.
+    """
+    carried = _mass_row(1_779_500_000.0, "rerank", 0.7546)
+    _shadow_store(tmp_path, monkeypatch,
+                  corpus_rows=[carried, carried,
+                               _mass_row(1_779_600_000.0, "rerank", 0.9)],
+                  log_rows=[_mass_row(1_780_000_000.0, "rerank", 0.5)])
+
+    out = R.floors_from_shadow()
+
+    assert out["seams"]["rerank"]["n"] == 2, (
+        f"the corpus counted {out['seams']['rerank']['n']} answers from 3 lines of which "
+        "two are the same row: the duplicate is the carry, not new traffic")
+    assert out["rows"] == 2, out
+
+
+def test_the_floors_command_prints_the_file_it_counted(tmp_path, monkeypatch, capsys):
+    """The process boundary the operator actually crosses: `replay.py --floors`.
+
+    Everything above is the function; the harm was a human reading a printed number. So
+    the CLI's own stdout has to carry the corpus path, with no argument passed — the
+    default is the corpus, not a flag somebody has to remember.
+    """
+    corpus, _log = _shadow_store(
+        tmp_path, monkeypatch,
+        corpus_rows=[_mass_row(1_779_000_000.0, "rerank", 0.7546)],
+        log_rows=[_mass_row(1_780_000_000.0, "rerank", 0.9993),
+                  _mass_row(1_780_000_100.0, "rerank", 0.9991)])
+    monkeypatch.setattr(sys, "argv", ["replay.py", "--floors"])
+
+    R.main()
+
+    printed = capsys.readouterr().out
+    payload = json.loads(printed)
+    assert payload["log"] == str(corpus) and payload["source"] == "corpus", printed
+    assert "shadow.corpus.jsonl" in printed, printed
+    assert payload["seams"]["rerank"]["n"] == 1, payload

@@ -594,7 +594,12 @@ by accident.
 
 Rows go to `~/.local/state/lloyd-djev/shadow.jsonl`. That is outside the repo,
 like the automod state dir, because a landing rewrites the tree while this file
-is being appended to. One row per decision:
+is being appended to. The same store holds `shadow.corpus.jsonl`, the append-only
+calibration corpus that every rotation folds its rows into and that
+`replay.py --floors` counts (`_rotate`, `fold_into_corpus` and `seed_corpus` here,
+`read_unique_rows` on the read side) — the log is the traffic window, the corpus is
+the sample the floors are calibrated against, and §7.3 says why they are two files.
+One row per decision:
 
 | Field | |
 |---|---|
@@ -1019,6 +1024,28 @@ ruling, which rests on the four-corpus spread and not on this log, but it does
 retire the reopen test as worded: `n` cannot pass 84 out of a log that is
 recycled below it, so the seam's corpus has to be snapshotted outside the
 rotating file before a rising `n` can mean anything again (filed 2026-12-20).
+
+**What the seam reopening counts on now (#5330, landed 2026-12-20).** The recorder
+folds every row it rotates out into `shadow.corpus.jsonl`, in that same store —
+append-only, and named outside the `shadow.jsonl.bak-` prefix that the backup prune
+globs, so the only deleter that reaches this store cannot reach it. `replay.py --floors` counts from that corpus and
+names in its payload which file it read, which is what makes a figure dateable: the
+corpus is the whole window since folding began, the log is only the window since the
+newest rotation, and until now the same command printed either without saying which —
+the 2026-12-20 reading said `rerank` n=48 where the file it rotated out said n=84. So
+the reopen condition is `--floors` reporting `n` past **84** counted **on the corpus**,
+with the file named in the same payload as the count: the 84 `label_mass` answers over
+9 requests (min 0.7546, p05 0.8548) are probe 2026-10-26 of the rows the 2026-09-21 and
+2026-10-11 rollback windows left, and a rising corpus count is the only thing that can
+say the seam records again. Two things that does not settle: the seed route —
+`seed_corpus()` in `app/djev_shadow.py`, over the store's existing `bak-` files —
+still has to be run against the live store, because the only surviving copy of those
+84 is the 2026-11-20 rotation and the prune deletes it at the rotation after next; and
+whether a seeded corpus is a usable basis for a `rerank` floor stays calibration's
+ruling, since it is the four-corpus spread above, not the row count, that leaves the
+floor unset.
+`seam_log`'s own `rows` deliberately stays log-backed — it is the #1372 dark-seam
+alarm, and a count that can never fall to zero is not an alarm.
 
 ### 7.4 djev reads option names, not only their order (#1452, 2026-09-24)
 

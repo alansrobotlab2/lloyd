@@ -70,6 +70,7 @@ sys.path.insert(0, str(LLOYD_HOME))
 os.environ.setdefault("LLOYD_DJEV_SHADOW", "0")
 
 from app import djev  # noqa: E402
+from app import djev_shadow  # noqa: E402
 from app.paths import PIPELINE_DIR, VAULT_FACTS_ROOT  # noqa: E402
 from app.data_root import vault_root
 from eval.djev import schemas  # noqa: E402
@@ -593,27 +594,55 @@ def _dist(values: list[float]) -> dict | None:
 # Floors
 # ---------------------------------------------------------------------------
 
-def floors_from_shadow(path: Path = SHADOW_LOG) -> dict:
-    """The `label_mass` distribution per seam, from the shadow log.
+def _floors_source(path: Path | None) -> tuple[Path, str]:
+    """Which file `--floors` counts, and what to call it in the payload.
 
-    This is what step 6 of the plan sets the floors from. Until the log has
-    rows, `eval/djev/replay.py --corpus <c>` over a recorded corpus of the
-    SAME schema is the honest stand-in and its provenance is recorded as such
-    — a floor read off a corpus is a measurement, a floor chosen because 0.5
-    is a round number is not.
+    The corpus first (#5330): the live log is renamed aside at `max_log_mb` and refilled
+    with one row per seam, so a seam's count read off it drops by nearly all its rows at
+    every cap hit — the 2026-11-20 rotation left 9 `rerank` rows in the rotated-out file
+    and one in the new one, which is how §7.3's frozen 84 became unreproducible from the
+    live file. The corpus is the append-only file the rotation writes into, so a count
+    there can only grow. The log is read only when the corpus does not exist (or holds no
+    bytes): a store that has never rotated has nothing else to offer, and an empty corpus
+    has nothing to count.
     """
+    if path is not None:
+        named = Path(path)
+        return named, ("corpus" if named.name == djev_shadow.CORPUS_NAME else "log")
+    corpus = Path(djev_shadow.SHADOW_CORPUS)
+    if corpus.is_file() and corpus.stat().st_size > 0:
+        return corpus, "corpus"
+    return SHADOW_LOG, "log"
+
+
+def floors_from_shadow(path: Path | None = None) -> dict:
+    """The `label_mass` distribution per seam, counted on the calibration corpus.
+
+    This is what step 6 of the plan sets the floors from. Until the corpus has rows,
+    `eval/djev/replay.py --corpus <c>` over a recorded corpus of the SAME schema is the
+    honest stand-in and its provenance is recorded as such — a floor read off a corpus is
+    a measurement, a floor chosen because 0.5 is a round number is not.
+
+    The payload names the file it counted (`log`) and which role that file plays
+    (`source`: `corpus` or `log`), because the exact harm this fixes was two different
+    distributions coming out of the same command with nothing in the output saying which
+    window was read. Rows are read through `djev_shadow.read_unique_rows`, so a seam's
+    `n` is distinct observations: a rotation carries the newest row per seam back into the
+    log, and the fold after next writes that same row into the corpus a second time.
+    """
+    src, source = _floors_source(path)
+    if not src.exists():
+        return {"log": str(src), "source": source, "rows": 0, "seams": {}}
     per_seam: dict[str, list[float]] = {}
-    if not path.exists():
-        return {"log": str(path), "rows": 0, "seams": {}}
     rows = 0
-    for rec in _jsonl(path):
+    for rec in djev_shadow.read_unique_rows(src):
         rows += 1
         d = rec.get("djev") or {}
         for a in (d.get("answers") or {}).values():
             m = a.get("label_mass")
             if isinstance(m, (int, float)):
                 per_seam.setdefault(str(rec.get("seam") or "-"), []).append(float(m))
-    return {"log": str(path), "rows": rows,
+    return {"log": str(src), "source": source, "rows": rows,
             "seams": {k: _dist(v) for k, v in per_seam.items()}}
 
 
@@ -638,8 +667,9 @@ def main() -> int:
                          "32-question chunk split)")
     ap.add_argument("--seed", type=int, default=1729)
     ap.add_argument("--floors", action="store_true",
-                    help="Print the label_mass distribution per seam from the "
-                         "shadow log and exit")
+                    help="Print the label_mass distribution per seam from the shadow "
+                         "calibration corpus (`shadow.corpus.jsonl`), falling back to "
+                         "`shadow.jsonl` when no corpus exists, and exit")
     ap.add_argument("--out", default="", help="Append the report as JSON here")
     args = ap.parse_args()
 
