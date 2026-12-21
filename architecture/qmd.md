@@ -1,7 +1,7 @@
 ---
 title: qmd — the vault search engine, Lloyd's fork, and how it runs
 status: implemented
-date: 2026-11-21
+date: 2026-12-21
 ---
 
 # qmd — the vault search engine, Lloyd's fork, and how it runs
@@ -94,16 +94,21 @@ supervisord program agent-qmd-daemon
   The title is the first `#` or `##` heading anywhere in the file (a fork branch,
   `title-fix`, prefers front matter and the H1 and was measured neutral once the
   OR keyword leg landed, so it is not merged).
-- **Collections** (15): the 11 the recall searches (`memory`, `knowledge`,
+- **Collections** (16): the 12 the recall names (`memory`, `knowledge`,
   `projects`, `personal`, `work`, `skills`, `architecture`, `lloyd`,
-  `autonomy`, `backlog`, `people`) plus `autonomy-runs`, `sessions`,
-  `subliminal` and `lloyd-architecture`. The recall never names the first
-  three of those, so they cost it nothing — but the eleventh name is not a fixed
+  `autonomy`, `backlog`, `people` and `plans`) plus `autonomy-runs`, `sessions`,
+  `subliminal` and `lloyd-architecture`. `plans` is the sixteenth, indexed
+  2026-11-26 (#4276) over `~/obsidian/plans` at `pattern: "**/*.md"`; it nests
+  under the same vault root `subliminal` covers, and because that one is
+  root-level only no plan is indexed a second time under another collection's
+  name — the invariant #2180's narrowing bought, and the reason widening
+  `subliminal` back is still forbidden. The recall never names the first three of
+  those four, so they cost it nothing — but the twelfth name is not a fixed
   count: `VAULT_SEGMENTS` is rewritten at import by `architecture_collections()`,
   so the deployed `vault_search.architecture: both` expands the `architecture` slot
-  to `architecture` + `lloyd-architecture` and the fan-out is **12 names over 15
+  to `architecture` + `lloyd-architecture` and the fan-out is **13 names over 16
   collections**, still one `/query` request (`vault.VAULT_SEGMENTS`, measured
-  2026-11-21). `lloyd-architecture` is the checkout's own `~/lloyd/architecture/*.md`,
+  2026-12-21). `lloyd-architecture` is the checkout's own `~/lloyd/architecture/*.md`,
   added 2026-11-10 and named apart from the vault's `architecture` so a hit's path says
   which tree it came from; which of the two recall answers from is the config setting,
   not a property of the index. `subliminal` is the vault
@@ -232,7 +237,10 @@ pins both through the door, `tests/test_qmd_query_shape.py` the sanitizing.
 ## 5. Keeping it healthy
 
 - **Watcher** (`agent-qmd-watcher`, `agent-services/scripts/qmd-watcher.sh`):
-  inotify on the vault and the session export tree, a 2 s debounce (capped at 10 s)
+  inotify on three trees — the vault, the session export tree, and `~/lloyd/architecture`
+  (the `lloyd-architecture` collection's own path, watched since that collection was
+  added 2026-11-10, which is why editing a doc in this checkout needs no manual
+  `qmd update`) — with a 2 s debounce (capped at 10 s)
   and a 60 s cooldown between `qmd update` + `embed` runs. A no-op `update` re-hashes
   every file its collections cover before it finds the one that changed, and the walk
   is dated rather than remembered: 7.5 s as measured on 2026-09-19, then median 2 s,
@@ -272,10 +280,19 @@ pins both through the door, `tests/test_qmd_query_shape.py` the sanitizing.
   `scripts/maintenance/qmd_index_maintenance.py --dry-run`, whose report carries
   `vec0.occupancy` and the `capacity_approaching` key — i.e. 0.0134–0.0189
   occupancy/night and roughly twelve nights of warning inside the band. **That
-  warning has since been spent, twice over, and the band is NOT firing**: read at
+  warning has since been spent, twice over, and as at 2026-11-21 the band was NOT
+  firing**: read at
   2026-11-21 the live index sits at occupancy 0.6691 with 174.7 MiB dead and
   `capacity_approaching: false`, because the nightly of 2026-11-20 both built and
-  swapped a copy unattended (see §5's third swap). Read the decay rate as dated, not
+  swapped a copy unattended (see §5's third swap). **The band fires again as of the
+  nightly of 2026-12-21**: `capacity_approaching: true` at occupancy 0.4165 — the
+  0.6691 → 0.4165 walk across those thirty nights is ~0.008/night, so roughly eight
+  more nights to reach what the swap may act on — and a copy (`rebuild-20261216`) is
+  on disk that each night reuses rather than rebuilds. The swap still declines it:
+  `side_copy_swap` records `attempted: false` with `skipped: "occupancy 0.4165 is at
+  or above the 0.35 swap ceiling"`, so a night reading between 0.35 and 0.50 builds
+  or holds a verified copy it is not permitted to move in. That interval is #4638's
+  owed question in today's numbers, not a new mechanism. Read the decay rate as dated, not
   as a law: the 0.0134–0.0189 figure is the 10-06 → 10-20 walk, and the cycle that
   closed on 11-20 decayed 0.4669 → 0.3419 across eleven nights (~0.011/night) against a
   1020 MiB allocation — the rate is a function of the allocation, which a swap halves,
@@ -326,9 +343,26 @@ pins both through the door, `tests/test_qmd_query_shape.py` the sanitizing.
   `scheduled_side_copy_swap`). The BUILD is scheduled as of #3460 — the
   nightly run whose report reads `capacity_approaching` and finds no copy on disk
   launches `--rebuild-side-copy rebuild-YYYYMMDD` itself, the name derived from the run
-  date so it can never be refused as somebody else's copy. One guard reads the clock:
-  `scheduled_build_window` refuses to start a build whose `SCHEDULED_BUILD_BUDGET_S`
-  (**2400 s**) budget would put its end inside the nightly hours **22:00–04:00**
+  date so it can never be refused as somebody else's copy. What it does with that name
+  changed twice since this section was first written. **The cost is now priced, not
+  assumed**: since #4957 `fresh_build_projection` prices a fresh build from the
+  pending-hash count the run measured (the two committed witnesses span 0.2711–0.4142
+  s/hash and the projection is their mean, printed with both endpoints), so
+  `SCHEDULED_BUILD_BUDGET_S` (**2400 s**) is the budget the projection is compared
+  against *and* the fallback price for a run that measured no pending count — the
+  fallback is what the 2026-12-21 nightly's own `window` block used (`priced_with_s:
+  2400` beside `hashes_measurable: false`, on the copy it reused). A fresh build's
+  pending count is ~the whole corpus, which projects past 2400 s, so the budget is
+  essentially never met by a fresh copy any more. **And an over-budget build is no
+  longer a person's step**: since #4654 `scheduled_side_copy_build` re-execs that same
+  line through `spawn_detached_side_copy_build` in its own session, so the build
+  outlives the pool timer that would otherwise abandon it (task #81's own timer is
+  3000 s) while the nightly gets on with the prune, the WAL checkpoint and its dated
+  report; the child is given `QMD_ENV` explicitly rather than the parent's environment,
+  which is what keeps it embedding on the card qmd lives on (#4572), and the sentinel
+  `~/.cache/qmd/.rebuild-inflight.json` fences the next night out of minting a second
+  copy beside one still embedding. One guard reads the clock:
+  `scheduled_build_window` refuses to start a build whose priced cost would put its end inside the nightly hours **22:00–04:00**
   (`SCHEDULED_BUILD_WINDOW_HOURS`, which is the hour set `{22, 23, 0, 1, 2, 3, 4}` —
   hour 4 is *inside*, so the window the guard tests runs to 05:00 and the shorthand
   "04:00" names its last guarded hour, not its close; the test that pins this sentence
@@ -336,8 +370,10 @@ pins both through the door, `tests/test_qmd_query_shape.py` the sanitizing.
   survives here as prose only and is no longer a pin (#4476)), printing and recording
   the reason, and a run that
   finds a copy already waiting launches nothing and reuses that copy's name in seconds —
-  the name is the decision the swap then acts on, so a cycle holds one full re-embed and
-  the swap takes the earlier copy rather than a fresh one. The measured nightly start of 05:01 ends 05:41, which is
+  the name is the decision the swap then acts on, so at most one re-embed is in flight at
+  a time — the sentinel is what holds that to one across a detached build — and the swap
+  takes the earlier copy rather than a fresh one, on whatever night its occupancy first
+  falls inside the reachable band. The measured nightly start of 05:01 ends 05:41, which is
   41 minutes past the close of that window. It is the only branch on `.hour` in
   `scripts/maintenance/qmd_index_maintenance.py`: everywhere else the route is refused
   by a failed verification or a busy embed lock, never by the time of day. It has been
@@ -557,7 +593,7 @@ the build rather than the setting is what changed.
 - `scripts/maintenance/qmd_index_maintenance.py`, `scripts/qmd_fork_landing.py`, `scripts/automod/evalpin.py`
 - `app/qmd_health.py`, `agent_mcp/vault.py`
 - `eval/qmd_contention.py` — the join that prices contention on qmd's own card by parsing the daemon's own `/query` lines (§2's log) against the regression runner's windows. The card is whatever `agent-qmd-daemon.conf` pins — GPU 0 since 2026-12-08 (GPU 4 from 2026-11-10) — and since `evalpin.production_daemon` takes that conf's environment the pin sits on the same card, so the join measures a real contention; only the card's number moved when the stack did, and the docstring named the card it left until `3c64711c` (2026-11-24) said otherwise (#4474). Two tenants are co-resident with production qmd on that card, not one: the eval pin, and `agent-qmd-watcher`, which sets the same `CUDA_VISIBLE_DEVICES` in its own conf and re-embeds there — the join puts that load in both arms and cannot separate it, which `eval/measurements/qmd-contention-gpu4-2026-11-27.md` §8 states as a caveat (#4631). Read §7's measurement trap before quoting its figure.
-- tests: `test_qmd_single_build.py`, `test_qmd_index_template.py`, `test_qmd_index_maintenance.py`, `test_qmd_fork_landing.py`, `test_qmd_query_shape.py`, `test_qmd_health.py`, `test_qmd_maintenance_health.py`, `test_service_health_check_qmd.py`, `test_qmd_doc_claims.py`, `test_qmd_contention.py`
+- tests: `test_qmd_single_build.py`, `test_qmd_index_template.py`, `test_qmd_index_maintenance.py`, `test_qmd_fork_landing.py`, `test_qmd_query_shape.py`, `test_qmd_health.py`, `test_qmd_maintenance_health.py`, `test_service_health_check_qmd.py`, `test_qmd_doc_claims.py`, `test_qmd_contention.py`, `test_qmd_watcher_rerun.py`
 
 ## Review log
 
@@ -670,3 +706,33 @@ the build rather than the setting is what changed.
   Verified unchanged: 15 collections' worth of template/live agreement (`drift_count: 0`),
   `qmd cleanup`'s three effects including `llm_cache` (`runCleanup` → `deleteLLMCache`),
   the 04:45 timer, the GPU-4 pin on the daemon and watcher, and task #81's `preferred_hours: [5]`.
+- **2026-12-21 — `stale`.** Full pass against the tree, both configs, the fork, the live
+  daemon and today's nightly report. The mechanisms all still run: fork unchanged at
+  `079c9c9` on `lloyd` with BM25 1.5/4.0/1.0 still in `qmd/src/store.ts`, the five `QMD_*`
+  knobs and `QMD_FUSION_DEPTH=100` still the daemon conf's `environment=`, `CUDA_VISIBLE_DEVICES="0"`
+  on the daemon, the watcher and the cleanup unit (the #4473 fix landed), the 04:45 timer
+  active and firing 04:47:39 today, every constant in §3 and §5 equal to
+  `scripts/maintenance/qmd_index_maintenance.py` (`EMBED_PENDING_MAX_RATIO` 0.25, the WAL
+  gates 0.5 / 16 MiB, 0.25 / 0.50 / 0.35 / 256 MiB, `SCHEDULED_BUILD_BUDGET_S` 2400, the
+  hour set `{22,23,0,1,2,3,4}` and its single `.hour` branch), `config_drift` at
+  `drift_count: 0` across template/live/pin, `qmd_query` still the only `/query` door,
+  and §8's paths all present — including the two `eval/` pin-config citations. The WAL
+  bullet is confirmed by the live run rather than by the 10-14 one: today's
+  `wal_checkpoint` truncated a 1,676,815,312 B WAL to 0 with `need_prune` and `need_embed`
+  both false, which is exactly the gate placement the bullet claims. Five statements had
+  moved. **§2** counted 15 collections and a 12-name fan-out: `plans` was indexed
+  2026-11-26 (#4276), so it is 16 and 13. **§5** said the build is priced by
+  `SCHEDULED_BUILD_BUDGET_S`: since #4957 the guard tests a projection off pending hashes
+  and the 2400 s constant is the fallback, and since #4654 an over-budget fresh build is
+  spawned *detached* behind `~/.cache/qmd/.rebuild-inflight.json` instead of waiting for a
+  terminal — so "a cycle holds one full re-embed" became "at most one in flight". **§5**
+  also said the capacity band is NOT firing; today it fires (`capacity_approaching: true`
+  at 0.4165, copy `rebuild-20261216` held and reused, `side_copy_swap` skipping at the
+  0.35 ceiling), which is #4638's owed question in current numbers rather than a new
+  mechanism, so it is appended there rather than filed twice. **§5**'s watcher watched two
+  trees; `qmd-watcher.sh` watches three since the `lloyd-architecture` collection landed,
+  which is the only reason a doc edit in this checkout reaches the index by itself. §8's
+  test list was missing `test_qmd_watcher_rerun.py`. One finding is not this file: the
+  comment closing the fan-out list in `agent_mcp/vault.py` still calls `plans` "not yet
+  indexed" although `/query` answers through that collection today, so it is filed rather
+  than fixed here. Filed: #5365. Appended: #4638.
