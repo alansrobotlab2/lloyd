@@ -5,7 +5,7 @@ relations:
 tags: [architecture, lloyd, vllm, primary, kv-cache, gpu, throughput, benchmarks]
 type: reference
 status: implemented
-date: 2026-11-21
+date: 2026-12-21
 ---
 
 # The primary engine: vLLM setup, tuning, throughput
@@ -145,8 +145,9 @@ carries the slot table and the identity probe in full.)
   fallback default until #3136 — has been deleted, so the two-venv branch is
   currently reachable only by rebuilding it; the fallback now names the 09-17
   build above.
-- **The secondary (`:8091`) is Qwen4-35B-A3B W4A16 on vLLM on GPU 4 since
-  2026-12-08, on standby**: `secondary_standby: true` runs it,
+- **The secondary (`:8091`) is Muse Glimmer 1.5 30B NVFP4 on vLLM on GPU 4
+  since 2026-12-20, on standby** (§1.2; it held Qwen4-35B-A3B W4A16 there from
+  2026-12-08 to 12-20): `secondary_standby: true` runs it,
   `secondary_enabled: false` keeps every caller on the primary
   (`resolve_model_alias`, `app/secondary_models.py`), so nothing Lloyd does
   reaches it — §1.2. Before that it was Qwen3.6-35B-A3B on llama.cpp on GPU 2,
@@ -461,7 +462,7 @@ Three numbering schemes on this box, and only two of them agree:
 | 1 | 41:00.0 | `/dev/nvidia2` | RTX PRO 6000 | **this engine** (`agent-llm-primary`, pinned in its launcher, not its conf) |
 | 2 | 42:00.0 | `/dev/nvidia4` | RTX 3090 | djev (`agent-djev.conf`, `GPU=2`) |
 | 3 | 61:00.0 | `/dev/nvidia0` | RTX 3090 | the omni TTS (`agent-tts-omni`, pinned by GPU UUID, not index) |
-| 4 | 62:00.0 | `/dev/nvidia1` | RTX 3090 | the secondary, Qwen4-35B-A3B (`agent-llm-secondary`, `GPU=4`), since 2026-12-08 |
+| 4 | 62:00.0 | `/dev/nvidia1` | RTX 3090 | the secondary, Muse Glimmer 1.5 30B (`agent-llm-secondary`, `GPU=4`), since 2026-12-20 |
 
 The node column is `/proc/driver/nvidia/gpus/<pci>/information`'s `Device
 Minor:`, read on the box 2026-10-21. Rows 2–4 are new here and were overdue:
@@ -1057,7 +1058,7 @@ has still not been run as of 2026-09-11.
   archreview 18 / 2.4M, autonomy 16 / 1.9M, deepresearch 4 / 0.5M, autocode
   4 / 0.4M, youtubediges 3 / 0.3M, autotriage 1 / 0.1M. **That list is a miss breakdown, not
   the day's turn mix** — it is derived over the 16 turns that missed, grouped by kind
-  (`scripts/vllm_prefix_miss_window.py:287`), so every turn that missed at least once is
+  (`scripts/vllm_prefix_miss_window.py:305`), so every turn that missed at least once is
   in it and the turns that never missed are not. So this page states no turn-mix figure and
   no chat-session count, because the extract
   cannot produce either: its turn rows are `[iso_ts, kind, misses, tokens]` with no session id
@@ -2009,7 +2010,7 @@ has still not been run as of 2026-09-11.
   a count taken over a population that never arrived at the bar. The exercise is thin and the page
   says so rather than smoothing it: one window, and `two_request_tok_s_min` 0.0, so that line
   computed nothing inside its own 10 seconds and was attributed by the contiguous KV-usage-rise arm
-  of `two_request_throughput` (`scripts/vllm_prefix_miss_window.py:229`) — §6.1's chunked-prefill
+  of `two_request_throughput` (`scripts/vllm_prefix_miss_window.py:253`) — §6.1's chunked-prefill
   signature, and not the boot line that arm also excludes. `derive` publishes the count and the
   ruling, never which window, so this bullet names no timestamp and no throughput figure for it.
   All 35 misses have a gap (`misses_with_gap` 35, `gap_s_p50` 242.6 s), and the day's 7 gap-joined
@@ -2062,7 +2063,7 @@ has still not been run as of 2026-09-11.
   taken over a population that never arrived at the bar. `two_request_tok_s_min` is 0.0, so the
   slowest of those lines computed nothing inside its own 10 seconds and was attributed by the
   contiguous KV-usage-rise arm of `two_request_throughput`
-  (`scripts/vllm_prefix_miss_window.py:229`) — §6.1's chunked-prefill signature, and not the boot
+  (`scripts/vllm_prefix_miss_window.py:253`) — §6.1's chunked-prefill signature, and not the boot
   line that arm also excludes. `derive` publishes the count and the ruling, never which window, so
   this bullet names no timestamp and no throughput figure for them. All 38 misses have a gap
   (`misses_with_gap` 38, `gap_s_p50` 300.8 s), and the day's 1 gap-joined miss at or over the gate
@@ -2134,7 +2135,7 @@ has still not been run as of 2026-09-11.
   `two_request_under_stall_cold_admission` arm of 1, so `two_request_under_stall_not_cold` reports 0 counted
   against, and `two_request_under_stall_not_cold` is 0 for the day.** `two_request_tok_s_min` is 0.0, so that one line computed nothing
   inside its own 10 seconds and was attributed by the contiguous KV-usage-rise arm of
-  `two_request_throughput` (`scripts/vllm_prefix_miss_window.py:229`) — §6.1's chunked-prefill
+  `two_request_throughput` (`scripts/vllm_prefix_miss_window.py:253`) — §6.1's chunked-prefill
   signature, and not the boot line that arm also excludes. `derive` publishes the count and the
   ruling, never which window, so this bullet names no timestamp and no throughput figure for it.
   The zero is therefore a ruling on a line that reached the bar, which is the difference between
@@ -2371,7 +2372,7 @@ has still not been run as of 2026-09-11.
   absent and no cold signature applies. **`2026-12-10T19:29:36Z`, 8.0 tok/s over 2 requests resident
   with KV rising 0.0% → 18.1%, is excluded with reason and is not counted against (d)** — its not-cold
   ruling comes from the contiguity arm: `contiguous` is computed at
-  `scripts/vllm_prefix_miss_window.py:244` and gates the climb test at `:245`, and it is False across
+  `scripts/vllm_prefix_miss_window.py:252` and gates the climb test at `:253`, and it is False across
   the gap in the status tape there (the previous sample sits more
   than 1.5 × 10 s earlier), so the rising KV on that line is never read; its shape is the same
   climb-off-zero the same instrument itself excludes at 02:33:31Z and 03:51:52Z. The day therefore
@@ -2495,3 +2496,4 @@ has still not been run as of 2026-09-11.
 - 2026-10-16 — **§10 counts 2026-10-15 (#2852).** The fourth counted day on which the accepted-loss filing condition is met, committed as `tests/fixtures/vllm_prefix_miss_2026-10-15.json` byte-identical to the daily job's copy (`test_the_seventh_extract_is_committed_and_matches_the_daily_job_byte_for_byte` compares the two files, because the 10-15 status lines leave the rotation with the same turn the 10-01 ones did). `test_the_seventh_day_figures_are_the_derivation` recomputes every figure in the new §10 paragraph from the fixture at the config gate, and `test_the_seventh_day_chat_miss_qualifies_on_the_measured_pool` attributes its one chat miss (`2026-10-15T15:54:11`, iteration 17, 112,821 tokens cold, 126.5 s over 14 status lines, gap KV peak 0.511 against the 0.60 gate, 408,165 tokens computed against 413,190 free blocks). Two things this day cost the page, both paid here rather than carried. **One:** it is the first counted day whose window contains no engine boot, so #2665's windowing leaves `pool_tokens` empty and the churn join unmeasured; the free-block figure is computed on 844,969 tokens read from the rotation's last boot before the window (`INFO 10-12 16:21:06`), the paragraph says so, and `_with_pool` pins it so `_gap_events` can walk a day `derive` cannot — at that pool the day's churn split is 44 of 109. The margin is thin and the entry says so: not-churned holds only above an 834,693-token pool (98.8% of the walk's need), so this is the weakest of the four qualifying days. **Two:** the gap-shape generalisation the 2026-10-05 entry above records as settled — every qualifying gap sub-second and spanned by a single status line — is true of the six events then on the record and false of this seventh, and no rail would have caught it, because the two asserts that held it walked only the three older fixtures. They now scan all four, the sub-second claim is scoped to the six it covers, and the derived negative half fails any future re-widening. Stance unchanged: a fourth qualifying day adds evidence, not stance, and no comment had been written. **2026-10-20: superseded on the escalation by Alan's hand ruling of 2026-10-12 on #2250** — posting the vLLM#57032 comment is **DROPPED, not owed**; this day's event stands in the four-extract evidence set as the weakest of the four and answers to no upstream ask.
 - 2026-10-21 — **stale, corrected.** §1's verbatim command line still carried `--language-model-only` and no `--limit-mm-per-prompt`, a month after `7c7d6d69` (2026-09-23) loaded the vision tower: the live argv now runs `--limit-mm-per-prompt {"image": 20, "video": 0, "audio": 0} --mm-processor-kwargs {"max_pixels": 2119936}`, because `agent-llm-primary.conf` sets `LANGUAGE_MODEL_ONLY=0` over the launcher's `1` — a knob §5's table did not list, and the only conf-set value that fails *silently* (a text-only engine that still passes the model-identity check), which is what §3.1's #1420 assert exists for. The §1 paragraph telling a human which `VLLM_VENV` to switch for a rollback named `.venvs/vllm-flash-next-main-0910`, and the launcher's fallback default names `.venvs/vllm-qwen38-flash-next`; both directories are gone (`ls -d ~/lloyd/.venvs/*vllm*` → `-djev`, `-flash-next-main`, `-flash-next-main-1012`, `-omni`), so the fallback this page relied on to turn a lost conf line into a quietly-wrong boot is now a dead venv check — #3136. §2.4's index map was still a three-card table from before `2e08e6d3`: index 2 given as `61:00.0` (it is `42:00.0`, and djev runs on it) serving "the llama.cpp secondary", off since 2026-09-20, no rows for indices 3 and 4, and both `/dev/nvidiaN` minors wrong — the one §2 table `tests/test_infrastructure_gpu_inventory.py` deliberately excludes from its harvester, hence #3137. Two §10 line citations are stale — `scripts/vllm_prefix_miss_window.py` for `derive`'s `by_kind` loop (really 287-291) and `:61-66` for `session_kind` (really 84-89) — and are **left as they stand**: both sit inside the 2026-09-25 counted reading, which `test_the_ninth_extract_moves_no_graded_reading` pins by sha256 pending a round that re-derives every figure in it, and `test_criterion_a_names_the_population_it_counted` requires the classifier be cited **by line**, so the symbol-for-number substitution this page's §8 lesson would otherwise recommend fails both rails. #3139 carries the corrected numbers and the two rails a fix has to satisfy; the test file's copy of the same range is in the same item, and the `nvidia-power-limit.service` `Documentation=` path that has never resolved is #3138. What held, re-measured rather than assumed: the five clamp values and their ranges against the unit's environment, the 844,969-token fp8 pool and 4096 batched tokens, `DEFAULT_MM_MAX_POS: 262144`, YaRN off with `context_length` absent, the `:8096` boot-probe route (`/v1/tokenize` 404 on the live engine), `PREFIX_CACHE_TOK_S = 6000.0`, the ram-gate floors and their clone in `round restart --only`, `app/prefix_miss.py`'s six trigger constants, `app/engine_pressure.py`'s 300 s ring, the `app/routers/sessions.py` / `app/routers/messages.py` / `app/sessions_io.py` cites, `app/engine_pressure.py` in §6.2's writer list, and the argv's `--scheduling-policy priority --async-scheduling --enable-prefix-caching`. Filed #3136 #3137 #3138 #3139.
 - 2026-11-21 — **stale, corrected; the KV account held.** Re-measured against the live `-1110` engine and the tree. §1's verbatim command line was missing `--long-prefill-token-threshold 2048` — the third review in a row to find a flag absent from a hand-copied block (#4448 files the rail: the launcher's `DRY_RUN` argv is already captured by `tests/test_flash_next_launcher.py` and nothing compares it to §1). §1 also told a rollback reader the 09-17 build is the **only** revert target; the conf names `-main-1012` **first** (needs `KV_CACHE_MEMORY_BYTES` back to 15032385536) with `-main` second, and since #3136 (`d2847a34`) the launcher's own `VLLM_VENV` fallback is `-main`, not the deleted BF16 worker build — §1.1 and §5's `VLLM_VENV` row both still said the fallback names a deleted venv. The conf's second arm is priced for nothing, which #4449 files: reverting to `-main` at today's 14.5 GiB has never been measured, and the fallback lands there. Line cites re-pointed: bench `wait_idle` :128→:136, `PRIORITY` :61→:69, `_observer_priority` :252→call 432 / def 259. §10's draft-group note moved with the build — in `-1110` `_warn_if_unannotated_eagle_mamba` is in `v1/core/kv_cache_planning.py` (def 1068, warning 1091), not `kv_cache_utils.py`. What held, re-measured not assumed: `cache_config_info` fp8, `block_size`/`mamba_block_size` 3200, `num_gpu_blocks` 343, `kv_cache_max_concurrency` 3.2056, `kv_cache_memory_bytes` 15,569,256,448 = 14.5 GiB and `kv_cache_size_tokens` **840,330** — already carried in §3's table and §10's three-sizes paragraph, so every 844,969 on the page is dated to a build that measured it and none reads as current; `workers.slots` 6, `workers.kv_gate.max_kv_usage` 0.60, `expect_kv_pool_tokens_min` 600000, `expect_kv_cache_dtype` fp8, `context_length` 262144 with YaRN off, the 275 W / 450 W clamps, the five `LONG_LIVED = True` sources §6.3 lists (arch_review, autocode, autotriage, deep_research, owed_check), `engine_pressure`'s 300 s ring, the `LONG_PREFILL_TOKEN_THRESHOLD`/`MAX_NUM_BATCHED_TOKENS` conf pair against the live argv, and §11's worker-kwargs finding — `workers/sources/_common.py:784` still cites this page's "Found on the way" for the reason it passes only the compaction fractions. Filed #4448 #4449.
+- 2026-12-21 — **stale, corrected.** §1.1 and §2.4 still named the secondary's occupant as Qwen4-35B-A3B "since 2026-12-08", which §1.2 had already superseded on 2026-12-20: the live `agent-llm-secondary` argv (`MODEL=glimmer`, `--served-model-name Muse-Glimmer-1.5-30B-NVFP4 secondary`, `.venvs/vllm-glimmer-1220`, `GPU=4`) and `models.secondary.expect_model: Muse-Glimmer-1.5-30B` both say Glimmer, so the two tables now agree with §1.2. Every §10 cite into `scripts/vllm_prefix_miss_window.py` had rotted since the 11-21 pass except `session_kind`'s `:84` — #5139's gap-veto arm moved the contiguity test, so `:229` (three places, the KV-rise arm) re-points to `:253`, the `contiguous` pair `:244`/`:245` to `:252`/`:253`, and the by-kind grouping `:287` to `:305`; nothing in the tree graded those numbers (the span rule only checks the file and range), which #5352 files as a rail. Re-measured and holding: §1's verbatim argv byte-for-byte against `/proc`, the conf's eight `environment=` values, `0.35.0rc1.dev42+g44693d511` in the `-1202` dist-info, the launcher's seven §5 defaults, `EXPECT_KV_POOL_MIN=600000` and the `lm_head_fp8` assert in `flash-next-bootfacts.sh`, the five power clamps against the unit's `Environment=` lines and live `nvidia-smi`, `secondary_standby`/`secondary_enabled` read by `app/llm_slots.py`, and `backlog/data/agent-llm-primary.log`'s 844,969-token boot witness. Filed #5352.
