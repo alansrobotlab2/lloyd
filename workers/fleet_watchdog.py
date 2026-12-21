@@ -25,9 +25,14 @@ Nine steps live here, and none of them is about enqueuing:
   in the tick, behind both stall alarms — the caller
   `scripts/maintenance/engine_build_drift.py` never had, which is why a true DRIFT sat at
   exit 1 for 32 days with the doc attributing the property to a build that no longer
-  answered. It is the one seat here that reaches the engine, and only for `/version`, so
-  its position in the tick is what keeps a slow answer off the stall alarms' path. A
-  detector, not an alarm: it adds no stall assertion and no throughput class;
+  answered. Since #5350 it closes the other half of that loop too: a DRIFT whose next
+  reading is PASS is retracted once, in the same daily note the alarm was written to,
+  naming the build that cleared and whether the property was RE-MEASURED or the engine
+  ROLLED BACK without re-measurement — an alarm that outlives its own condition is a
+  standing instruction nobody can retract. It is the one seat here that reaches the
+  engine, and only for `/version`, so its position in the tick is what keeps a slow
+  answer off the stall alarms' path. A detector, not an alarm: it adds no stall
+  assertion and no throughput class;
 - the research-artifact watch (#4273, gate widened by #4743, second arm by #4971),
   `_check_research_artifacts`, on its own 6 h cadence: the scheduled reader
   `app.research_store`'s two absence arms never had — `stats()["missing_artifacts"]`
@@ -90,6 +95,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from workers.queue import MAX_LEGITIMATE_QUEUE_WAIT_SECONDS, WorkQueue
 # #3713: the stall alarm and the Mission Control figure attribute a wait the same
@@ -392,7 +398,6 @@ def _unparseable_task_files() -> list[str]:
     time: the value is the same in production — that is how the constant is
     defined, at app/autonomy.py:77 — and the indirection is what lets a test point the
     real scan at a scratch fleet instead of the live board it would alert about."""
-    import re
     from app import autonomy
     d = autonomy.AUTONOMY_DIR
     bad = []
@@ -1035,7 +1040,6 @@ def _stall_subject(entry: dict) -> str:
     An entry whose id is its file's prefix and whose file declares a name prints
     byte-for-byte what it printed before #3840; that half is pinned by
     `test_an_id_that_matches_its_file_keeps_its_name_and_a_nameless_row_goes_bare`."""
-    import re
     from pathlib import Path
 
     bare = f"#{entry.get('id')}"
@@ -2656,11 +2660,22 @@ _ENGINE_BUILD_ALERT_INTERVAL_SECONDS = 24 * 3600
 #: show the build verdict without running anything (#3891).
 _ENGINE_BUILD_STATE_KEY = "engine_build"
 
+#: The detector's line from the DRIFT that is currently outstanding, written with the alert
+#: stamp and deleted with it (#5350). Its only job is to survive an intervening UNKNOWN:
+#: `_ENGINE_BUILD_STATE_KEY` is overwritten by every reading, including the "the engine would
+#: not name its build" one that a restart produces, and a rollback is usually taken DURING a
+#: restart. Without this row the PASS that finally arrives would have no recorded pair to
+#: compare against and every honest resolution would have to read CANNOT TELL — which is the
+#: mode that names no build and credits nothing, on the one transition where the item needs
+#: both. It is written only while an alarm is outstanding, so its absence is not a lost
+#: reading: it means nothing is outstanding, which is what the retraction below concludes.
+_ENGINE_BUILD_ALARM_LINE_KEY = "engine_build_drift_line"
+
 #: Its own watermark SOURCE, not `NAME`. The stall alarms keep their alert instants
 #: under `NAME` and `tests/test_fleet_watchdog.py` reads that source back to prove an
 #: instant is durable queue state — a scan stamp that merely happens to parse as an
 #: instant is a second row there and a false alarm of a different kind. So the arm's
-#: three rows live under their own source, read and written directly.
+#: rows live under their own source, read and written directly.
 _ENGINE_BUILD_WM_SOURCE = "fleet-watchdog-engine-build"
 
 
@@ -2685,6 +2700,19 @@ def _eb_wm_set(queue: WorkQueue, key: str, value: str) -> None:
         logger.exception("engine-build check: watermark %s not persisted", key)
 
 
+def _eb_wm_delete(queue: WorkQueue, key: str) -> None:
+    """Drop one of the arm's rows; a row that will not go is logged, not fatal.
+
+    One caller: the drift cooldown after a retraction (#5350). Failing here leaves a
+    returning drift muted for the rest of the old window, which is the same miss the
+    cooldown already carries — it does not stop the check or hide a reading.
+    """
+    try:
+        queue.wm_delete(_ENGINE_BUILD_WM_SOURCE, key)
+    except Exception:
+        logger.exception("engine-build check: watermark %s not cleared", key)
+
+
 def _engine_build_message(reading: dict) -> str:
     """The alarm, with the detector's own line in it verbatim.
 
@@ -2705,6 +2733,256 @@ def _engine_build_message(reading: dict) -> str:
     )
 
 
+# ── #5350: retracting the DRIFT alarm when the build stops drifting ──────────────
+#
+# The alarm above reaches a person as a line in that day's daily note (`_alert` →
+# `app.discord_notify.discord_alert`, which on this box falls through to
+# `app.autonomy.append_daily_alert_line`). Until #5350 nothing answered it: a DRIFT whose
+# next reading was PASS stored the PASS in the `engine_build` watermark and left the alarm
+# standing. Measured on 2026-12-20 — `~/obsidian/memory/2026-12-20.md:53` still carried the
+# DRIFT line after the 20:02 restart put the recorded build back on the socket 44 minutes
+# before the watchdog itself recorded `{"verdict": "PASS"}`, and the item that alarm had
+# spawned was still asking for a re-measurement of a build this box no longer served. The
+# gap in this file was one line: `if reading.get("verdict") != "DRIFT": return reading`,
+# and `_alert` was the only route to a human.
+#
+# Why the writer is this arm and not `scripts/maintenance/guardian_note_sweep`. The sweep's
+# block model is keyed by TITLE inside `GUARDIAN_TITLE` sections and every refuter is bound
+# to a title with a re-readable witness; this alarm has no title of its own —
+# `append_daily_alert_line` drops a bare `- HH:MM %Z — …` bullet at end of file, which on
+# 2026-12-20 landed inside the span of an unrelated dispatch-hold heading — so a title-keyed
+# refuter would either never match or date that block off an engine reading. And
+# `notify.DAILY_CLEARED_PREFIX` is the honest marker here for the reason the sweep's own
+# header gives: `dated:` is a refutation inferred from a later read, `cleared:` is a
+# recovery somebody watched. This arm is the only component holding both readings — the
+# stored DRIFT row and this PASS row — so it is the only one that may claim the second word.
+
+#: The two sentences `engine_build_drift.verdict()` prints, and the only place a
+#: resolution's mode can be read from. `workers.maintenance.engine_build_verdict` hands the
+#: arm exactly `{"verdict", "line", "rc", "at"}` — no build fields — so the recorded
+#: `(build, measured date)` pair survives in the watermark only as the detector's own
+#: wording. Parsing that wording is therefore load-bearing, and
+#: `tests/test_engine_build_drift.py::test_the_modes_are_read_from_the_detectors_own_sentences`
+#: feeds these patterns the lines `verdict()` really prints rather than a copy of them
+#: written here, so a re-wording in the script fails that node instead of quietly turning
+#: every resolution into CANNOT TELL.
+_EB_RECORDED_DRIFT = re.compile(
+    r"recorded build (?P<build>\S+) \(measured (?P<date>\d{4}-\d{2}-\d{2})\)")
+#: A PASS names one build, because `verdict()` returns this sentence only when the live
+#: build IS the recorded one — so the live build and the date it names ARE the pair.
+_EB_RECORDED_PASS = re.compile(
+    r"live build (?P<build>\S+) is the build .*?measured on \((?P<date>\d{4}-\d{2}-\d{2})\)")
+#: The build the engine was answering when the stored reading was taken. `\S+` is greedy,
+#: so the sentence's trailing full stop lands inside the match and comes off below: a build
+#: string is full of dots (`0.35.0rc1.dev42+g44693d511`) and a character class that banned
+#: them would return `0`.
+_EB_LIVE_BUILD = re.compile(r"live build (?P<build>\S+)")
+
+#: The three modes a flip can clear in, as they are printed. Constants, because the reader
+#: of the note has to be able to tell which one a line claims and a test has to be able to
+#: assert that exactly one of them is in it. A bare "resolved" is the false claim this
+#: section exists to refuse: on 2026-12-20 the property cleared because the engine was
+#: restarted back onto the OLD build, and `app/harness/finalizer.py` still reads
+#: `Re-verified 2026-12-02 on 0.35.0rc1.dev42+g44693d511` — nothing was re-measured.
+_EB_MODE_ROLLED_BACK = "ROLLED BACK, not re-measured"
+_EB_MODE_RE_MEASURED = "RE-MEASURED"
+_EB_MODE_UNKNOWN = "CANNOT TELL"
+
+
+def _eb_stored_reading(raw: str | None) -> dict | None:
+    """The arm's last reading, back out of its watermark row, or None when there is none.
+
+    None covers a first-ever scan, a row that is not JSON and an unreadable store alike.
+    With no previous reading there is no transition to report, and the arm does not invent
+    a recovery it did not watch.
+    """
+    import json
+
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _engine_build_recorded(line: str | None) -> tuple[str, str] | None:
+    """The `(build, measured date)` pair a detector line asserts as recorded, or None.
+
+    None is an answer, not a crash: it means the line is not one of the two sentences
+    above, and a caller that cannot read a pair out of both readings says CANNOT TELL
+    rather than guessing which mode it is in.
+    """
+    if not line:
+        return None
+    for pattern in (_EB_RECORDED_DRIFT, _EB_RECORDED_PASS):
+        found = pattern.search(line)
+        if found:
+            return (found.group("build"), found.group("date"))
+    return None
+
+
+def _engine_build_drifted_build(line: str | None) -> str | None:
+    """The build the engine was serving when `line` was printed, or None."""
+    if not line:
+        return None
+    found = _EB_LIVE_BUILD.search(line)
+    return found.group("build").rstrip(".,;:") if found else None
+
+
+def _daily_note_retraction_marker() -> str | None:
+    """`notify.DAILY_CLEARED_PREFIX`, read from its one definition, or None.
+
+    `agent-services` is not a package (hyphen in the directory name), so the crossing is
+    the one `app/prefix_miss._announce` already makes: put the guardian directory on the
+    path and import the module — `notify` itself does `import daily_note` at its top, which
+    a bare `spec_from_file_location` of this file could not resolve. Lazy rather than
+    module-level for the reason every lazy crossing here gives: this file is imported by
+    the pool's watch loop at boot, and a guardian directory that moved must not take the
+    fleet watchdog down with it.
+
+    None is returned rather than a literal `"cleared:"` being typed here. A second copy of
+    the marker is how a retraction stops matching the alarm it retracts, which is what
+    `notify.py`'s own header says the constant is for; a None caller logs and writes
+    nothing, which leaves an open alarm standing — the old bug, but loud — instead of
+    publishing a seal no reader can find.
+    """
+    import sys
+    from pathlib import Path
+
+    gdir = Path(__file__).resolve().parents[1] / "agent-services" / "guardian"
+    if not (gdir / "notify.py").is_file():
+        return None
+    try:
+        if str(gdir) not in sys.path:
+            sys.path.insert(0, str(gdir))
+        import notify
+    except Exception:                                     # noqa: BLE001
+        logger.exception("engine-build check: the guardian's retraction marker could "
+                         "not be loaded from %s", gdir / "notify.py")
+        return None
+    return getattr(notify, "DAILY_CLEARED_PREFIX", None) or None
+
+
+def _engine_build_alarm_outstanding(queue: WorkQueue, previous: dict | None) -> bool:
+    """Whether a DRIFT alarm is still standing when this reading came in.
+
+    True two ways, and both are records rather than guesses. The previous reading was a
+    DRIFT — the common case, one scan after the page. Or the alert stamp is present with no
+    retraction behind it, which covers the DRIFT → UNKNOWN → PASS shape: the UNKNOWN
+    overwrote `_ENGINE_BUILD_STATE_KEY` without learning anything about the build (the engine
+    was mid-restart, which is also when a rollback is usually taken), and an alarm that was
+    paged two scans ago and never answered is still open. What is read is
+    `_ENGINE_BUILD_ALARM_LINE_KEY`, written in the same breath as the alert stamp and deleted
+    with it, so "the row is there" is a fact about somebody having been paged about this
+    drift and not yet being told it ended — not a model of what the note currently says.
+
+    What is NOT outstanding: a box that has only ever passed (no previous reading, or a
+    previous PASS, and no alarm row), and a box whose DRIFT was already retracted (the row
+    went with the retraction). Both write no all-clear, which is clause 1's negative leg.
+    """
+    if isinstance(previous, dict) and previous.get("verdict") == "DRIFT":
+        return True
+    return bool(_eb_wm_get(queue, _ENGINE_BUILD_ALARM_LINE_KEY))
+
+
+def _engine_build_resolution(marker: str, alarm_line: str | None,
+                             reading: dict) -> str:
+    """One daily-note line retracting the DRIFT alarm, naming how it cleared.
+
+    One line, one paragraph: `append_daily_alert_line` prefixes `- HH:MM %Z — `, and the
+    alarm it answers is a bullet too. The detector's own PASS sentence goes in verbatim, as
+    in `_engine_build_message`, because it is the sentence that names the build that
+    cleared and re-wording it would drop the build or the measured date.
+
+    `alarm_line` is the alarm's own detector sentence — the one stored when the page went
+    out — so the comparison below is between the two readings that actually happened, and
+    `None` (a pre-#5350 alarm, or a row that could not be read) lands in CANNOT TELL rather
+    than an invented mode.
+    """
+    was = _engine_build_recorded(alarm_line)
+    now_pair = _engine_build_recorded(reading.get("line"))
+    drifted = _engine_build_drifted_build(alarm_line)
+    line = reading.get("line") or "(the detector printed nothing)"
+    head = (f"{marker} engine-build-drift — the DRIFT alarm for this check is resolved. "
+            f"{line} ")
+    if was and now_pair and was == now_pair:
+        # The recorded pair did not move, so it is the SERVING build that moved — back to
+        # the one the record already names. `Re-verified` is the same line it was, which is
+        # exactly how 2026-12-20 read, and a reader must not take a rollback for a pass.
+        return head + (
+            f"Mode: {_EB_MODE_ROLLED_BACK} — the engine is serving the build the record "
+            f"already named ({now_pair[0]}, measured {now_pair[1]}) again, so nothing was "
+            f"re-verified: the property is still unmeasured on the build that drifted"
+            f"{f' ({drifted})' if drifted else ''}, and `Re-verified` in "
+            "`app/harness/finalizer.py` is unchanged. Do not read this line as a fresh "
+            "measurement.")
+    if was and now_pair:
+        return head + (
+            f"Mode: {_EB_MODE_RE_MEASURED} — the record moved from {was[0]} (measured "
+            f"{was[1]}) to {now_pair[0]} (measured {now_pair[1]}), so "
+            "`eval/tool_choice_none_probe.py` was run against the engine and its build "
+            "recorded beside the result.")
+    return head + (
+        f"Mode: {_EB_MODE_UNKNOWN} — the alarm's own line and this PASS reading do not both "
+        "name a parsable recorded build and measurement date, so this line retracts the "
+        "alarm and NOTHING else: it does not claim the property was re-measured. Check "
+        "`Re-verified` in `app/harness/finalizer.py` before trusting P6(b)'s build "
+        "attribution.")
+
+
+def _retract_engine_build_drift(queue: WorkQueue, previous: dict | None,
+                                reading: dict) -> None:
+    """Watch the condition stop: retire the alarm's records, then say so in the note.
+
+    The cooldown is spent by the condition, not by the clock. `_ENGINE_BUILD_ALERT_INTERVAL_SECONDS`
+    exists because a drift persists until somebody re-measures, so repeating it every six
+    hours teaches a reader to skip it; once the drift has gone the same argument does not
+    apply to the NEXT drift, and an alarm that returns inside the old window would be
+    muted by a cooldown earned against a condition that no longer holds. So both rows go
+    whether or not the note accepts the line — the flip is a fact about the engine either
+    way, and it is stored in `_ENGINE_BUILD_STATE_KEY` above this call either way.
+
+    The note is appended through `app.autonomy.append_daily_alert_line` directly rather than
+    back through `_alert`. Same primitive — `_alert` reaches it one hop away, inside
+    `discord_alert._survive_the_dropped_alert` — and the hop is what does not fit: that
+    wrapper carries the prefix sentence "Scheduler alert not delivered", which is a claim
+    about a scheduler alarm and would print over an all-clear, and it applies the dropped-
+    alert backoff, which is a rule about REPEATING an alarm and has nothing to say about
+    whether a recovery may be written. Committing the vault stays that route's job and
+    nobody's here: the alarm line this retracts was committed by the same wrapper that wrote
+    it, and the vault has its own committers. The write is synchronous for the reason the
+    alarm's is — the fleet-watch loop already appends to this file from inside itself, and
+    one bullet of a ~6 KB note is not a second shape.
+    """
+    # The alarm's line is read before its rows are retired: it is the only record of what the
+    # engine was answering when the page went out, and once both rows are gone the mode can
+    # only be guessed.
+    alarm_line = _eb_wm_get(queue, _ENGINE_BUILD_ALARM_LINE_KEY) or (
+        previous.get("line") if isinstance(previous, dict) else None)
+    _eb_wm_delete(queue, _ENGINE_BUILD_ALARM_LINE_KEY)
+    _eb_wm_delete(queue, _ENGINE_BUILD_ALERT_KEY)
+    marker = _daily_note_retraction_marker()
+    if marker is None:
+        logger.error("engine-build DRIFT resolved to PASS (%s) but no retraction marker is "
+                     "loadable, so the alarm line in the daily note stays unretracted — "
+                     "re-run scripts/maintenance/engine_build_drift.py to confirm",
+                     reading.get("line"))
+        return
+    body = _engine_build_resolution(marker, alarm_line, reading)
+    try:
+        from app.autonomy import append_daily_alert_line
+        landed = append_daily_alert_line(body)
+    except Exception:                                     # noqa: BLE001
+        logger.exception("engine-build retraction raised writing to the daily note: %s",
+                         body)
+        return
+    if not landed:
+        logger.error("engine-build retraction line was NOT confirmed in today's daily "
+                     "note, so the DRIFT alarm above still reads as open: %s", body)
+
+
 async def _check_engine_build(queue: WorkQueue, *, now=None, runner=None,
                               base_url: str | None = None) -> dict | None:
     """Run the engine-build detector on its cadence; alert a person on a DRIFT.
@@ -2712,6 +2990,13 @@ async def _check_engine_build(queue: WorkQueue, *, now=None, runner=None,
     Returns the reading when the detector was actually run this call, None when the
     cadence said not yet — the shape the unparseable-task scan above uses, so a caller
     inside the loop can tell "nothing to do" from "nothing found".
+
+    A DRIFT whose NEXT reading is PASS is also retracted, once (#5350): the transition is
+    read off the rows that existed before this call overwrote them, so it is durable rather
+    than per-process — a restart re-announces nothing. A reading that is not PASS (UNKNOWN
+    while the engine restarts, or a run that could not happen) never retracts anything,
+    because it does not know whether the build matches; it does not retire the alarm either,
+    so the resolution is still owed to the next PASS whenever the engine answers.
     """
     import json
 
@@ -2730,14 +3015,23 @@ async def _check_engine_build(queue: WorkQueue, *, now=None, runner=None,
     argv = maintenance.engine_build_argv(base_url=base_url)
     reading = await loop.run_in_executor(
         None, lambda: maintenance.engine_build_verdict(argv, runner=runner))
+    # The reading before this one is read HERE, two lines before the stamp overwrites it,
+    # because the transition this call may report is a fact about the row that existed when
+    # the detector ran. Derived from the row written below it would be a claim about nothing.
+    previous = _eb_stored_reading(_eb_wm_get(queue, _ENGINE_BUILD_STATE_KEY))
     # Stamp and reading are written before any alert goes out and whether or not one
     # does: the scan stamp is what makes the next tick wait six hours, and a reading
     # that reached no person is still the last thing the detector said (#2662's
-    # ordering, same reason as the stall arm).
+    # ordering, same reason as the stall arm). The same ordering is what lets the
+    # retraction below claim the machine-readable verdict is stored before the note is
+    # touched (#5350 clause 3).
     _eb_wm_set(queue, _ENGINE_BUILD_SCAN_KEY, now.isoformat())
     _eb_wm_set(queue, _ENGINE_BUILD_STATE_KEY, json.dumps(reading, default=str))
 
     if reading.get("verdict") != "DRIFT":
+        if (reading.get("verdict") == "PASS"
+                and _engine_build_alarm_outstanding(queue, previous)):
+            _retract_engine_build_drift(queue, previous, reading)
         return reading
     raw_drifted = _eb_wm_get(queue, _ENGINE_BUILD_ALERT_KEY)
     drifted = _parse_iso_safe(raw_drifted) if raw_drifted else None
@@ -2745,7 +3039,12 @@ async def _check_engine_build(queue: WorkQueue, *, now=None, runner=None,
             (now - drifted).total_seconds() < _ENGINE_BUILD_ALERT_INTERVAL_SECONDS):
         return reading
     # Record first, dispatch second (#1704): a send that fails must still spend the
-    # cooldown rather than hand the next process a fresh window.
+    # cooldown rather than hand the next process a fresh window. The alarm's line goes with
+    # the stamp for the same reason and is retired with it (#5350): together they are "a
+    # person has been paged about this drift and has not been told it ended", which is what
+    # the retraction below consumes, and a re-measurement on the drifted build must still be
+    # nameable two scans and one restart later.
+    _eb_wm_set(queue, _ENGINE_BUILD_ALARM_LINE_KEY, str(reading.get("line") or ""))
     _eb_wm_set(queue, _ENGINE_BUILD_ALERT_KEY, now.isoformat())
     await _alert(_engine_build_message(reading))
     return reading

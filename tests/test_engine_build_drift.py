@@ -891,3 +891,637 @@ def test_the_doc_names_the_caller_and_no_longer_promises_it():
     # The named caller is the real symbol, not prose about one.
     assert callable(getattr(fw, "_check_engine_build", None)), \
         "the doc names a watchdog function that does not exist"
+
+
+# ── #5350: a DRIFT that stops drifting is retracted, once, in the note it wrote ──────
+#
+# The arm above could alert a person and then fall silent the moment the answer improved:
+# `if reading.get("verdict") != "DRIFT": return reading` had no other half, so the alarm it
+# had already written to `memory/<date>.md` stayed there as an open instruction. Measured on
+# 2026-12-20: the DRIFT line at `~/obsidian/memory/2026-12-20.md:53` was still that file's
+# only `engine-build-drift` line — 0 occurrences on every day 12-10 through 12-19, 1 on
+# 12-20 — 44 minutes after the watchdog had itself stored `{"verdict": "PASS", "rc": 0}` at
+# 21:40 PST, because a 20:02 restart had put the recorded build back on the socket. The item
+# that alarm spawned went on asking for a re-measurement of a build this box no longer
+# served. These nodes hold the flip: one line, in the note, naming the build and the mode,
+# and a cooldown that stops muting a drift the note has already retracted.
+
+import datetime as dt
+
+#: The watchdog module, one handle for this whole section. `_alert` is muted per-node through
+#: `monkeypatch` (see `_eb_quiet`), so the shared module object never carries a fake into a
+#: later test — the same reason `test_the_watchdog_alerts_a_person_on_a_drift` patches rather
+#: than assigns.
+fw = _watchdog()
+
+#: The 2026-12-20 incident's two builds and its measured date, used as INPUTS to the pure
+#: detector. Nothing below reads this box: the strings are the incident's own because
+#: clause 2 turns on which of the two the engine ended up serving, and `OTHER_BUILD` above
+#: would name neither.
+INCIDENT_RECORDED = "0.35.0rc1.dev42+g44693d511"
+INCIDENT_DRIFTED = "0.35.0rc1.dev1031+g5443de9e9"
+INCIDENT_MEASURED = "2026-12-02"
+
+
+def _eb_line(build: str, live: str | None, date: str = INCIDENT_MEASURED) -> str:
+    """The sentence `engine_build_drift.verdict()` really prints for one pair.
+
+    Every node below feeds the arm the detector's own bytes rather than a paraphrase typed
+    here. The mode is read out of that wording, so a re-wording in the script has to fail a
+    node in this file rather than quietly turn every resolution into CANNOT TELL.
+    """
+    return EBD.verdict((date, build), live)[1]
+
+
+def _eb_runner(line: str, rc: int):
+    """A runner for the arm's subprocess seam, so no node here spawns a Python."""
+    def run(argv, **kw):
+        class Proc:
+            stdout, stderr, returncode = line, "", rc
+        return Proc()
+    return run
+
+
+def _eb_wm(queue, key: str, value: str) -> None:
+    queue.wm_set(fw._ENGINE_BUILD_WM_SOURCE, key, value)
+
+
+def _eb_store_drift(queue, when, line: str, alert_at=None) -> None:
+    """The state the arm is in on the evening after it paged somebody: scan stamp, reading
+    and alert stamp all written before the call a node is about to make. The scan stamp goes
+    `_EB_HOURS_AFTER_DRIFT` back — past the 6 h scan cadence, so the next call really RUNS the
+    detector — while `alert_at` defaults to the same instant and a node that needs a RECENT
+    page with a runnable detector passes it separately, because the two stamps answer
+    different clocks: one gates the detector, the other gates the page, and a returning-drift
+    node needs the page inside the 24 h window and the detector outside the 6 h one at once.
+    Graded the
+    way `test_the_watchdog_alerts_a_person_on_a_drift_and_never_on_an_unknown` grades its
+    own legs: a call the cadence skips returns None, and a retraction asserted after a
+    skipped call would hold with the whole feature deleted.
+    """
+    _eb_wm(queue, fw._ENGINE_BUILD_SCAN_KEY, when.isoformat())
+    _eb_wm(queue, fw._ENGINE_BUILD_STATE_KEY, json.dumps(
+        {"verdict": "DRIFT", "line": line, "rc": 1, "at": when.isoformat()}))
+    # The alarm's own line, written with the alert stamp exactly as the arm writes it: the
+    # two together are "a person was paged and has not been told it ended", and a simulation
+    # that set one without the other would be testing a state the code cannot be in.
+    _eb_wm(queue, fw._ENGINE_BUILD_ALARM_LINE_KEY, line)
+    _eb_wm(queue, fw._ENGINE_BUILD_ALERT_KEY,
+           (alert_at if alert_at is not None else when).isoformat())
+
+
+#: 7 h, not 6: `_ENGINE_BUILD_SCAN_SECONDS` is 6 h and a call landing exactly on it is the
+#: boundary, not a leg. The cooldown legs below land at +7, +8, +16 and +31 h for the same
+#: reason `test_the_watchdog_alerts_a_person_on_a_drift` steps to +7 h and +31 h.
+_EB_HOURS_AFTER_DRIFT = 7
+
+
+def _eb_note_lines(note_dir: Path) -> list[str]:
+    return [ln for p in sorted(Path(note_dir).glob("*.md"))
+            for ln in p.read_text(encoding="utf-8").splitlines()]
+
+
+def _notify():
+    """The guardian's `notify` module, read from its one definition.
+
+    `agent-services` is not a package (hyphen in the directory name), so this is the same
+    crossing `app/prefix_miss._announce` and `scripts/maintenance/guardian_note_sweep.py`
+    make. Reached here independently of `fw._daily_note_retraction_marker` on purpose: a
+    test that asked that function what the marker was could never catch it re-typing one.
+    """
+    gdir = str(ROOT / "agent-services" / "guardian")
+    if gdir not in sys.path:
+        sys.path.insert(0, gdir)
+    import notify
+    return notify
+
+
+def _eb_resolutions(note_dir: Path) -> list[str]:
+    """The note's engine-build retractions: lines naming this check with the guardian's own
+    closing marker on them. The marker is part of the match because a line that names the
+    check without it is a third alarm about the same build, not a retraction."""
+    marker = _notify().DAILY_CLEARED_PREFIX
+    return [ln for ln in _eb_note_lines(note_dir)
+            if marker in ln and "engine-build-drift" in ln]
+
+
+def _eb_alerts_only(note_dir: Path) -> list[str]:
+    """Note lines about this check that are NOT retractions — i.e. the alarm bullets."""
+    marker = _notify().DAILY_CLEARED_PREFIX
+    return [ln for ln in _eb_note_lines(note_dir)
+            if "engine-build-drift" in ln and marker not in ln]
+
+
+@pytest.fixture()
+def queue(tmp_path):
+    """A scratch `workers.db` for one node.
+
+    The three watermark rows this arm owns are the transition's memory, and one of them is
+    DELETED by a retraction: writing them to the live `~/lloyd-data/workers.db` would edit the
+    very reading the item was filed from (`fleet-watchdog-engine-build|engine_build`, the row
+    that proves the 2026-12-20 flip stored a PASS with no all-clear) and could mute a live
+    alarm. Same reason the note goes to `eb_note_dir`.
+    """
+    from workers.queue import WorkQueue
+
+    return WorkQueue(str(tmp_path / "workers.db"))
+
+
+@pytest.fixture()
+def eb_note_dir(tmp_path, monkeypatch):
+    """A scratch daily-note directory for the arm's retraction to land in.
+
+    `app.autonomy._daily_note_dir` honours `LLOYD_DAILY_NOTE_DIR`. No node here may write
+    into `~/obsidian/memory/`: the real 2026-12-20 note is the evidence this item was filed
+    from, and an all-clear appended to it by a test would fake the exact outcome the owed
+    check has to measure on the live box.
+    """
+    d = tmp_path / "memory"
+    d.mkdir()
+    monkeypatch.setenv("LLOYD_DAILY_NOTE_DIR", str(d))
+    return d
+
+
+def _eb_quiet(monkeypatch):
+    """Mute `_alert` and hand back what it would have sent."""
+    sent: list[str] = []
+
+    async def fake_alert(message):
+        sent.append(message)
+
+    monkeypatch.setattr(fw, "_alert", fake_alert)
+    return sent
+
+
+@pytest.mark.asyncio
+async def test_a_drift_that_passes_writes_one_resolution_line_to_todays_note(
+        queue, eb_note_dir, monkeypatch):
+    """Clauses 1 and 3, at the arm's own seam: a stored DRIFT plus a PASS reading appends
+    exactly one dated line naming the build that cleared, and the machine-readable verdict
+    is still in `watermarks.engine_build` afterwards.
+
+    The line is read back out of the note file rather than off a mock, because the note is
+    the deliverable: `append_daily_alert_line` returns the path it wrote only when a read
+    back confirms the text is in it, which is the same "#2848 rule" the alarm's own fallback
+    follows. Asserting on a mock's call list would pass on a line that never landed.
+    """
+    sent = _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT),
+                    _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED))
+
+    reading = await fw._check_engine_build(
+        queue, now=now, runner=_eb_runner(_eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED), 0))
+
+    assert reading["verdict"] == "PASS", (
+        f"the arm did not run the detector, so nothing below could have happened: {reading}")
+    assert sent == [], f"a PASS paged a person as well as retracting the alarm: {sent}"
+    lines = _eb_resolutions(eb_note_dir)
+    assert len(lines) == 1, (
+        f"a DRIFT->PASS flip wrote {len(lines)} resolution lines, expected exactly one; "
+        f"note held: {_eb_note_lines(eb_note_dir)}")
+    assert INCIDENT_RECORDED in lines[0], (
+        f"the resolution does not name the build that cleared: {lines[0]}")
+    assert lines[0].startswith("- "), (
+        f"the resolution is not a daily-note bullet, so the note's other readers — the "
+        f"guardian sweep, the note's own header rules — will not see it: {lines[0]!r}")
+    assert _notify().DAILY_CLEARED_PREFIX in lines[0], (
+        f"the resolution carries no closing marker: {lines[0]}")
+    # Clause 3's second half, and the ordering is the point: the verdict has to be durable
+    # whether or not the note took the line, because a reader with only `workers.db` — the
+    # next triage pass — reads the row, not the prose.
+    stored = json.loads(queue.wm_get(fw._ENGINE_BUILD_WM_SOURCE,
+                                     fw._ENGINE_BUILD_STATE_KEY))
+    assert stored["verdict"] == "PASS" and stored["rc"] == 0, stored
+    assert INCIDENT_RECORDED in stored["line"], stored
+
+
+@pytest.mark.asyncio
+async def test_a_pass_with_no_drift_in_front_of_it_writes_no_line(
+        queue, eb_note_dir, monkeypatch):
+    """Clause 1's negatives, three of them, over one note file.
+
+    A PASS whose stored reading is already PASS must not re-announce — that is clause 4's
+    first leg and it is where a per-call "write an all-clear" implementation would spam the
+    note every six hours. A first-ever scan has no stored reading at all and invents no
+    recovery it did not watch. A row that is not JSON is the same case, arriving a different
+    way. And a PASS that never had a DRIFT in front of it, on a box that has always served
+    the measured build, writes nothing at all: without this leg, "write a line on PASS"
+    would announce an all-clear every six hours on every healthy box, which is the noise the
+    24 h cooldown exists to prevent on the alarm side.
+    """
+    sent = _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    pas = _eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED)
+
+    # First-ever scan: no stored reading of any kind.
+    out = await fw._check_engine_build(queue, now=now, runner=_eb_runner(pas, 0))
+    assert out["verdict"] == "PASS", out
+    assert _eb_resolutions(eb_note_dir) == [], "a first PASS claimed a recovery"
+
+    # Second scan, still PASS, cadence stepped over: the flip already happened (or never
+    # did), so there is nothing to say twice.
+    out = await fw._check_engine_build(queue, now=now + dt.timedelta(hours=7),
+                                       runner=_eb_runner(pas, 0))
+    assert out["verdict"] == "PASS", out
+    assert _eb_resolutions(eb_note_dir) == [], (
+        "an unchanged PASS re-announced an all-clear")
+
+    # A stored row a reader cannot parse: treated as no previous reading, not as a DRIFT.
+    _eb_wm(queue, fw._ENGINE_BUILD_STATE_KEY, "{not json")
+    out = await fw._check_engine_build(queue, now=now + dt.timedelta(hours=14),
+                                       runner=_eb_runner(pas, 0))
+    assert out["verdict"] == "PASS", out
+    assert _eb_resolutions(eb_note_dir) == [], (
+        "an unreadable previous reading was read as a DRIFT and retracted")
+    assert sent == [], sent
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_after_a_drift_retracts_nothing(queue, eb_note_dir, monkeypatch):
+    """A reading that is neither DRIFT nor PASS knows nothing about whether the build
+    matches, so it may not close the alarm: the engine is routinely unreachable across a
+    restart, and an UNKNOWN that retracted would seal the note while the drift was still
+    true and then, on the next PASS, announce a recovery from a condition that had never
+    stopped.
+
+    What the UNKNOWN must NOT do is retire the alarm either, and the second half of this node
+    is why: a rollback is usually taken BY restarting the engine, so DRIFT → UNKNOWN → PASS is
+    not an exotic trace, it is the ordinary shape of the 2026-12-20 incident with one scan
+    landing in the restart window. If the UNKNOWN consumed the alarm, the one case the item
+    exists for would go back to an alarm standing forever.
+    """
+    _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT),
+                    _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED))
+
+    unknown = "engine-build-drift UNKNOWN: the engine would not name its build."
+    out = await fw._check_engine_build(queue, now=now,
+                                       runner=_eb_runner(unknown, 2))
+    assert out["verdict"] == "UNKNOWN", out
+    assert _eb_resolutions(eb_note_dir) == [], "an UNKNOWN sealed an open drift alarm"
+    assert queue.wm_get(fw._ENGINE_BUILD_WM_SOURCE,
+                        fw._ENGINE_BUILD_ALERT_KEY), (
+        "the UNKNOWN spent the drift cooldown, so a drift still true is muted")
+    assert queue.wm_get(fw._ENGINE_BUILD_WM_SOURCE,
+                        fw._ENGINE_BUILD_ALARM_LINE_KEY), (
+        "the UNKNOWN destroyed the alarm's own line, so the resolution below could only "
+        "have read CANNOT TELL — the mode that names no build and credits nothing")
+
+    # And the retraction is still owed: the next PASS, whenever the engine answers again,
+    # reads the DRIFT row that the UNKNOWN left alone.
+    out = await fw._check_engine_build(
+        queue, now=now + dt.timedelta(hours=7),
+        runner=_eb_runner(_eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED), 0))
+    assert out["verdict"] == "PASS", out
+    assert len(_eb_resolutions(eb_note_dir)) == 1, (
+        "the PASS after an UNKNOWN wrote no retraction, so the UNKNOWN threw the "
+        "transition away instead of deferring it")
+    assert fw._EB_MODE_ROLLED_BACK in _eb_resolutions(eb_note_dir)[0], (
+        "the retraction after an UNKNOWN could not name the mode, so the alarm's line did "
+        f"not survive the unreadable reading: {_eb_resolutions(eb_note_dir)[0]}")
+
+
+@pytest.mark.asyncio
+async def test_a_rollback_is_named_and_refuses_the_remeasurement_claim(
+        queue, eb_note_dir, monkeypatch):
+    """Clause 2, first mode: the recorded pair is unchanged between the stored DRIFT and the
+    PASS, so what moved is the SERVING build — it went back to the one the record already
+    named. That is a rollback, and the property was NOT re-measured on the build that
+    drifted.
+
+    This is the 2026-12-20 case exactly: DRIFT at 18:56 against
+    `0.35.0rc1.dev1031+g5443de9e9`, the box restarted onto `0.35.0rc1.dev42+g44693d511` at
+    20:02, and `app/harness/finalizer.py:25` reading `Re-verified 2026-12-02 on
+    0.35.0rc1.dev42+g44693d511` with a 2026-12-02 mtime the whole time. A bare all-clear
+    there reads as "the property holds on the new engine" and is false: the drifted build is
+    still installed and still unmeasured, and the line has to say so.
+    """
+    _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT),
+                    _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED))
+    await fw._check_engine_build(
+        queue, now=now, runner=_eb_runner(_eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED), 0))
+
+    lines = _eb_resolutions(eb_note_dir)
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert fw._EB_MODE_ROLLED_BACK in line, (
+        f"the resolution states no rollback, so a reader cannot tell it from a "
+        f"re-measurement: {line}")
+    assert fw._EB_MODE_RE_MEASURED not in line, (
+        f"the resolution claims a re-measurement the box never did: {line}")
+    assert fw._EB_MODE_UNKNOWN not in line, (
+        f"a pair that WAS parsable was reported as unreadable: {line}")
+    assert line.count("Mode:") == 1, (
+        f"the line states more than one mode, so it names none: {line}")
+    assert INCIDENT_DRIFTED in line, (
+        f"the resolution does not name the build left unmeasured: {line}")
+    assert INCIDENT_MEASURED in line, (
+        f"the resolution does not date the measurement it refuses to credit: {line}")
+    assert "not re-measured" in line.lower() or "nothing was re-verified" in line.lower(), (
+        f"the rollback mode does not say what it did not do: {line}")
+
+
+@pytest.mark.asyncio
+async def test_a_moved_record_is_named_a_remeasurement(queue, eb_note_dir, monkeypatch):
+    """Clause 2, second mode: the recorded pair itself moved between the two readings, so
+    somebody ran the probe and recorded the new build. That is a re-measurement, and the
+    line says which pair moved where — the two dates and the two builds, so a reader can
+    check it against `finalizer.py` instead of taking the word.
+    """
+    _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT),
+                    _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED))
+    re_measured = _eb_line(INCIDENT_DRIFTED, INCIDENT_DRIFTED, date="2026-12-21")
+    out = await fw._check_engine_build(queue, now=now, runner=_eb_runner(re_measured, 0))
+    assert out["verdict"] == "PASS", out
+
+    lines = _eb_resolutions(eb_note_dir)
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert fw._EB_MODE_RE_MEASURED in line, line
+    assert fw._EB_MODE_ROLLED_BACK not in line, (
+        f"a re-measurement was reported as a rollback: {line}")
+    assert INCIDENT_RECORDED in line and INCIDENT_DRIFTED in line, (
+        f"the line does not name both ends of the move: {line}")
+    assert "2026-12-21" in line, f"the new measurement date is missing: {line}"
+
+
+@pytest.mark.asyncio
+async def test_a_pair_neither_reading_names_retracts_without_claiming_anything(
+        queue, eb_note_dir, monkeypatch):
+    """Clause 2's third mode: when the recorded pair cannot be read out of both sentences,
+    the line retracts the alarm and NOTHING else — it must not guess.
+
+    The guess this refuses is the expensive one: "re-measured" would be the flattering
+    reading, and it is the one a reader would act on by trusting P6(b)'s build attribution.
+    A date that is not ISO (`measured whenever`) and a build that is not a build are the two
+    ways a future detector wording can arrive here; both are handled as silence about the
+    mode, not as a mode.
+    """
+    _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    mangled_drift = ("engine-build-drift DRIFT: recorded build ??? (measured whenever), "
+                     f"live build {INCIDENT_DRIFTED}.")
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT), mangled_drift)
+    mangled_pass = (f"engine-build-drift PASS: live build {INCIDENT_RECORDED} is the build "
+                    "eval/tool_choice_none_probe.py was measured on (whenever).")
+    await fw._check_engine_build(queue, now=now, runner=_eb_runner(mangled_pass, 0))
+
+    lines = _eb_resolutions(eb_note_dir)
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert fw._EB_MODE_UNKNOWN in line, (
+        f"an unreadable pair claimed a mode anyway: {line}")
+    assert fw._EB_MODE_RE_MEASURED not in line, (
+        f"an unreadable pair claimed the flattering mode: {line}")
+    assert fw._EB_MODE_ROLLED_BACK not in line, line
+    assert "not claim" in line.lower(), (
+        f"the cannot-tell line does not say what it is not asserting: {line}")
+    assert INCIDENT_RECORDED in line, (
+        f"even the cannot-tell line has to name the build that cleared: {line}")
+
+
+@pytest.mark.asyncio
+async def test_one_flip_writes_one_line_and_a_restart_writes_no_second_one(
+        queue, eb_note_dir, monkeypatch):
+    """Clause 4: the once-per-flip guarantee is durable, not per-process.
+
+    The second handle is a NEW `WorkQueue` over the SAME database file, which is what a
+    watchdog restart actually is — the fleet-watch seat is a child that the pool respawns,
+    and #1735 already records that its in-memory state does not survive. The guarantee
+    therefore cannot live in a module dict: it holds because the transition is read off the
+    `engine_build` row that the previous process wrote, and after the retraction that row
+    says PASS, so the next scan sees PASS-over-PASS and has no flip to announce.
+    """
+    _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT),
+                    _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED))
+    pas = _eb_runner(_eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED), 0)
+    await fw._check_engine_build(queue, now=now, runner=pas)
+    assert len(_eb_resolutions(eb_note_dir)) == 1, _eb_note_lines(eb_note_dir)
+
+    # Same process, next six hours: still the same flip.
+    await fw._check_engine_build(queue, now=now + dt.timedelta(hours=7), runner=pas)
+    assert len(_eb_resolutions(eb_note_dir)) == 1, (
+        "a second scan of an unchanged PASS re-announced the resolution")
+
+    # Fresh handle, same file: the restart case.
+    from workers.queue import WorkQueue
+
+    reopened = WorkQueue(str(queue.db_path))
+    assert json.loads(reopened.wm_get(fw._ENGINE_BUILD_WM_SOURCE,
+                                      fw._ENGINE_BUILD_STATE_KEY))["verdict"] == "PASS", (
+        "the row the restarted process would read is not the PASS the old one wrote, so "
+        "this node is no longer testing a restart")
+    assert reopened.wm_get(fw._ENGINE_BUILD_WM_SOURCE,
+                           fw._ENGINE_BUILD_ALERT_KEY) is None, (
+        "the drift cooldown outlived its own retraction into the new process")
+    await fw._check_engine_build(reopened, now=now + dt.timedelta(hours=14), runner=pas)
+    assert len(_eb_resolutions(eb_note_dir)) == 1, (
+        "a restarted watchdog re-announced a resolution the note already carries: "
+        f"{_eb_resolutions(eb_note_dir)}")
+
+
+@pytest.mark.asyncio
+async def test_a_drift_that_comes_back_after_a_retraction_posts_inside_the_cooldown(
+        queue, eb_note_dir, monkeypatch):
+    """Clause 5: the 24 h cooldown is spent by the condition, not by the clock.
+
+    A drift is reported once a day because it persists until somebody re-measures; once the
+    drift has gone, a NEXT drift is a new condition and the window earned against the old one
+    must not mute it — otherwise a build that rolls back at noon and forward again at 14:00,
+    which is how an engine gets upgraded twice in an afternoon, produces no alarm for the
+    second drift. The timings make that the ONLY moving part: the page went out 2 h before
+    the flip (so the old window has 22 h left to run) and the returning drift is checked 7 h
+    after the flip, 9 h after that page and 15 h inside the window it was meant to hold. The
+    control that shows those same timings DO hold a second alarm when nothing intervened is
+    `test_the_watchdog_alerts_a_person_on_a_drift_and_never_on_an_unknown`.
+    """
+    sent = _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    drift_line = _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT), drift_line,
+                    alert_at=now - dt.timedelta(hours=2))
+    await fw._check_engine_build(
+        queue, now=now, runner=_eb_runner(_eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED), 0))
+    assert len(_eb_resolutions(eb_note_dir)) == 1, _eb_note_lines(eb_note_dir)
+    assert queue.wm_get(fw._ENGINE_BUILD_WM_SOURCE,
+                        fw._ENGINE_BUILD_ALERT_KEY) is None, (
+        "the flip left the alert stamp in place, so the call below can only pass by "
+        "coincidence and the node would grade the cadence instead of the cooldown")
+
+    out = await fw._check_engine_build(queue, now=now + dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT),
+                                       runner=_eb_runner(drift_line, 1))
+    assert out["verdict"] == "DRIFT", out
+    assert len(sent) == 1, (
+        f"a returning drift was muted by a cooldown earned against the drift the note had "
+        f"already retracted: {sent}")
+    assert INCIDENT_RECORDED in sent[0] and INCIDENT_DRIFTED in sent[0], sent[0]
+    # The alarm is an alarm again: no marker on it, and the retraction above untouched.
+    assert len(_eb_resolutions(eb_note_dir)) == 1, _eb_resolutions(eb_note_dir)
+    assert len(_eb_alerts_only(eb_note_dir)) == 0, "the alarm itself writes to the note"
+
+
+@pytest.mark.asyncio
+async def test_an_unbroken_drift_still_posts_at_most_once_per_24h_after_one_flip(
+        queue, eb_note_dir, monkeypatch):
+    """Clause 5's other side: clearing the cooldown on a flip must not have turned the alarm
+    into a per-scan repeat. After a flip and a returning drift, two more scans inside the
+    day are muted, and the one past 24 h from the returning drift posts. This is the same
+    +7 h / +31 h shape `test_the_watchdog_alerts_a_person_on_a_drift_and_never_on_an_unknown`
+    walks from a cold start, re-walked from after a flip — the shape a live box is actually
+    in, and the one where a `wm_delete` in the wrong place would show up as a page every six
+    hours instead of one a day.
+    """
+    sent = _eb_quiet(monkeypatch)
+    now = dt.datetime.now(dt.timezone.utc)
+    drift_line = _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT), drift_line)
+    await fw._check_engine_build(
+        queue, now=now, runner=_eb_runner(_eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED), 0))
+    back = now + dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT)
+    await fw._check_engine_build(queue, now=back, runner=_eb_runner(drift_line, 1))
+    assert len(sent) == 1, f"the returning alarm did not post, so below is vacuous: {sent}"
+
+    for hours in (8, 16):
+        out = await fw._check_engine_build(
+            queue, now=back + dt.timedelta(hours=hours), runner=_eb_runner(drift_line, 1))
+        assert out is not None and out["verdict"] == "DRIFT", (
+            f"the +{hours} h call skipped the detector, so the mute below proves nothing")
+        assert len(sent) == 1, (
+            f"an unbroken drift posted again at +{hours} h of the same 24 h window: {sent}")
+
+    out = await fw._check_engine_build(queue, now=back + dt.timedelta(hours=31),
+                                       runner=_eb_runner(drift_line, 1))
+    assert out is not None and out["verdict"] == "DRIFT", out
+    assert len(sent) == 2, (
+        f"the drift was still true 31 h after the returning alarm and nothing posted, so "
+        f"the cooldown reads as a mute: {sent}")
+
+
+def test_the_modes_are_read_from_the_detectors_own_two_sentences():
+    """The process boundary this feature crosses, first of two: the detector's printed
+    sentence is the arm's ONLY datum — `workers.maintenance.engine_build_verdict` hands back
+    `{verdict, line, rc, at}` and no build field — so the reading of build, date and mode out
+    of that prose is load-bearing and is graded against the bytes the detector really prints,
+    not against a copy of them kept here.
+
+    Each case is built by calling `engine_build_drift.verdict()` for real, so re-wording the
+    script fails this node loudly instead of leaving every future resolution reading
+    CANNOT TELL. The build strings contain dots, which is why the live-build pattern cannot
+    be a character class that bans trailing punctuation: a `[^.,;:]+` there returns `0` for
+    every real version and the third mode would then be the only mode anyone ever saw.
+    """
+    drift = _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED)
+    pas = _eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED)
+    assert fw._engine_build_recorded(drift) == (INCIDENT_RECORDED, INCIDENT_MEASURED), drift
+    assert fw._engine_build_recorded(pas) == (INCIDENT_RECORDED, INCIDENT_MEASURED), pas
+    assert fw._engine_build_drifted_build(drift) == INCIDENT_DRIFTED, drift
+    # A PASS names one build, because that sentence is only printed when live IS recorded.
+    assert fw._engine_build_drifted_build(pas) == INCIDENT_RECORDED, pas
+    unknown = EBD.verdict((INCIDENT_MEASURED, INCIDENT_RECORDED), None)[1]
+    assert fw._engine_build_recorded(unknown) is None, (
+        f"a build the engine never named was parsed as a recorded pair: {unknown}")
+    assert fw._engine_build_drifted_build(unknown) is None, unknown
+    assert fw._engine_build_recorded(None) is None
+    assert fw._engine_build_drifted_build("") is None
+    # And the two modes the pair distinguishes, decided by the same reader the arm uses.
+    assert fw._engine_build_recorded(drift) == fw._engine_build_recorded(pas)
+    moved = _eb_line(INCIDENT_DRIFTED, INCIDENT_DRIFTED, date="2026-12-21")
+    assert fw._engine_build_recorded(drift) != fw._engine_build_recorded(moved)
+
+
+def test_the_marker_is_the_guardians_one_definition_and_not_a_copy(monkeypatch):
+    """The second process boundary: the marker comes from `agent-services/guardian/notify.py`
+    at call time, so there is one definition of the word that closes a daily-note alarm.
+
+    Mutating the guardian's constant is the whole node: an implementation that had typed
+    `"cleared:"` into the watchdog would still produce a correct-looking line here, so a test
+    that only asserted the line starts with the expected word would pass on the duplicate
+    this is written against. `notify.py`'s own header is the reason it matters — "a format
+    written in one place and re-typed in another is how a retraction stops matching the alarm
+    it retracts" — and the day that constant changes, a copied literal seals nothing.
+    """
+    notify = _notify()
+    assert fw._daily_note_retraction_marker() == notify.DAILY_CLEARED_PREFIX
+    assert notify.DAILY_CLEARED_PREFIX, "the guardian's marker is empty, so nothing is asserted"
+    monkeypatch.setattr(notify, "DAILY_CLEARED_PREFIX", "cleared-MUTATED:",
+                        raising=True)
+    assert fw._daily_note_retraction_marker() == "cleared-MUTATED:", (
+        "the watchdog is not reading the guardian's constant at call time, so it is "
+        "holding its own copy of the marker")
+
+
+def test_the_marker_is_none_rather_than_a_default_when_guardian_is_gone(tmp_path, monkeypatch):
+    """A guardian tree that cannot be imported returns None, and None means write nothing.
+
+    The wrong answer here is a literal fallback: a line sealed with a word no reader looks for
+    is a retraction that does not happen, indistinguishable from one that did. With None the
+    arm logs and the alarm stays standing, which is the old bug, but announced — and the
+    fleet watchdog must not die over a sibling directory either, because the arm's own
+    cadence and the fleet's stall alarms run in the same process.
+    """
+    real = fw.__file__
+    moved = tmp_path / "workers" / "fleet_watchdog.py"
+    moved.parent.mkdir(parents=True)
+    moved.write_text(Path(real).read_text(encoding="utf-8"), encoding="utf-8")
+    moved_from = Path(tmp_path / "agent-services").resolve()
+    assert not (moved_from / "guardian" / "notify.py").exists(), (
+        "the scratch tree accidentally has a guardian, so this node is not testing absence")
+    module = importlib.util.module_from_spec(
+        importlib.util.spec_from_file_location("fw_no_guardian", moved))
+    sys.modules["fw_no_guardian"] = module
+    importlib.util.spec_from_file_location(
+        "fw_no_guardian", moved).loader.exec_module(module)
+    assert module._daily_note_retraction_marker() is None, (
+        "with no guardian on disk the arm resolved a marker anyway, which means it has a "
+        "second copy somewhere")
+
+
+@pytest.mark.asyncio
+async def test_a_note_that_refuses_the_line_says_so_and_still_stores_the_verdict(
+        queue, eb_note_dir, monkeypatch, caplog):
+    """The failure path of the one write this feature makes.
+
+    `append_daily_alert_line` returns falsy when it could not confirm the text by reading it
+    back — the same "#2848 rule" the alarm's own fallback follows, and the only signal that
+    the note is unwritable, read-only, or being deleted mid-write. On that path the flip is
+    still a fact the box knows: the PASS row is already stored and the cooldown is already
+    spent, and what is missing is the human-facing half, which has to be logged at error
+    level and named — a silent False is how an alarm ends up unretracted with nothing
+    recording that anyone tried.
+    """
+    import logging
+
+    from app import autonomy
+
+    _eb_quiet(monkeypatch)
+    refused: list[str] = []
+
+    def refusing(body, *a, **k):
+        refused.append(body)
+        return None
+
+    monkeypatch.setattr(autonomy, "append_daily_alert_line", refusing)
+    now = dt.datetime.now(dt.timezone.utc)
+    _eb_store_drift(queue, now - dt.timedelta(hours=_EB_HOURS_AFTER_DRIFT),
+                    _eb_line(INCIDENT_RECORDED, INCIDENT_DRIFTED))
+    with caplog.at_level(logging.ERROR, logger="workers.fleet_watchdog"):
+        out = await fw._check_engine_build(
+            queue, now=now,
+            runner=_eb_runner(_eb_line(INCIDENT_RECORDED, INCIDENT_RECORDED), 0))
+
+    assert out["verdict"] == "PASS", out
+    assert len(refused) == 1, "the arm did not attempt the note write at all"
+    assert refused[0].startswith(_notify().DAILY_CLEARED_PREFIX), refused[0]
+    assert _eb_resolutions(eb_note_dir) == [], "a refused write also wrote to the note"
+    assert "not confirmed" in caplog.text.lower() or "not retracted" in caplog.text.lower(), (
+        f"a daily-note write that failed was not announced: {caplog.text}")
+    assert json.loads(queue.wm_get(fw._ENGINE_BUILD_WM_SOURCE,
+                                   fw._ENGINE_BUILD_STATE_KEY))["verdict"] == "PASS"
