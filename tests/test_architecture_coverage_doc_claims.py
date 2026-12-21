@@ -21372,3 +21372,322 @@ def test_the_startsecs_doc_checks_are_shown_able_to_fail():
     assert "agent-llm-secondary" in _missing_startsecs_claims(mutated), (
         "with the secondary's row gone the boot-sized-threshold node stayed green — it "
         "is not reading conf.d")
+
+
+# --------------------------------------------------------------------------- #
+# authority-surfaces.md row 3: the data-root top-level scratch rail (#5345)
+#
+# `agent_mcp/builtin_fs.py` grew `_data_root_top_level_refusal` in `176a2a972`
+# (#5119/#5304), and that commit edited this very doc — to re-point one
+# `_protected_path_refusal` citation — without ever naming the guard it landed. Row 3
+# is the row that answers what may be written and who decides, and this guard is a
+# rule inside that answer which is NOT deny-set membership, so a reader of the ladder
+# alone concluded the file lane's only location rule is set membership and never
+# learned that an unattended round's write to the data root's top level is refused
+# outright. Nothing in the suite could see the omission: `guard_arm_matrix.py` rosters
+# guards that arm from a hook installer, and this one arms inside `_gate_check`, so it
+# is in no roster — which is exactly the population the row-derived nodes in #4687
+# could not reach. Every fact below is read out of the module the row describes, and
+# each claim is seeded with the deletion or rewording it exists to catch.
+# --------------------------------------------------------------------------- #
+
+#: The guard #5119/#5304 landed, the module that defines it, and the module whose row
+#: in the ladder is its home (row 3, `Protected trees`).
+_DATA_ROOT_GUARD = "_data_root_top_level_refusal"
+_FS_LANE_MODULE = "agent_mcp/builtin_fs.py"
+_PROTECTED_PATHS_MODULE = "app/harness/protected_paths.py"
+
+#: The deny-set predicate and its file-lane entry point, which `_gate_check` asks
+#: before the scratch rail — the ordering the row has to state and cannot invert.
+_DENY_PREDICATE = "write_deny_reason"
+_DENY_ENTRY = "_protected_path_refusal"
+
+#: The two `_gate_check` statements the scratch rail stands ahead of, as the seed
+#: below moves the call past them.
+_GATE_ON_BLOCK = "    if not mut.gate_on:\n        return None\n"
+
+
+def _fs_lane_source() -> str:
+    path = ROOT / _FS_LANE_MODULE
+    assert path.exists(), (
+        f"{_FS_LANE_MODULE} is gone, so the row that cites the scratch rail as a "
+        "guard in that lane is pointing at nothing")
+    return path.read_text(encoding="utf-8")
+
+
+def _fs_lane_declared_names(source: str | None = None) -> set[str]:
+    """Module-level names `agent_mcp/builtin_fs.py` declares (defs and assignments).
+
+    Read by AST rather than grepped, because the claim is "the row names a guard this
+    module still has", and a grep would also match the row's own spelling of a name
+    that was deleted or renamed.
+    """
+    tree = ast.parse(source if source is not None else _fs_lane_source())
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = (node.targets if isinstance(node, ast.Assign)
+                       else [node.target])
+            names |= {t.id for t in targets if isinstance(t, ast.Name)}
+    return names
+
+
+def _scratch_destination_spelling(source: str | None = None) -> str:
+    """The routed destination as the row must spell it, built from `SCRATCH_DIR_NAME`.
+
+    The doc is not allowed to keep its own copy of the scratch directory's name:
+    `_scratch_dir` joins `<data root>/<SCRATCH_DIR_NAME>/<session slug>`, so a rename
+    there has to redden this row rather than leave the ladder pointing a refused round
+    at a directory nothing creates.
+    """
+    src = source if source is not None else _fs_lane_source()
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "SCRATCH_DIR_NAME"
+                for t in node.targets):
+            value = node.value
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                return f"{value.value}/<session>"
+    raise AssertionError(
+        "builtin_fs.py no longer declares SCRATCH_DIR_NAME as a string literal, so the "
+        "row's routed destination has to be re-read before it is graded")
+
+
+def _gate_check_call_order(source: str | None = None):
+    """`(_gate_check`'s refusal calls in body order, the statement index holding the
+    scratch rail's call (-1 when it has none), and the index of the
+    `if not mut.gate_on:` early return (-1 when it has none).
+
+    Statements only, and calls only: the function's own docstring names all three
+    guards, so an extractor that read prose would grade the comment instead of the
+    dispatch order the row is claiming.
+    """
+    src = source if source is not None else _fs_lane_source()
+    fn = next((n for n in ast.parse(src).body
+               if isinstance(n, ast.FunctionDef) and n.name == "_gate_check"), None)
+    assert fn is not None, (
+        f"{_FS_LANE_MODULE} has no module-level `_gate_check` any more, so the row "
+        "that states where the scratch rail sits is describing a function that is not "
+        "there")
+    calls: list[str] = []
+    guard_idx = -1
+    gate_on_idx = -1
+    for i, stmt in enumerate(fn.body):
+        for node in ast.walk(stmt):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id.startswith("_")
+                    and node.func.id.endswith("_refusal")
+                    and node.func.id not in calls):
+                calls.append(node.func.id)
+                if node.func.id == _DATA_ROOT_GUARD and guard_idx < 0:
+                    guard_idx = i
+            if (gate_on_idx < 0 and isinstance(node, ast.If)
+                    and isinstance(node.test, ast.UnaryOp)
+                    and isinstance(node.test.op, ast.Not)
+                    and isinstance(node.test.operand, ast.Attribute)
+                    and node.test.operand.attr == "gate_on"):
+                gate_on_idx = i
+    assert calls, (
+        "no `_*_refusal` call site was found inside `_gate_check`'s body, so these "
+        "nodes are grading an empty extraction — which is the failure the preamble's "
+        "first proof exists for, not a pass")
+    return calls, guard_idx, gate_on_idx
+
+
+def _row3_question_cell(text: str) -> str:
+    """Row 3's Question cell, located by the module it owns rather than by a number.
+
+    `_one_authority_row` refuses two rows for one module as loudly as none, so a row
+    that was copied rather than edited cannot satisfy these nodes from either half.
+    """
+    return _one_authority_row(text, _PROTECTED_PATHS_MODULE)[3]
+
+
+def _missing_scratch_name(row: str) -> list[str]:
+    """What row 3 fails to name about the scratch rail, checked against the module."""
+    missing = []
+    if _DATA_ROOT_GUARD not in row:
+        missing.append(f"the guard's symbol {_DATA_ROOT_GUARD}")
+    if _FS_LANE_MODULE not in row:
+        missing.append(f"the defining module {_FS_LANE_MODULE}")
+    if _DATA_ROOT_GUARD in row and _DATA_ROOT_GUARD not in _fs_lane_declared_names():
+        missing.append(f"{_DATA_ROOT_GUARD} is cited by the row but no longer declared "
+                       f"in {_FS_LANE_MODULE}")
+    return missing
+
+
+def _missing_scratch_scope(row: str, destination: str) -> list[str]:
+    """The four scope edges the guard has, each of which narrows a real refusal."""
+    missing = []
+    if not re.search(r"\bCREATE\b", row):
+        missing.append("that it is a CREATE-only rule")
+    if "mut.existed" not in row:
+        missing.append("the create-only edge by the predicate that decides it "
+                       "(`mut.existed`)")
+    if not re.search(r"unattended", row, re.I):
+        missing.append("that it reaches only an unattended session")
+    if "is_background_session_id" not in row:
+        missing.append("the session-shape test that decides the scope "
+                       "(`is_background_session_id`)")
+    if not re.search(r"exactly the top level", row, re.I):
+        missing.append("that the location edge is exactly the data root's top level")
+    if destination not in row:
+        missing.append(f"the routed destination {destination}")
+    return missing
+
+
+def _missing_scratch_position(row: str) -> list[str]:
+    """The row's claims about WHERE the guard runs, and the one inversion it must not make."""
+    missing = []
+    if "_gate_check" not in row:
+        missing.append("the function that asks it (`_gate_check`)")
+    if not re.search(r"clobber", row, re.I):
+        missing.append("the clobber-gate switch it stands ahead of")
+    if _DENY_ENTRY not in row:
+        missing.append(f"the deny-set entry point {_DENY_ENTRY}")
+    if _DENY_PREDICATE not in row:
+        missing.append(f"the deny-set predicate {_DENY_PREDICATE} it is distinct from")
+    if not re.search(r"ahead of", row, re.I):
+        missing.append("that it is asked ahead of an early return")
+    if not re.search(rf"after[^.。]{{0,120}}{re.escape(_DENY_ENTRY)}", row):
+        missing.append(f"that {_DENY_ENTRY} is asked first")
+    if re.search(rf"ahead of[^.。]{{0,80}}{re.escape(_DENY_ENTRY)}", row):
+        missing.append(f"the row puts the scratch rail ahead of {_DENY_ENTRY}, which "
+                       "would say the deny set can be reached second")
+    return missing
+
+
+def test_authority_ladder_row3_names_the_data_root_scratch_rail():
+    """#5345 clause 1: the guard is a named part of the protected-trees row's answer.
+
+    The symbol, not a paraphrase, because a reader who hits the refusal reads the code
+    back and the code's name is the only thing that joins the two. Checked against
+    `_fs_lane_declared_names()` so a rename reddens this row instead of leaving it
+    citing a guard nobody defines.
+    """
+    row = _row3_question_cell(_text("authority-surfaces.md"))
+    missing = _missing_scratch_name(row)
+    assert not missing, (
+        f"row 3 of the ladder does not carry the data-root scratch rail: "
+        f"{'; '.join(missing)}. It has named one guard per lane since #1760, and a "
+        f"guard the file lane asks on every write is the lane's own business")
+
+
+def test_authority_ladder_row3_states_the_data_root_scratch_scope():
+    """#5345 clause 2: all four scope edges are stated, each by the thing that decides it.
+
+    `CREATE`-only / unattended-only / top-level-only / routed to
+    `<SCRATCH_DIR_NAME>/<session>`. The destination is built from the module's own
+    constant, so the row cannot drift from the directory the refusal tells a round to
+    create; the two predicates are named because "only creates" and "only background
+    sessions" are each half-true of a dozen guards and name nothing.
+    """
+    row = _row3_question_cell(_text("authority-surfaces.md"))
+    destination = _scratch_destination_spelling()
+    missing = _missing_scratch_scope(row, destination)
+    assert not missing, (
+        "row 3 states the scratch rail but not its scope — "
+        + "; ".join(missing)
+        + ". A guard described without its edges reads as covering every write, which "
+        "is how a round gets talked out of a refusal that never applied to it")
+
+
+def test_authority_ladder_row3_states_the_scratch_rail_position():
+    """#5345 clause 3: the row places the guard in `_gate_check`, and places it right.
+
+    Ahead of the `gate_on` early return — which carries both the unbound-session
+    exemption and the clobber-gate switch — and behind `_protected_path_refusal`, which
+    answers from `write_deny_reason`. The inversion is refused as loudly as the omission
+    is: a row that says the scratch rail runs first teaches a reader that a deny-set
+    path can be reached behind a location rule.
+    """
+    row = _row3_question_cell(_text("authority-surfaces.md"))
+    missing = _missing_scratch_position(row)
+    assert not missing, (
+        f"row 3's position claim is incomplete or wrong: {'; '.join(missing)}")
+
+    calls, guard_idx, gate_on_idx = _gate_check_call_order()
+    assert _DATA_ROOT_GUARD in calls, (
+        f"`_gate_check` no longer calls {_DATA_ROOT_GUARD}, so the row's position "
+        f"claim describes a dispatch that does not happen; call sites found: {calls}")
+    assert calls.index(_DATA_ROOT_GUARD) > calls.index(_DENY_ENTRY), (
+        f"`_gate_check` now asks {_DATA_ROOT_GUARD} before {_DENY_ENTRY} "
+        f"(order {calls}); the row says the deny set is asked first, and if the code "
+        "moved, the row has to be re-written from the code, not the other way round")
+    assert gate_on_idx >= 0, (
+        "`_gate_check` has no `if not mut.gate_on:` early return any more, so the "
+        "row's claim that the guard sits ahead of it is unverifiable — re-read the "
+        "function before grading the sentence")
+    assert guard_idx < gate_on_idx, (
+        f"the scratch rail is now called at statement {guard_idx} of `_gate_check` and "
+        f"the `gate_on` early return is at {gate_on_idx}: the guard runs behind the "
+        "switch the row says it stands ahead of, so an unbound or clobber-gate-off "
+        "turn no longer meets it and the row is describing a guard that does not fire")
+
+
+def test_the_scratch_rail_row_nodes_are_shown_able_to_fail():
+    """Every node above, run against mutations this node writes, per the preamble's
+    second proof: a doc check that cannot fail has stopped reading the doc.
+
+    Four seeds, one per claim, each re-read through the same helper the node uses —
+    `mutated` has to be a text the ladder parser still accepts as row 3, or the control
+    is proving that a broken row fails rather than that a wrong one does.
+    """
+    text = _text("authority-surfaces.md")
+    destination = _scratch_destination_spelling()
+
+    def mutated(old: str, new: str) -> str:
+        assert old in text, f"the seed {old!r} is not in the doc, so the control below " \
+            "is mutating a span the row no longer contains — re-point it at the live " \
+            "sentence rather than trusting the node green"
+        out = text.replace(old, new, 1)
+        assert _row3_question_cell(out), "the seed mutation broke the row"
+        return out
+
+    gone = mutated("`" + _DATA_ROOT_GUARD + "`, ", "")
+    assert _missing_scratch_name(_row3_question_cell(gone)), (
+        "deleting the guard's symbol left row 3 compliant: the name node is not "
+        "reading the name")
+
+    moved = mutated("`" + destination + "`", "`_tmp/<session>`")
+    moved_misses = _missing_scratch_scope(_row3_question_cell(moved), destination)
+    assert any(destination in m for m in moved_misses), (
+        f"re-routing the refusal to a directory the code never creates left the scope "
+        f"node green: {moved_misses}. The destination is built from SCRATCH_DIR_NAME "
+        "precisely so a rename there reddens this row")
+
+    inverted = mutated("asked in `_gate_check` after `_protected_path_refusal`",
+                       "asked in `_gate_check` ahead of `_protected_path_refusal`")
+    misses = _missing_scratch_position(_row3_question_cell(inverted))
+    assert any("asked first" in m or "ahead of" in m for m in misses), (
+        f"putting the deny set behind the scratch rail read as compliant: {misses}. "
+        "That inversion is the claim this node exists to catch, because it teaches a "
+        "reader a deny-set path can be reached second")
+
+    blind = mutated("the unbound-session exemption and the clobber-gate switch",
+                    "the unbound-session exemption and the gate switch")
+    assert any("clobber" in m for m in _missing_scratch_position(
+        _row3_question_cell(blind))), (
+        "a row that stops naming the clobber-gate switch stayed green, so clause 3's "
+        "position claim is being satisfied by some other sentence")
+
+    calls, guard_idx, gate_on_idx = _gate_check_call_order()
+    assert guard_idx < gate_on_idx, (
+        f"the control cannot be seeded: the live source already reads guard@{guard_idx} "
+        f"vs gate_on@{gate_on_idx}, so the ordering node below is not able to fail")
+    src = _fs_lane_source()
+    block = ('    refusal = ' + _DATA_ROOT_GUARD + '(mut, "Write" if mut.kind'
+               ' == "write" else "Edit")\n    if refusal is not None:\n'
+               '        return refusal\n')
+    assert block in src, (
+        "the scratch rail's call block is not the text the seed below moves, so the "
+        "ordering control is mutating something `_gate_check` does not contain")
+    after_switch = src.replace(block, "", 1).replace(
+        _GATE_ON_BLOCK, _GATE_ON_BLOCK + block, 1)
+    _calls2, moved_idx, moved_gate = _gate_check_call_order(after_switch)
+    assert moved_idx > moved_gate, (
+        f"moving the call past the `gate_on` early return left the extractor reporting "
+        f"{moved_idx} vs {moved_gate}: the ordering node cannot see a regression, so it "
+        "is grading the docstring rather than the dispatch")
