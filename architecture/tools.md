@@ -1613,13 +1613,24 @@ stops being executable is caught in the suite rather than at a reader's keyboard
   upstream tool should keep that strictness is the ruling #4433 leaves to its
   owed-check. The later #5343 measurement established that this snapshot cannot see a
   new export; §11 now names the opt-in live probe as that check.
-  `app/harness/tool_roster.py`'s committed snapshot still lists the nine
-  `tb_*` names by design: regenerating it inside a worktree would drop all 53 bridge
-  names, since the bridge is gitignored there, and its own header already rules a
-  removed name stale-but-tolerated — it lingers until someone regenerates, where the
-  worst it can do is accept a declared name that then fails at dispatch, "visible, not
-  silent". Renames reach it on the next live refresh, which is a restart of the `:8500` port — the
-  owed-check for this item already waits on.
+  **The roster sentence of this entry was false, and #5358 retired it.** It claimed
+  `app/harness/tool_roster.py` could not be refreshed from a worktree because the
+  gitignored bridge there would drop all 53 of its names. Nothing can drop, because
+  the refresh never reads the tree it is standing in:
+  `scripts/refresh_tool_roster.py::_discover` opens
+  `app.harness.mcp_pool.DEFAULT_LLOYD_MCP_SERVERS` and takes an HTTP `tools/list` from
+  the running aggregator at `DEFAULT_LLOYD_MCP_URL`, so a worktree is served exactly
+  what the live checkout is. Measured 2026-12-21: the generator run inside an automod
+  worktree wrote the served 185 names, the nine `tb_*` rows gone and their mapped
+  spellings in their place — `calendar_refresh` and `email_message_headers_batch` among
+  them, `email_*` names 26 → 38 and `calendar_*` 6 → 7 — so the restart-of-`:8500` wait
+  this entry named is not owed. What the
+  gitignored bridge does cost a worktree is the tree-side export alone:
+  `thunderbird` exports 0 tools there, which is §6's zero-export exemption and the
+  substitution `_chat_count_defects` makes, and that is a different measurement from a
+  wire dump. The header's own rule for a REMOVED name stands untouched — a removed
+  name lingers until someone regenerates, where the worst it can do is accept a
+  declared name that then fails at dispatch, "visible, not silent".
 - **2026-11-20 — `current` (#4436).** Landed the §1 fix #4436 was filed for. The
   split-gates bullet no longer argues the aggregator's copy of the
   destructive-command check into existence by way of a dispatch path that lacks

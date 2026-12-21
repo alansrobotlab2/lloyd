@@ -60,7 +60,7 @@ from app.harness.policy import (TIER2_TOOLS, TIER3_TOOLS, normalize_tool_name,
                            tool_tier)
 from app.harness.safety import bash_command_tier, match_durable_external
 from agent_mcp import annotations as tool_annotations
-from app.harness.tool_roster import REGISTERED_TOOLS
+from app.harness.tool_roster import REGISTERED_TOOL_COUNT, REGISTERED_TOOLS
 from app.harness.tool_search import LoadedToolSet
 from workers.sources import _common as C
 
@@ -4256,3 +4256,186 @@ def test_the_blind_spot_is_a_published_field_and_the_stale_line_cite_is_gone():
         "where it is answered")
     assert "untrusted_ingest_sources_with_unmeasured_bash" in docstring
     assert _STALE_CAPABILITIES_CITE not in docstring
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# #5358 — the committed snapshot's own currency
+#
+# Every node above treats `POOL = frozenset(REGISTERED_TOOLS)` as given and measures
+# the envelopes against it. Nothing measured the file itself, which is how it got to
+# be a hand-edited GENERATED artifact: `git grep -n REGISTERED_TOOL_COUNT` returned
+# the file and the generator and nothing else — the constant had NO reader — so the
+# commit that added `browser_upload_files` to the set could leave
+# `REGISTERED_TOOL_COUNT` stating 157 under a set holding 158 names, and stay green.
+# The generator cannot write that disagreement (it emits `len(ordered)`), so "the
+# file is its generator's own bytes" is the one predicate that closes both holes at
+# once: the hand-edit and the staleness.
+#
+# The staleness, measured 2026-12-21 against the running aggregator: the snapshot
+# carried 158 names against a served 185 — 36 served names absent, and 9 present that
+# the pool no longer serves, the retired `tb_*` Thunderbird spellings #4433 renamed.
+# In a fresh process `expand()` therefore refused all four renamed mail verbs below
+# and accepted `tb_getMessageHeaders`, a name that can never dispatch. No worker
+# source or skill declared any of the four on that date, so what this closed was a
+# prospective refusal at import, not a running job.
+#
+# Appended at the end of the file on purpose: nodes above here derive position-stable
+# identifiers from this file's own AST, so a section inserted mid-file would move
+# lines that other guards read.
+# ══════════════════════════════════════════════════════════════════════════════
+
+_ROSTER_PATH = (Path(__file__).resolve().parent.parent
+                / "app" / "harness" / "tool_roster.py")
+
+#: The four renamed bridge verbs #5343 mapped and #5358 found unservable from the
+#: snapshot: one thread read, one header read, one folder repair, one draft write.
+RENAMED_MAIL_VERBS = ("email_search_thread", "email_unsubscribe_info",
+                      "email_folder_repair", "email_update_draft")
+
+
+def _render_roster(names) -> str:
+    """The generator's own text for a name set, imported rather than restated.
+
+    Restating the template here would make the comparison below a test of this file's
+    copy. `scripts/` is a namespace package — no `__init__.py` — so the repo root goes
+    on `sys.path` the way the other drivers of `scripts/` put it there.
+    """
+    import sys
+
+    root = str(_ROSTER_PATH.parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from scripts.refresh_tool_roster import render_roster
+    return render_roster(names)
+
+
+def test_the_committed_roster_is_its_generators_own_bytes():
+    """Clause 1: the snapshot is what the generator writes, so its count cannot lie.
+
+    Comparing the file's bytes to `render_roster()` over the names IT carries pins
+    three things with one predicate: the header docstring is unchanged (it is part of
+    the rendered text), the set is sorted and deduplicated, and
+    `REGISTERED_TOOL_COUNT == len(REGISTERED_TOOLS)` — the 157-under-158 contradiction
+    a hand-edit produced, which nothing else in the tree could have caught because no
+    code reads that constant.
+
+    The last assertion is the non-vacuity control, and it is the only one of the three
+    that a planted defect could otherwise dodge: planting a name into the generator's
+    input must change the text, so the equality above is reading the roster's content
+    rather than a template that ignores its argument.
+    """
+    text = _ROSTER_PATH.read_text(encoding="utf-8")
+    assert _render_roster(set(REGISTERED_TOOLS)) == text, (
+        "app/harness/tool_roster.py is no longer its generator's own output — either "
+        "it was hand-edited (regenerate: `python -m scripts.refresh_tool_roster`) or "
+        "the generator's template moved and this file's header still advertises the "
+        "old shape")
+    assert REGISTERED_TOOL_COUNT == len(REGISTERED_TOOLS), (
+        f"REGISTERED_TOOL_COUNT states {REGISTERED_TOOL_COUNT} over a set of "
+        f"{len(REGISTERED_TOOLS)} names; only a hand-edit can do that, and nothing "
+        "reads the constant, which is the hole this node exists to close")
+    assert _render_roster(set(REGISTERED_TOOLS) | {"zz_planted_tool"}) != text, (
+        "planting a name did not change the generated text, so the comparison above "
+        "is not reading the names at all")
+
+
+def test_the_renamed_mail_verbs_expand_from_the_committed_snapshot(monkeypatch):
+    """Clause 2: a declared name resolves because the FILE says so, not because a pool is up.
+
+    `caps.expand()` resolves against `registered_tool_names()`, which unions the
+    snapshot with `app.mcp_discovery._TOOL_UNIVERSE` whenever a pool has been opened
+    in the process. A node that just called `expand()` would therefore pass on a box
+    with a live pool while the committed file still refused the name — exactly the
+    state #5358 was filed from. Emptying the universe first makes this a test of the
+    artifact: against the 158-name snapshot these four lines raised `UnknownCapability`
+    from a fresh process, and against the refreshed one they resolve.
+    """
+    import app.mcp_discovery as md
+
+    monkeypatch.setattr(md, "_TOOL_UNIVERSE", set())
+    missing = sorted(set(RENAMED_MAIL_VERBS) - set(REGISTERED_TOOLS))
+    assert missing == [], (
+        f"the snapshot does not carry {missing}, so a source declaring them refuses "
+        "at import; regenerate the roster from the running aggregator")
+    assert caps.expand(RENAMED_MAIL_VERBS) == frozenset(RENAMED_MAIL_VERBS)
+
+
+def test_the_retired_tb_prefixed_bridge_names_are_gone(monkeypatch):
+    """Clause 3: nine renames in, nine removals out, and the refusal runs the right way.
+
+    #4433 mapped the nine then-unmapped bridge exports, and the pool has served only
+    their `email_*`/`calendar_*` spellings since — `tests/test_mcp_layer.py` holds that
+    line on the wire, and the live `tools/list` measured 2026-12-21 served zero `tb_*`
+    names. The snapshot still carried all nine, so `expand()` accepted the retired
+    `tb_getMessageHeaders` (nothing on either side objects to a name that can never
+    dispatch) while refusing the spelling that can. Both edges are asserted: the set
+    holds no `tb_` prefix, and the retired spelling raises.
+
+    Two hazards this node is written around, both measured in this file. The universe
+    is emptied because `caps.expand()` unions the snapshot with
+    `app.mcp_discovery._TOOL_UNIVERSE`, and a claim about the committed file must not
+    be decided by a pool some other node opened. And the expected exception is read as
+    `caps.UnknownCapability` at call time, not as the class this file imported at the
+    top: `test_the_shipped_declarations_all_resolve` calls `importlib.reload(caps)`,
+    which rebinds that class, so a `pytest.raises()` written against the pre-reload
+    object does not match the raise. That is not hypothetical — the first version of
+    this node went red in a whole-file run with the `UnknownCapability` sitting in the
+    traceback unclaimed, green whenever the node ran alone because nothing had
+    reloaded the module yet.
+    """
+    import app.mcp_discovery as md
+
+    monkeypatch.setattr(md, "_TOOL_UNIVERSE", set())
+    stale = sorted(n for n in REGISTERED_TOOLS if n.startswith("tb_"))
+    assert stale == [], (
+        f"the snapshot carries {len(stale)} retired `tb_*` bridge names: {stale}. "
+        "The bridge serves their mapped names now; regenerate rather than delete rows "
+        "by hand, which is what left the count line behind last time")
+    with pytest.raises(caps.UnknownCapability):
+        caps.expand(("tb_getMessageHeaders",))
+
+
+def test_both_pool_censuses_were_regenerated_with_the_snapshot():
+    """Clause 4: the committed censuses are pool-derived, so a refreshed roster moves them.
+
+    `worker_capability_baseline.json` and `worker_co_presence_baseline.json` are both
+    built over `POOL`, and their own comparison nodes re-derive them on every run —
+    that pairing is what makes them artifacts rather than comments. What those nodes
+    do NOT say is which pool they were recorded against, so a diff that refreshes the
+    snapshot and leaves the fixtures alone still reads as a census that agreed. This
+    node pins the rot specifically: the published `pool` figure, and every tool name
+    either table prints, must be the snapshot's.
+
+    The refresh moved all three. `pool` went 158 → 185, `arch-review`'s
+    `reachable_before` went 129 → 156 (an undeclared source's reach is the pool minus
+    its deny list, so the 27 net new names land there), and the co-presence table's
+    216 `tb_*` mentions fell to 0 as the same rows came back under the mapped spellings.
+    Both were regenerated by their documented env-var runs,
+    `LLOYD_RECORD_CAPABILITY_BASELINE=1` and `LLOYD_RECORD_CO_PRESENCE=1`, and no
+    source's `co_present` verdict moved with the names.
+    """
+    cap = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    co = json.loads(CO_FIXTURE.read_text(encoding="utf-8"))
+    assert cap["pool"] == len(REGISTERED_TOOLS) == co["pool"], (
+        f"the two censuses publish pools of {cap['pool']} and {co['pool']} against the "
+        f"snapshot's {len(REGISTERED_TOOLS)} names — a census recorded against a "
+        "different pool is a report about a pool that no longer exists")
+
+    for source, row in cap["sources"].items():
+        unknown = ((set(row["durable_external_before"])
+                    | set(row["durable_external_after"])) - POOL)
+        assert unknown == set(), (
+            f"{source}'s capability row names {sorted(unknown)}, which the snapshot "
+            "does not carry")
+    for source, row in co["sources"].items():
+        for label, env in row["envelopes"].items():
+            unknown = ((set(env["durable_writes"])
+                        | set(env["egress_reads"])) - POOL)
+            assert unknown == set(), (
+                f"{source}/{label} names {sorted(unknown)} in its co-presence row, "
+                "which the snapshot does not carry")
+
+    for path in (FIXTURE, CO_FIXTURE):
+        assert "tb_" not in path.read_text(encoding="utf-8"), (
+            f"{path.name} still prints retired `tb_*` spellings — re-record it with its "
+            "documented env-var run, in the commit that refreshes the roster")
