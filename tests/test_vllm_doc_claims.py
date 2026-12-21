@@ -402,15 +402,195 @@ def test_this_file_never_cites_the_window_script_by_line_number():
     This is a derivation harness over committed extracts: adding a fixture moves every
     line number below it, which is exactly how the one this item fixed went stale — and
     unlike a doc claim, nothing outside this file would ever have noticed.
-    `architecture/vllm.md` is deliberately NOT checked here: §10's cites are pinned by
-    line by `test_criterion_a_names_the_population_it_counted` and by the SHA of the
-    counted reading, and correcting them is #3139's owed half, not this change.
+    `architecture/vllm.md` is not checked for this spelling here — the ban is on THIS file's
+    prose, and the page has to cite by line because #1719's (a) bullet is required to. What
+    this node used to say in the same breath, that nothing outside the file noticed a stale doc
+    cite either, is retired by #5352: the nodes immediately below grade every line number the
+    page carries into that script against the construct it names.
     """
     src = Path(__file__).resolve().read_text(encoding="utf-8")
     hits = [ln.strip() for ln in src.splitlines() if _WINDOW_LINE_CITE.search(ln)]
     assert hits == [], (
         f"{len(hits)} line-number cite(s) of the window script are back in this file: "
         f"{hits[:2]} — name the symbol instead (`derive`'s `by_kind` loop)")
+
+
+# ── #5352: the page's cites into the window script are graded against the code they name.
+#
+# `architecture/vllm.md` §10 makes SEVEN cite claims into `scripts/vllm_prefix_miss_window.py`.
+# The only rail ever applied to any of them was the grader's past-EOF check, which asks that the
+# cited file exists and the number is inside its length — so a cite pointing at the wrong
+# PARAGRAPH of this 396-line file was indistinguishable from a correct one. Four of the six
+# numbered cites were wrong when #5352 was filed (2026-12-21), all four moved by #5139's gap-veto
+# arm, which added a docstring paragraph and a new arm inside `two_request_throughput`. What the
+# old numbers pointed at, re-read off the current source: `:229` (cited three times for the
+# contiguous KV-rise arm, which is at `:253` now) sat inside that function's own DOCSTRING;
+# `:244`/`:245`, named as where `contiguous` is computed and where it gates the climb test (at
+# `:252`/`:253`), were the stall veto's two lines; and `:287`, named for the by-kind grouping (at
+# `:305`), was a comment about a 2026-10-12 boot line 18 lines above it. `12d514d6f` re-pointed
+# them by hand, the second time for this cluster after 2026-11-21. Adding the next adjudication
+# arm is the edit that moves them again, and this is the rail that bills that round instead of the
+# next arch review.
+#
+# Why an explicit table and not sentence proximity: three of the seven cites name their construct
+# on the cite's own line and four name it on an adjacent folded line, so prose parsing would
+# grade half the page and quietly skip the rest.
+#
+# Why the scan is path-anchored: the changelog records the RETIRED numbers as history (doc:2497
+# keeps the by-kind range and the `session_kind` range it replaced, doc:2499 keeps `:229`,
+# `:244`/`:245` and `:287`) and names the script there WITHOUT a line number glued to it, so the
+# anchor reads six live cites and no history — and one of those entries carries the boot-probe
+# port `:8096`, which any bare colon-number scan would book as a cite.
+_WINDOW_SCRIPT = "scripts/vllm_prefix_miss_window.py"
+#: A cite in the path-anchored form: the script's own path with a line number glued to it.
+_WINDOW_CITE_RE = re.compile(re.escape(_WINDOW_SCRIPT) + r":(\d+)")
+#: A bare `:253` on a line that ALREADY names the script by path — the second half of the pair at
+#: doc:2375, "`contiguous` is computed at …:252 and gates the climb test at `:253`". Read only on
+#: such a line, which is what keeps the changelog's retired numbers, and the port above, out of
+#: the graded set: of the page's six path-anchored lines exactly one carries a bare continuation.
+_WINDOW_CONT_RE = re.compile(r"(?<![\w.]):(\d+)")
+#: A changelog entry's opening, which is where the retired numbers live and where no live cite is.
+_CHANGELOG_HEADING = re.compile(r"^- \d{4}-\d{2}-\d{2} — ")
+
+#: Every cite claim on the page, keyed by (line of architecture/vllm.md, line cited in the
+#: window script) and valued by the construct that line's sentence names. Keyed by the PAIR
+#: rather than by the number because `:253` is cited three times in three different sentences,
+#: and a cite that moves has to be reported at the doc line that moved.
+_WINDOW_DOC_CITES: dict[tuple[int, int], str] = {
+    (1061, 305): "derive",                      # the `by_kind` grouping
+    (1077, 84): "session_kind",                 # the id-shape classifier
+    (2013, 253): "two_request_throughput",      # the contiguous KV-usage-rise arm
+    (2066, 253): "two_request_throughput",      # the same arm, restated
+    (2138, 253): "two_request_throughput",      # the same arm, third restatement
+    (2375, 252): "two_request_throughput",      # where `contiguous` is computed
+    (2375, 253): "two_request_throughput",      # where it gates the climb test
+}
+
+
+def _window_script_span(symbol: str) -> tuple[int, int]:
+    """First and last line of one construct of the window script, off the construct's own source."""
+    fn = getattr(W, symbol, None)
+    assert fn is not None, (
+        f"{_WINDOW_SCRIPT} exports no `{symbol}`, so the cite table names a construct that is "
+        "gone; re-point the table to whatever replaced it")
+    body, start = inspect.getsourcelines(fn)  # (lines, first_lineno), in that order
+    return start, start + len(body) - 1
+
+
+def _assert_cite_inside(doc_line: int, cited: int, symbol: str) -> None:
+    """One cite lands inside the construct it names. Callable on a number the page does not carry.
+
+    A function rather than an inline assert so the negative-control node below can hand it a line
+    the page has never cited: containment checked only over today's six numbers would be a check
+    that cannot fail, which is the failure mode #5352 was filed as much for as the stale cites.
+    """
+    start, end = _window_script_span(symbol)
+    assert start <= cited <= end, (
+        f"architecture/vllm.md line {doc_line} cites line {cited} of {_WINDOW_SCRIPT} as "
+        f"`{symbol}`, but `{symbol}` spans lines {start}-{end}: line {cited} is outside it, so "
+        "either that construct moved and the page's cite is stale — re-point it in this diff — or the "
+        "cite table names the wrong construct for that sentence.")
+
+
+def _window_doc_cites() -> list[tuple[int, int]]:
+    """Every (doc line, cited line) claim the page makes into the window script.
+
+    Path-anchored hits, plus any bare colon-number on a line that carries one.
+    """
+    out: list[tuple[int, int]] = []
+    for n, line in enumerate(DOC.read_text(encoding="utf-8").splitlines(), start=1):
+        anchored = [int(x) for x in _WINDOW_CITE_RE.findall(line)]
+        if not anchored:
+            continue
+        out.extend((n, x) for x in anchored)
+        out.extend((n, int(x)) for x in _WINDOW_CONT_RE.findall(line) if int(x) not in anchored)
+    return out
+
+
+def test_every_window_script_cite_lands_inside_the_construct_it_names():
+    """#5352 clause 1: each of the page's seven cites falls inside the construct its sentence
+    names, measured off that construct's own source rather than off a range someone typed.
+
+    Green on the bytes as they stand, and that is the point: `12d514d6f` already re-pointed the
+    four that #5139 moved, so this node exists to redden the round that moves a construct next —
+    the round still holding the instrument open, and the only one that can fix the page by
+    reading the code it just edited. Before this, `test_criterion_a_names_the_population_it_counted`
+    demanded the (a) bullet carry a numeric cite while checking nothing about its value, and the
+    grader asked only that the number be short enough to be a line.
+    """
+    found = _window_doc_cites()
+    assert len(_WINDOW_DOC_CITES) == 7 and len(found) == 7, (
+        f"the page now makes {len(found)} cite claim(s) into {_WINDOW_SCRIPT} and the table "
+        f"carries {len(_WINDOW_DOC_CITES)} — both are pinned at seven, because an entry that "
+        "stopped matching a real cite would otherwise grade nothing")
+    assert set(found) == set(_WINDOW_DOC_CITES), (
+        f"page cites not in the table: {sorted(set(found) - set(_WINDOW_DOC_CITES))}; "
+        f"table entries with no matching cite: {sorted(set(_WINDOW_DOC_CITES) - set(found))}. "
+        f"A re-pointed or newly typed cite needs its (doc line, cited line) added here with the "
+        "construct it names; a cite that merely moved down the page needs its key moved too.")
+    for (doc_line, cited), symbol in _WINDOW_DOC_CITES.items():
+        _assert_cite_inside(doc_line, cited, symbol)
+
+
+@pytest.mark.parametrize("cite", sorted(_WINDOW_DOC_CITES),
+                         ids=lambda c: f"doc{c[0]}_line{c[1]}")
+def test_the_window_cite_rail_fails_on_a_number_outside_its_construct(cite):
+    """#5352 clause 2: the containment assertion is a guard, and it fails — once per table entry.
+
+    Both neighbours of the construct's span go through the same assertion the live cites go
+    through: one line above its `def`, one line below its last. Each has to raise, and to name the
+    doc line, the construct and the number, because seven cites share three symbols and a failure
+    that says only "out of range" would not tell the next round which sentence to re-point.
+    """
+    doc_line, cited = cite
+    symbol = _WINDOW_DOC_CITES[cite]
+    start, end = _window_script_span(symbol)
+    assert start <= cited <= end, (
+        f"the negative control cannot judge an entry whose own cite is already outside "
+        f"`{symbol}` — fix the live cite first")
+    for outside in (start - 1, end + 1):
+        with pytest.raises(AssertionError) as excinfo:
+            _assert_cite_inside(doc_line, outside, symbol)
+        msg = str(excinfo.value)
+        assert f"line {doc_line}" in msg, (
+            f"the failure for {symbol} did not name doc line {doc_line}: {msg!r}")
+        assert f"`{symbol}`" in msg, f"the failure did not name the construct: {msg!r}"
+        assert f"line {outside} is outside" in msg, (
+            f"the failure did not name the offending number {outside}: {msg!r}")
+
+
+def test_the_window_cite_scan_leaves_the_changelog_record_alone():
+    """#5352 clause 3: path-anchoring the scan is what keeps the retired numbers on the page.
+
+    Two changelog entries are the record of cites that went stale — the 2026-10-21 one keeps the
+    by-kind range and the `session_kind` range it replaced, the 2026-12-21 one keeps `:229`,
+    `:244`/`:245` and `:287`. They are found here by their own date heading rather than by line
+    number, so a paragraph added above them cannot orphan this node, and every retired spelling
+    has to still be in the file: the rail's job is to redden a stale cite, not to delete the
+    evidence that a cite ever was one. And no graded cite may sit on a changelog line, which is
+    the property the anchor buys and a bare colon-number scan would lose to the `:8096` port the
+    2026-10-21 entry carries.
+    """
+    lines = DOC.read_text(encoding="utf-8").splitlines()
+    retired = {
+        "- 2026-10-21 — ": (":61-66", "287-291"),
+        "- 2026-12-21 — ": (":229", ":244", ":245", ":287"),
+    }
+    for heading, spellings in retired.items():
+        hits = [ln for ln in lines if ln.startswith(heading)]
+        assert len(hits) == 1, (
+            f"{len(hits)} changelog entries start {heading!r}; this node reads the retired "
+            "numbers out of the one the item names, so a split or a duplicate needs restating")
+        for spelling in spellings:
+            assert spelling in hits[0], (
+                f"{spelling!r} is gone from the {heading.strip()} changelog entry — that number "
+                "is the record of a cite this page used to carry, and no rail asked for it")
+        assert not _WINDOW_CITE_RE.search(hits[0]), (
+            f"the {heading.strip()} entry now carries a path-anchored cite, so retired numbers "
+            "would enter the graded set and the seven live claims would read as eleven")
+    for doc_line, _ in _window_doc_cites():
+        assert not _CHANGELOG_HEADING.match(lines[doc_line - 1]), (
+            f"doc line {doc_line} is a changelog entry and is being graded as a live cite")
 
 
 # ── #1810: (a)'s mints say what the code does, and the population ruling is on
@@ -5150,7 +5330,35 @@ _BAR_HEADING = "- **The acceptance bar"
 #   print(sorted(set(pat.findall(blk(b))) - set(pat.findall(blk(c)))))  # removed, both ranges
 #   print(sorted(set(pat.findall(blk(c))) - set(pat.findall(blk(b)))))  # added, both re-spelled
 #   EOF
-_SEPTEMBER_READING_SHA = "d557c53aa1e4a0ce3d9370ba40c11bed0773ade7bd6c944008d02ff63f42c7ba"
+#
+# Re-pinned again by #5352 on 2026-12-21, and for the same class of reason: `12d514d6f` — the
+# arch-review pass that FILED this item — moved the by-kind cite from `:287` to `:305`, and that
+# cite sits inside this block, at doc:1061. A citation re-point is not a re-reading of 2026-09-25,
+# which is what this digest exists to refuse, and no figure was re-derived by that commit: its
+# whole diff is this page. The cost of leaving the constant alone was three red nodes at that very
+# HEAD — `test_the_ninth_extract_moves_no_graded_reading`, `test_the_tenth_extract_moves_no_graded_reading`
+# and `test_the_thirteenth_extract_moves_no_graded_reading`, the three nodes that assert this
+# constant and the only three that do — which is the collision this item's own text warns about,
+# already realised by the commit that filed it.
+#
+# What the command below proves, in #3292's form and with the same deliberately narrow claim: the
+# block's NON-backtick bytes are identical between `12d514d6f^` and this tree, so nothing outside a
+# backtick pair moved — no figure, no sentence, no number; and the citation the re-pin accounts for
+# is exactly the one pair printed as the command's other half, `:287` out and `:305` in. Unlike
+# #3292's, this re-pin is not left as intent: the node above named `derive`'s span grades that
+# number, so the substituted cite is both recorded and checked.
+#   python - <<'EOF'
+#   import subprocess, difflib, re, pathlib
+#   b = subprocess.run(["git","show","12d514d6f^:architecture/vllm.md"],capture_output=True,text=True).stdout
+#   c = pathlib.Path("architecture/vllm.md").read_text()
+#   blk = lambda t: t[t.index("- **The counted reading: 2026-09-25"):t.index("- **The 2026-09-29 re-open")]
+#   strip = lambda t: [re.sub(r"`[^`]*`", "``", l) for l in blk(t).splitlines()]
+#   print(list(difflib.unified_diff(strip(b), strip(c), lineterm="", n=0)))       # -> no +/- lines
+#   pat = re.compile(r"[A-Za-z0-9_./-]+\.py:\d+(?:-\d+)?")
+#   print(sorted(set(pat.findall(blk(b))) - set(pat.findall(blk(c)))))  # removed: the by-kind cite
+#   print(sorted(set(pat.findall(blk(c))) - set(pat.findall(blk(b)))))  # added:   the same, re-pointed
+#   EOF
+_SEPTEMBER_READING_SHA = "60c151f58bc657001e9f0888cb349de2867670c124b82ffbc947327fbccf1f23"
 
 
 @pytest.fixture(scope="module")
@@ -5500,6 +5708,17 @@ def test_the_ninth_extract_moves_no_graded_reading(ninth_raw, ninth, cfg):
     criterion bullets are the densest prose on the page and this round was told to leave them
     alone, so it is checked as bytes rather than as a handful of phrases that could survive a
     re-cut of the numbers between them.
+
+    What those bytes did turn out to include is a line citation, and #5352 is on the record about
+    it: `12d514d6f` re-pointed `derive`'s by-kind cite from `:287` to `:305`, that cite sits
+    inside this block at doc:1061, and the commit carried no test change — so this node was red at
+    that very HEAD, and so were the tenth and thirteenth nodes that assert the same constant. The
+    digest is re-pinned for it, with `12d514d6f^` compared under the block and the one changed
+    backtick span printed, in `_SEPTEMBER_READING_SHA`'s comment. That sets the ruling this node
+    now holds: re-pointing a cite inside the block is a reason to RE-PIN (the number is checked
+    against the code by `test_every_window_script_cite_lands_inside_the_construct_it_names`), and
+    re-deriving a figure in the (a)/(b)/(c)/(d) bullets is a reason to refuse this node until that
+    re-derivation is the round's whole subject.
     """
     gate = float(cfg["workers"]["kv_gate"]["max_kv_usage"])
     assert _qualifying(ninth_raw, gate) == [], (
