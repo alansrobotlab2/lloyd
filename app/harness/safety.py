@@ -523,7 +523,7 @@ def check_bash_command(command: str, cwd: str | None = None, *,
     # those callers used to share, so a deny-set path meets this refusal whichever
     # tool asks, and no state exists in which the answers could differ.
     from app.harness.protected_paths import check_bash_write_denied
-    why = check_bash_write_denied(command, cwd)
+    why = check_bash_write_denied(command, cwd, session_id=session_id)
     if why:
         excerpt = command.strip().splitlines()[0]
         if len(excerpt) > 80:

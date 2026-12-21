@@ -1311,3 +1311,80 @@ def test_lane_2_refuses_the_data_roots_its_prose_now_names(tree):
         assert reason is not None and "lloyd data" in reason, (cmd, reason)
     for cmd in ("rm -rf /tmp/build/sub", "rm -rf ~/.cache/x"):
         assert PP.check_protected_delete(cmd) is None, (cmd, PP.check_protected_delete(cmd))
+
+
+# ── #5351: the data-root scratch rail is a separate predicate, not a deny-set entry ──
+#
+# The Bash arm that refuses an unattended session's CREATE at the runtime data root's top
+# level (`bash_data_root_create_denial`) is deliberately NOT a member of the write
+# deny-set, for the reason the module header gives the vault root: `write_deny_reason`
+# answers for a PATH with no session argument, and the daemons land `workers.db`,
+# `usage.db`, `kg.sqlite` and `mc-state.json` at exactly that level from ordinary Python
+# writes that never pass through the Bash tool. Adding the root to the set would refuse
+# them all, and would take out every worker on the box. These nodes are the pair that
+# keeps the two answers different: the deny-set still allows the path, and only the Bash
+# arm, asked with an unattended session, refuses it.
+
+#: A real background round's id (four parts): `service_control.is_background_session_id`
+#: is True for it, False for a three-part chat id such as the `check_bash_command` calls
+#: elsewhere in this file use.
+BG_SID = "20261220_223154_autocode_9d90"
+
+
+def test_the_write_deny_set_still_answers_none_for_every_data_root_path(tree):
+    """Clause 4: `<data root>/newfile` is not a deny-set member, at any depth.
+
+    The names below are files the daemons on this box really hold at that level. The
+    assertion is made against `write_deny_reason` — the one predicate every write lane
+    asks — and against the template list, because a root added there would refuse the
+    daemons through `builtin_fs`, `vault_write` and the Bash lane at once.
+    """
+    data = tree / "lloyd-data"
+    for rel in ("newfile.sh", "_probe_xyz.sh", "workers.db", "usage.db",
+                "kg.sqlite", "mc-state.json", "_scratch/round/witness.py",
+                "alerts/x.json", "autonomy-runs/1/out.txt"):
+        assert PP.write_deny_reason(str(data / rel)) is None, rel
+    templates = [tmpl for tmpl, _label in PP.PROTECTED_WRITE_ROOTS]
+    assert "~/lloyd-data" not in templates, (
+        "the data root joined the write deny-set: the daemons' own files are now "
+        "refused by every write lane, which is the outage #3109 rules out")
+    assert PP.data_root_real() == os.path.realpath(str(data))
+
+
+def test_the_data_root_refusal_lives_on_the_bash_lane_alone(tree):
+    """Same path, two answers, and both are correct — the shape #3701's vault pair pins.
+
+    A mover, a redirect and a `tee` all resolve to the same new name; the deny-set allows
+    it, the vault rail has nothing to say about it, and only the data-root arm refuses,
+    for an unattended session. If the arm were a deny-set entry instead, all three lines
+    below would refuse, and the daemon writes above would with them.
+    """
+    data = tree / "lloyd-data"
+    target = data / "_probe_xyz.sh"
+    command = f"echo x > {target}"
+    assert PP.write_deny_reason(str(target)) is None
+    assert PP.bash_vault_write_denial(str(target), "a redirect into") is None
+    assert PP.bash_data_root_create_denial(str(target), "a redirect into",
+                                          BG_SID) is not None
+    assert PP.check_bash_write_denied(command, str(data), session_id=BG_SID) is not None
+    assert PP.check_bash_write_denied(command, str(data)) is None, (
+        "an unbound or attended caller was refused: the arm is session-scoped, and the "
+        "file lane has no session to ask with")
+
+
+def test_the_new_arm_is_consulted_after_the_deny_set_and_the_vault_root(tree):
+    """Ordering inside the one loop, pinned rather than assumed.
+
+    Every target the deny-set or the vault root refuses keeps its existing reason, with
+    the data-root sentence appended to nothing: the new arm is asked last, so a command
+    that already had a more specific refusal is re-labelled by no round's arrival.
+    """
+    # `SOUL.md` is a write deny-set member wherever the vault points, and the same path
+    # is inside the vault root the #3701 arm covers — so both older refusals are in
+    # reach of this command, and neither may gain the data-root sentence.
+    denied = PP.check_bash_write_denied(f"echo x >> {tree}/obsidian/lloyd/SOUL.md",
+                                       str(tree), session_id=BG_SID)
+    assert denied is not None, denied
+    for other in (denied, PP.check_bash_write_denied(
+            f"echo x > {tree}/obsidian/backlog/p.md", str(tree), session_id=BG_SID)):
+        assert "arrivals leg" not in other and "#5351" not in other, other

@@ -37,6 +37,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -1252,3 +1253,302 @@ def test_the_tally_was_stripped_without_moving_what_the_guard_enforces():
     assert not missing, (
         f"the #3737 header lost {missing} while #4332 stripped its count, so the mover "
         "ruling is no longer stated as settled in the block that carries it")
+
+
+# ── #5351: a background session's Bash call may not CREATE a name at the data root ──
+#
+# #5304 landed the Write/Edit-lane guard (`_data_root_top_level_refusal`) on
+# 2026-12-18, and 31 hours later five more names arrived at the same level anyway, all
+# of them written by Bash: `… > ~/lloyd-data/_maint_5334_cmds.sh`,
+# `cp -p $T ~/lloyd-data/_maint_5345_test_file_pre_edit.py`,
+# `git show HEAD:architecture/authority-surfaces.md > ~/lloyd-data/_maint_5345_doc_base.md`
+# (session `20261220_223154_autocode_9d90`, whose commands are verbatim in
+# `~/lloyd-data/sessions/`). `git grep -ln _data_root_top_level_refusal` returned one
+# file — the fs lane — which is the 2026-09-22 class rule stated as a measurement: a
+# guard that lives on one of two write surfaces is not a guard. Measured at the base
+# commit of this round, every command in `DATA_ROOT_CREATES` below returned None from
+# both `check_bash_write_denied` and `check_bash_command(..., session_id=BG_SID)`.
+#
+# The allow halves are the ones that keep this a rule and not an outage: an attended
+# chat turn, a target one directory down, and an append to a name already standing
+# there all pass, and `write_deny_reason` still answers None for the root (the daemon
+# writes `workers.db` and `usage.db` at that level and is not this guard's subject —
+# pinned in `tests/test_protected_paths.py`).
+#
+#: A real background round's id: four parts, so `is_background_session_id` is True.
+#: `SID` at the top of this file is the attended half (three parts).
+BG_SID = "20261220_223154_autocode_9d90"
+
+#: Every spelling that lays a NEW regular file directly under the data root, including
+#: the three that produced the 2026-12-20 alert. `{root}` is the scratch data root.
+DATA_ROOT_CREATES = {
+    "redirect-absolute": "echo x > {root}/_probe_xyz.sh",
+    "redirect-heredoc-body": "cat > {root}/_maint_cmds.sh <<'EOF'\nls -la\nEOF\n",
+    "redirect-append-new-name": "echo x >> {root}/_probe_append.sh",
+    "redirect-git-show": "git show HEAD:README.md > {root}/_maint_doc_base.md",
+    "tee-new-name": "echo x | tee {root}/_probe_tee.sh",
+    "tee-append-flag-new-name": "echo x | tee -a {root}/_probe_tee_append.sh",
+    "cp-destination-new-name": "cp -p /tmp/a {root}/_maint_test_file_pre_edit.py",
+    "mv-destination-new-name": "mv /tmp/a {root}/_maint_moved.py",
+    "cd-relative-redirect": "cd {root} && echo x > _probe_relative.sh",
+    "dd-of-new-name": "dd if=/dev/null of={root}/_probe_dd.bin",
+}
+
+#: Which word the refusal must carry for each key, spelled as `write_targets` spells it
+#: (the node at the end of this section re-derives those strings from the parser, so this
+#: map cannot quietly drift into agreeing with a renamed shape). `cd-relative-redirect`
+#: is a redirect by cwd, which is the one spelling the incident's commands actually used.
+SHAPE_WORD = {"redirect": "redirect", "tee": "tee", "cp": "cp", "mv": "mv",
+              "dd": "dd", "cd": "redirect"}
+
+#: A new name inside a directory at that level is NOT an arrival the leg reports: it is
+#: below the top level, which is where `#5119`'s refusal already points scratch.
+DATA_ROOT_NESTED_WRITES = {
+    "scratch-session-dir": "echo x > {root}/_scratch/{sid}/probe.sh",
+    "alerts-subdir": "echo x > {root}/alerts/x.json",
+    "cp-into-scratch": "cp -p /tmp/a {root}/_scratch/{sid}/witness.py",
+}
+
+
+@pytest.fixture
+def data_root(tmp_path, monkeypatch):
+    """A scratch runtime data root laid out like the live one: the daemon's own
+    populated file at the top level, `_scratch/` below it, nothing else standing.
+
+    `app.paths.DATA_ROOT` is patched, not `$LLOYD_DATA`, because the guard resolves the
+    root per call exactly so a relocated root moves with it — the same swap
+    `tests/test_builtin_fs_protected_write.py`'s fixture makes for the file lane.
+    """
+    root = tmp_path / "lloyd-data"
+    (root / "sessions").mkdir(parents=True)
+    (root / "_scratch").mkdir()
+    root = root.resolve()          # the guard compares realpaths; so must this test
+    (root / "workers.db").write_text("populated daemon store\n", encoding="utf-8")
+    import app.paths as P
+    monkeypatch.setattr(P, "DATA_ROOT", root)
+    return root
+
+
+def _root_cmd(template: str, root: Path) -> str:
+    return template.format(root=str(root), sid=BG_SID)
+
+
+def _scratch_named(reason: str, root: Path) -> str:
+    """The scratch destination the refusal offers, or "" when it offers none.
+
+    The claim is not that the word appears: it is that the caller is left with a path
+    one DIRECTORY below the level the alert reads, which is the only shape of answer
+    that does not reproduce #5119.
+    """
+    for cand in re.finditer(re.escape(str(root)) + r"[^\s'\"`,;:)\]]*", reason):
+        rel = cand.group(0).rstrip(".,/")[len(str(root)):].strip("/")
+        if rel.startswith(PP.DATA_ROOT_SCRATCH_DIR_NAME + "/"):
+            return cand.group(0).rstrip(".,/")
+    return ""
+
+
+@pytest.mark.parametrize("key", sorted(DATA_ROOT_CREATES))
+def test_a_background_bash_create_at_the_data_root_top_level_is_refused(data_root, key):
+    """Clause 1: refused by the predicate, before the command runs, naming path and shape.
+
+    Measured at this round's base commit every one of these returned None here, so this
+    node fails without the arm — and `dd of=` and the mover forms are included because
+    the subject of the rule is the resolved target, not the spelling that reached it.
+    """
+    command = _root_cmd(DATA_ROOT_CREATES[key], data_root)
+    reason = PP.check_bash_write_denied(command, str(data_root), session_id=BG_SID)
+    assert reason is not None, f"{key}: a new name at the data root's top level passed"
+    verb = re.search(r"_probe_\w+|_maint_\w+|_probe_dd\.bin", command)
+    assert verb and verb.group(0) in reason, (
+        f"{key}: the refusal must name the refused path, got {reason}")
+    word = SHAPE_WORD[key.split("-", 1)[0]]
+    assert word in reason, f"{key}: the refusal must name the command shape, got {reason}"
+
+
+@pytest.mark.parametrize("key", sorted(DATA_ROOT_CREATES))
+def test_the_refusal_reaches_the_dispatch_lane_before_the_command_runs(data_root, key):
+    """The same predicate on the lane that actually stops a shell: `check_bash_command`.
+
+    `agent_mcp/main.py`'s dispatch guard calls it with `session_id=sid`, which is the
+    only place a background round's Bash call is stopped; a predicate nothing calls is
+    the exact failure #5304 shipped.
+    """
+    command = _root_cmd(DATA_ROOT_CREATES[key], data_root)
+    match = check_bash_command(command, str(data_root), at_dispatch=True,
+                               session_id=BG_SID)
+    assert match is not None, f"{key}: the dispatch lane let the create through"
+    assert match[0].startswith("protected write: "), match[0]
+    target = re.search(r"_probe_\w+|_maint_\w+", command)
+    assert target and target.group(0) in match[0], match[0]
+
+
+def test_the_refusal_names_the_same_scratch_destination_the_write_lane_names(data_root):
+    """The way out, which is the half that stopped #5119 from being a dead end.
+
+    Both strings come from `PP.session_scratch_dir`, so the two lanes cannot drift;
+    what is asserted here is that the Bash refusal carries it and that it sits below
+    the level the guardian's arrivals leg reads.
+    """
+    command = _root_cmd(DATA_ROOT_CREATES["redirect-absolute"], data_root)
+    reason = PP.check_bash_write_denied(command, str(data_root), session_id=BG_SID)
+    assert reason is not None, reason
+    named = _scratch_named(reason, data_root)
+    assert named, f"the refusal names no scratch destination below the top level: {reason}"
+    assert named == PP.session_scratch_dir(BG_SID), (named, PP.session_scratch_dir(BG_SID))
+    assert named.count(str(data_root)) == 1 and (data_root / "_scratch").is_dir()
+
+
+def test_a_refused_create_leaves_no_bytes_behind_it(data_root):
+    """The predicate is a gate, not a recorder: refusing must not itself create the file.
+
+    `bash_data_root_create_denial` answers from a `lexists` test, so a check that
+    touched the target with `open(..., "w")` or `Path.touch` would leave the arrival it
+    exists to prevent, and the alert would report a file nobody wrote.
+    """
+    for key in sorted(DATA_ROOT_CREATES):
+        command = _root_cmd(DATA_ROOT_CREATES[key], data_root)
+        PP.check_bash_write_denied(command, str(data_root), session_id=BG_SID)
+    assert sorted(p.name for p in data_root.iterdir()) == [
+        "_scratch", "sessions", "workers.db"]
+
+
+@pytest.mark.parametrize("key", sorted(DATA_ROOT_CREATES))
+def test_the_same_command_would_have_landed_the_bytes_with_the_arm_removed(data_root, key,
+                                                                           tmp_path, monkeypatch):
+    """The control that makes every node above falsifiable: run the command for real.
+
+    With `bash_data_root_create_denial` stubbed to None the same call creates the file,
+    so a node that passes because the parser never resolved the target — or because the
+    command is malformed — cannot survive here.
+    """
+    monkeypatch.setattr(PP, "bash_data_root_create_denial",
+                        lambda target, shape, session_id: None)
+    source = tmp_path / "a"                      # the mover commands' operand
+    source.write_text("a source file\n", encoding="utf-8")
+    command = _root_cmd(DATA_ROOT_CREATES[key], data_root).replace("/tmp/a", str(source))
+    assert check_bash_command(command, str(data_root), at_dispatch=True,
+                              session_id=BG_SID) is None, (
+        f"{key}: another lane refuses this command, so the control measures nothing")
+    subprocess.run(["bash", "-c", command], cwd=str(data_root), check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={**os.environ, "TMPDIR": str(tmp_path)})
+    assert [p for p in data_root.iterdir() if p.name.startswith(("_probe", "_maint"))], (
+        f"{key}: the command created nothing even unrefused, so the refusal above is "
+        "not stopping a write")
+
+
+@pytest.mark.parametrize("key", sorted(DATA_ROOT_CREATES))
+def test_an_attended_chat_turn_may_still_create_a_name_at_the_data_root(data_root, key):
+    """Clause 2: three parts is a person reading their own screen, and #3109 keeps it so.
+
+    Refusing the attended half would be an outage dressed as a fix — the same scoping
+    the Write lane is given, and for the same reason.
+    """
+    from app.harness.service_control import is_background_session_id
+    assert is_background_session_id(SID) is False, SID
+    assert is_background_session_id(BG_SID) is True, BG_SID
+    command = _root_cmd(DATA_ROOT_CREATES[key], data_root)
+    assert PP.check_bash_write_denied(command, str(data_root), session_id=SID) is None
+    assert check_bash_command(command, str(data_root), at_dispatch=True,
+                              session_id=SID) is None
+
+
+@pytest.mark.parametrize("key", sorted(DATA_ROOT_CREATES))
+def test_a_call_that_names_no_session_is_not_the_unattended_round(data_root, key):
+    """An unbound caller — a unit test, a legacy in-process call, the hook with no id —
+    is not an unattended round, and the guard declines rather than guessing."""
+    command = _root_cmd(DATA_ROOT_CREATES[key], data_root)
+    assert PP.check_bash_write_denied(command, str(data_root)) is None
+    assert PP.check_bash_write_denied(command, str(data_root), session_id="") is None
+
+
+@pytest.mark.parametrize("key", sorted(DATA_ROOT_NESTED_WRITES))
+def test_a_create_one_or_more_directories_below_the_data_root_stays_allowed(data_root, key):
+    """Clause 2's other half: the guard is exactly the top level, and `_scratch/` is the
+    destination it names, so a refusal there would send a round back to the level it
+    came from."""
+    command = _root_cmd(DATA_ROOT_NESTED_WRITES[key], data_root)
+    assert PP.check_bash_write_denied(command, str(data_root), session_id=BG_SID) is None
+    assert check_bash_command(command, str(data_root), at_dispatch=True,
+                              session_id=BG_SID) is None
+
+
+@pytest.mark.parametrize("template", [
+    "echo x >> {root}/workers.db",
+    "cp -p /tmp/backup {root}/workers.db",
+    "echo x | tee -a {root}/workers.db",
+    "sed -i 's/a/b/' {root}/workers.db",
+])
+def test_an_append_to_a_name_already_standing_at_the_top_level_is_not_refused(data_root,
+                                                                             template):
+    """Clause 2's last half: the arrival the leg reports is a NEW name.
+
+    `workers.db` exists in the fixture exactly as it stands at the live root, and the
+    same four shapes refused one call earlier are allowed on it. A create-only guard is
+    also the only shape that does not push a round toward `rm` plus a create, which is
+    strictly worse.
+    """
+    command = template.format(root=str(data_root))
+    assert (data_root / "workers.db").exists()
+    assert PP.check_bash_write_denied(command, str(data_root), session_id=BG_SID) is None
+
+
+def test_a_mover_whose_destination_is_the_root_directory_itself_is_refused(data_root):
+    """`cp /tmp/x <root>/` mints a new top-level name too, from the source's basename.
+
+    `write_targets` resolves that destination as the directory, so a guard that tested
+    only `dirname(target) == root` would let the trailing-slash spelling through — the
+    one spelling a round reaches for when it means "just drop it there".
+    """
+    command = f"cp -p /tmp/_maint_witness.py {data_root}/"
+    reason = PP.check_bash_write_denied(command, str(data_root), session_id=BG_SID)
+    assert reason is not None, "a mover into the root directory itself passed"
+    assert str(data_root) in reason, reason
+
+
+@pytest.mark.parametrize("template,shape", [
+    ("cp -p /tmp/a {root}/x", "a `cp` writing"),
+    ("mv /tmp/a {root}/x", "a `mv` writing"),
+    ("echo x | tee {root}/x", "a `tee` writing"),
+    ("echo x > {root}/x", "a redirect into"),
+])
+def test_the_shapes_this_guard_refuses_are_the_ones_write_targets_actually_reports(
+        data_root, template, shape):
+    """The shape strings the arm compares are strings `write_targets` emits, not prose.
+
+    The root-directory rule above keys on mover shape names, and a rename of one of
+    those strings would silently narrow the guard to nothing; this node is what makes
+    the tuple a dependency rather than a guess.
+    """
+    targets = dict(PP.write_targets(template.format(root=str(data_root)), str(data_root)))
+    assert targets.get(str(data_root / "x")) == shape, targets
+
+
+def test_the_data_root_guard_declines_when_the_root_cannot_be_resolved(tmp_path, monkeypatch):
+    """A refusal that cannot name the root it protects is un-debuggable prose.
+
+    `app.paths.DATA_ROOT` is the resolver's only input; with the attribute gone every
+    lane allows, which is why the guard resolves per call rather than at import — and
+    why an unresolvable root must not become a refusal against some other path.
+    """
+    import app.paths as P
+    monkeypatch.delattr(P, "DATA_ROOT")
+    assert PP.data_root_real() == ""
+    assert PP.session_scratch_dir(BG_SID) == ""
+    assert PP.bash_data_root_create_denial("/some/where/_probe.sh",
+                                          "a redirect into", BG_SID) is None
+
+
+def test_the_shared_scratch_helper_names_the_one_destination_both_lanes_use(data_root):
+    """Clause 3's mechanism, asked of the helper itself.
+
+    `session_scratch_dir` is the single resolver; the fs lane's `_scratch_dir` is a
+    delegate, which is what makes "the two lanes cannot tell a round two different
+    places" a fact about the code rather than about two files agreeing today.
+    """
+    from agent_mcp import builtin_fs as FS
+    assert FS._scratch_dir(BG_SID) == PP.session_scratch_dir(BG_SID)
+    assert PP.session_scratch_dir(BG_SID) == str(
+        data_root / PP.DATA_ROOT_SCRATCH_DIR_NAME / BG_SID)
+    assert PP.session_scratch_dir("") .endswith(
+        PP.DATA_ROOT_SCRATCH_DIR_NAME + "/unbound"), PP.session_scratch_dir("")

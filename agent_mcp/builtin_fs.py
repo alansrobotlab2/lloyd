@@ -959,12 +959,12 @@ def _data_root_real() -> str:
 
 def _session_slug(session_id: str) -> str:
     """`session_id` as one safe path component, so a scratch directory can be named
-    after its owner. The character filter is paranoia about a caller that hands this a
-    `task:*` or a shaped id, not a belief that the ids in `~/lloyd-data/sessions/` are
-    unsafe; an empty id becomes `unbound`, which is what it is."""
-    slug = "".join(c if (c.isalnum() or c in "._-") else "_"
-                   for c in str(session_id or ""))
-    return slug or "unbound"
+    after its owner. The filter is paranoia about a shaped id, not a belief that the
+    ids in `~/lloyd-data/sessions/` are unsafe; an empty id becomes `unbound`.
+    Delegates to `protected_paths.session_scratch_slug` (#5351), the one slug both
+    write lanes name a session's scratch directory by."""
+    from app.harness import protected_paths as shared  # lazy: see the module header
+    return shared.session_scratch_slug(session_id)
 
 
 def _scratch_dir(session_id: str) -> str:
@@ -974,13 +974,13 @@ def _scratch_dir(session_id: str) -> str:
     the data root's top level ONE directory deep — `datawatch.py::top_level_regular_files`,
     one `os.scandir` level and no name filter — so anything below it is invisible to the
     alert: the class is closed without touching the instrument, which is what pinned that
-    walk's depth for #2056 and #3109. Per-session because two rounds probing the same
-    helper must not clobber each other's throwaway.
+    walk's depth for #2056 and #3109. Per-session so two rounds cannot clobber each other.
+
+    DELEGATES to `protected_paths.session_scratch_dir` (#5351), now the one resolver:
+    the Bash lane grew this same guard, so one module computes it and both lanes name it.
     """
-    root = _data_root_real()
-    if not root:
-        return ""
-    return os.path.join(root, SCRATCH_DIR_NAME, _session_slug(session_id))
+    from app.harness import protected_paths as shared  # lazy: see the module header
+    return shared.session_scratch_dir(session_id)
 
 
 def _scratch_clause(session_id: str) -> str:

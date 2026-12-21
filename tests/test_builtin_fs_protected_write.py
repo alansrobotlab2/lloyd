@@ -1202,3 +1202,120 @@ async def test_no_bound_session_means_no_top_level_guard(data_root, monkeypatch)
     res = await FS.call_tool("Write", {"file_path": str(target), "content": "x\n"})
     assert res.is_error is False, _text(res)
     assert target.read_text(encoding="utf-8") == "x\n"
+
+
+# ── #5351: the second write surface, and the one destination both lanes name ────────
+#
+# #5304 put this guard on one of two write surfaces, and 31 hours later the guardian's
+# arrivals leg reported five more names at the same level, every one of them written by
+# Bash out of a background round (`cat > ~/lloyd-data/_maint_5334_cmds.sh`,
+# `cp -p $T ~/lloyd-data/_maint_5345_test_file_pre_edit.py`,
+# `git show HEAD:architecture/authority-surfaces.md > ~/lloyd-data/_maint_5345_doc_base.md`,
+# session `20261220_223154_autocode_9d90`). `git grep -ln _data_root_top_level_refusal`
+# returned one file: this one. The Bash arm now lives in
+# `app/harness/protected_paths.py::bash_data_root_create_denial`; what belongs here is
+# the claim this module's own prose makes about the destination — that the two lanes
+# cannot tell a round two different places — and that delegating the computation away
+# left this lane's answers exactly where they were.
+
+#: The name the Bash lane is asked about below: a NEW file at the root's top level, the
+#: same shape as the fs lane's `probe_docs3.py`.
+BASH_PROBE = "_maint_5334_cmds.sh"
+
+
+def _scratch_destination(err: str, root: Path) -> str:
+    """The scratch path a refusal message names, or `""` when it names none.
+
+    Read out of the shipped string rather than from the helper, because what clause 3
+    forbids is two MESSAGES disagreeing: asserting the helpers agree would pass while a
+    message said something else.
+    """
+    m = re.search(re.escape(str(root)) + r"/_scratch/[^\s'\"`,;:)\]]+", err)
+    return m.group(0).rstrip(".,/") if m else ""
+
+
+def test_the_two_lanes_refusing_one_arrival_name_one_scratch_destination(data_root,
+                                                                        monkeypatch):
+    """Clause 3: the Bash refusal and this lane's refuse the same arrival, in words that
+    send the round to the identical directory.
+
+    Both refusals are asked as shipped strings: this lane's from `_gate_check`, the
+    Bash lane's from the predicate `check_bash_write_denied` consults. The destination is
+    compared as the resolved text of `_scratch_dir`, this module's own name for it, so a
+    future edit to either message that invented a second scratch root goes red here
+    rather than in a round that follows one lane's advice into the other lane's refusal.
+    """
+    from app.harness import protected_paths as PP
+    _bound(monkeypatch, BG_SID)
+    target = data_root / BASH_PROBE
+    mut = FS._Mutation(kind="write", session_id=BG_SID, gate_on=True,
+                       path=str(target), real=str(target), existed=False)
+    refusal = FS._gate_check(mut)
+    assert refusal is not None, "the fs lane stopped refusing the data-root create"
+    fs_err = json.loads(refusal)["error"]
+
+    # Composed the way its callers see it: `check_bash_write_denied` prefixes the shape
+    # and the resolved target in front of the arm's reason, and it is that whole string
+    # that has to carry the path, not the arm's sentence alone.
+    bash_reason = PP.check_bash_write_denied(f"echo x > {target}", str(data_root),
+                                             session_id=BG_SID)
+    assert bash_reason is not None, "the Bash lane does not refuse this arrival at all"
+    assert bash_reason.startswith("a redirect into "), bash_reason
+
+    expected = FS._scratch_dir(BG_SID)
+    assert expected and Path(expected).parent == data_root / FS.SCRATCH_DIR_NAME
+    for label, msg in (("Write/Edit", fs_err), ("Bash", bash_reason)):
+        assert _scratch_destination(msg, data_root) == expected, (
+            f"the {label} lane names a different scratch destination: {msg}")
+        assert _destinations_below_top_level(msg, data_root), (
+            f"the {label} lane names no writable destination below the top level: {msg}")
+    assert str(target) in fs_err and str(target) in bash_reason, (fs_err, bash_reason)
+
+
+def test_delegating_the_scratch_computation_left_this_lane_naming_what_it_named(data_root,
+                                                                               monkeypatch):
+    """The delegation is a move, not a rename.
+
+    `_scratch_dir` computed `<root>/_scratch/<slug>` from this module's constants until
+    #5351 made it a delegate. A changed slug rule or a changed parent directory would put
+    the destination this module's own refusals promise somewhere other than where the
+    scratch files in the live root actually are, so the three components are pinned here
+    independently of the helper: the root the fixture patched, `SCRATCH_DIR_NAME`, and the
+    session id verbatim for a real four-part id.
+    """
+    _bound(monkeypatch, BG_SID)
+    assert FS._scratch_dir(BG_SID) == str(data_root / FS.SCRATCH_DIR_NAME / BG_SID)
+    assert FS._scratch_dir("task:sub/agent") == str(
+        data_root / FS.SCRATCH_DIR_NAME / "task_sub_agent")
+    assert FS._scratch_dir("") == str(data_root / FS.SCRATCH_DIR_NAME / "unbound")
+
+
+async def test_the_bash_refusal_sends_a_round_where_this_lane_lets_it_write(data_root,
+                                                                           monkeypatch):
+    """The seam, run through both real entry points instead of read off two strings.
+
+    A round that takes the Bash lane's advice must find the fs lane agrees: it writes its
+    witness into the named directory through `Write` and that write must succeed, because
+    #5119's cost was not the refusal but the destination nobody could see from it. And the
+    name that level reports stays clean while it does, which is the whole point of the
+    destination being one directory deep.
+    """
+    from app.harness import protected_paths as PP
+    _bound(monkeypatch, BG_SID)
+    target = data_root / BASH_PROBE
+    reason = PP.bash_data_root_create_denial(str(target), "a redirect into", BG_SID)
+    assert reason is not None, reason
+    named = _scratch_destination(reason, data_root)
+    assert named, reason
+
+    res = await FS.call_tool("Write", {"file_path": str(target), "content": "x\n"})
+    assert res.is_error is True, _text(res)
+    assert not target.exists(), "the fs lane let the same create through"
+
+    Path(named).mkdir(parents=True, exist_ok=True)
+    witness = Path(named) / "test_file_pre_edit.py"
+    res = await FS.call_tool("Write", {"file_path": str(witness), "content": "w\n"})
+    assert res.is_error is False, _text(res)
+    assert witness.read_text(encoding="utf-8") == "w\n"
+    assert not [p for p in data_root.iterdir() if p.name == BASH_PROBE], (
+        "following the Bash refusal put a name at the top level anyway")

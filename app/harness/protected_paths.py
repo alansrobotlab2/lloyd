@@ -1323,7 +1323,8 @@ def write_targets(command: str, cwd: str | None = None,
     return out
 
 
-def check_bash_write_denied(command: str, cwd: str | None = None) -> str | None:
+def check_bash_write_denied(command: str, cwd: str | None = None,
+                         session_id: str | None = None) -> str | None:
     """Why `command` would write into the write deny-set, or None.
 
     The Bash half of `write_deny_reason`, the one predicate the Bash lane and
@@ -1331,6 +1332,8 @@ def check_bash_write_denied(command: str, cwd: str | None = None) -> str | None:
     then asks that one function, which takes the target alone and answers from
     set membership — nothing lifts it, nothing else is consulted (#3563). A
     reader of a deny-set path is not a target — see the block comment above.
+    `session_id` is read by the last arm only, the data-root scratch rail (#5351),
+    which is scoped to an unattended session; every other arm is session-blind.
     """
     if not command or not isinstance(command, str):
         return None
@@ -1366,6 +1369,12 @@ def check_bash_write_denied(command: str, cwd: str | None = None) -> str | None:
         vault_reason = bash_vault_write_denial(path, shape)
         if vault_reason:
             return f"{shape} {path} — {vault_reason}"
+        # And the runtime data root's top level (#5351), asked last for the same reason:
+        # a target that already has a more specific refusal keeps the reason a test and an
+        # operator already know. See the section at the tail of this file.
+        root_reason = bash_data_root_create_denial(path, shape, session_id)
+        if root_reason:
+            return f"{shape} {path} — {root_reason}"
     return None
 
 
@@ -1580,3 +1589,186 @@ def bash_vault_witness_staging(target: str) -> str:
         return VAULT_BASH_WITNESS_STAGING
     except Exception:  # noqa: BLE001 — advice must not become a crash
         return ""
+
+
+# ---------------------------------------------------------------------------
+# The runtime data root's top level as a Bash-only CREATE root (#5351)
+# ---------------------------------------------------------------------------
+#
+# Appended at the tail for the rule this module's own header states about its citations:
+# documents on this box cite this file by line number, some from the vault, so new
+# sections land here and are never inserted above a line a note may have quoted. The one
+# insertion this round makes above its own tail is the arm call inside
+# `check_bash_write_denied`, which shifts `check_protected_delete` and everything after
+# it; a later citation names the symbol, never the number.
+#
+# The class is #5119's and it came back. #5304 landed the Write/Edit-lane guard on
+# 2026-12-18 (`agent_mcp/builtin_fs.py::_data_root_top_level_refusal`), and 31 hours
+# later the guardian's hourly arrivals leg reported five NEW names at the same level, all
+# of them written by Bash out of one background session
+# (`20261220_223154_autocode_9d90`): `python - <<'PY' > ~/lloyd-data/_maint_5334_cmds.sh`,
+# `cp -p $T ~/lloyd-data/_maint_5345_test_file_pre_edit.py`,
+# `git show HEAD:architecture/authority-surfaces.md > ~/lloyd-data/_maint_5345_doc_base.md`.
+# `git grep -ln _data_root_top_level_refusal` returned exactly one file — the fs lane —
+# which is the 2026-09-22 class rule stated as a measurement: a guard that lives on one of
+# two write surfaces is not a guard. `check_bash_write_denied`'s own header already cites
+# that rule to explain the bench rail above it, and this is the same fix applied to the
+# surface that rule was written about.
+#
+# What the arm is scoped to, and why each edge is where the fs lane put it:
+#
+# * **CREATE only.** The arrival the leg reports is a NEW NAME, so a write to a file
+#   already standing at that level (`echo x >> ~/lloyd-data/workers.db`) is not this
+#   guard's subject, and refusing one would push a round toward `rm` plus a create.
+# * **An unattended session only**, by the same id-shape rule `service_control` uses for
+#   the service-control and install-provenance lanes. A person writing a file at their own
+#   data root is not something this lane has standing to refuse — #3109 keeps a data-root
+#   unlink a human action for exactly that reason.
+# * **Exactly the top level**, plus the one spelling whose created name is not in the
+#   command at all: a mover whose destination IS the root directory takes its name from
+#   the source's basename, so `cp /tmp/x <root>/` mints a top-level arrival too. Anything
+#   one directory down — `<root>/_scratch/…`, `<root>/alerts/…` — is invisible to the leg
+#   and stays writable, which is what makes the destination this refusal offers real.
+# * **Every write shape `write_targets` reports**, not one spelling. #3701's vault root is
+#   redirect-only BY RULE (#3956, 2026-11-15) because a mover is how bytes are sanctioned
+#   to enter the vault; the data root has no sanctioned writer either, and this round's
+#   clause names `cp`/`mv` destinations as targets in scope, so the subject here is the
+#   resolved target rather than the verb that reached it.
+#
+# It is deliberately NOT a membership change to the write deny-set. `write_deny_reason`
+# answers for a PATH with no session argument, and the daemons legitimately land
+# `workers.db`, `usage.db`, `kg.sqlite` and `mc-state.json` at this level from ordinary
+# Python writes that never pass through the Bash tool: adding the root to the set would
+# refuse them all. `tests/test_protected_paths.py` pins both halves of that — the set
+# still answers None for `<root>/newfile`, and the Bash arm refuses the same target.
+#
+# It also journals nothing of its own, unlike the fs lane: every Bash refusal is journalled
+# by the dispatch path that raises it (`agent_mcp/main.py`'s `_refused_call`, guard
+# `safety`, with the session id and the whole command), so attribution — the thing that
+# made #5119 expensive — is already on this lane, and a second row per refusal would be a
+# second writer of the same fact.
+
+#: The one directory an agent's throwaway files belong in, at the data root. Named here
+#: because BOTH write-lane guards offer it and only one of them may compute it (see
+#: `session_scratch_dir`).
+DATA_ROOT_SCRATCH_DIR_NAME: str = "_scratch"
+
+
+def data_root_real() -> str:
+    """The runtime data root, realpathed, resolved per call; `""` when it will not resolve.
+
+    Per call so a relocated root — a test's patched `app.paths.DATA_ROOT`, a worktree's
+    own `.lloyd-data` — moves both guards with it, and realpathed because each compares a
+    resolved target against this value and a symlinked ancestor would otherwise put the
+    same directory on both sides of a `!=`. Empty on any failure, and for `/`: a refusal
+    that cannot name the root it protects is un-debuggable prose, and a resolver that
+    returned the filesystem root would turn a top-level rule into a rule about everything.
+    """
+    try:
+        from app.paths import DATA_ROOT
+        real = os.path.realpath(str(DATA_ROOT))
+    except Exception:  # noqa: BLE001 — an unresolvable root is not a boundary to guess at
+        return ""
+    return "" if real in ("", os.sep) else real
+
+
+def session_scratch_slug(session_id: str) -> str:
+    """`session_id` as one safe path component, so a scratch directory can be named after
+    its owner. The character filter is paranoia about a caller that hands this a `task:*`
+    or a shaped id, not a belief that the ids in `<root>/sessions/` are unsafe; an empty
+    id becomes `unbound`, which is what it is."""
+    slug = "".join(c if (c.isalnum() or c in "._-") else "_"
+                   for c in str(session_id or ""))
+    return slug or "unbound"
+
+
+def session_scratch_dir(session_id: str) -> str:
+    """`<root>/_scratch/<session>` — the ONE destination both write lanes name (#5351).
+
+    Under `_scratch/` rather than beside it because the guardian's arrivals leg reads the
+    data root's top level ONE directory deep — `datawatch.py::top_level_regular_files`, one
+    `os.scandir` level and no name filter — so anything below it is invisible to the alert:
+    the class closes without touching the instrument, which is what pinned that walk's
+    depth for #2056 and #3109. Per-session because two rounds probing the same helper must
+    not clobber each other's throwaway.
+
+    `agent_mcp/builtin_fs.py::_scratch_dir` delegates here rather than recomputing it, so
+    the Bash refusal and the Write/Edit refusal cannot tell a round two different places —
+    and a round that follows one lane's advice does not arrive at the level the other lane
+    exists to keep clear. Empty when the root will not resolve, so the refusal that embeds
+    it still reads as a refusal.
+    """
+    root = data_root_real()
+    if not root:
+        return ""
+    return os.path.join(root, DATA_ROOT_SCRATCH_DIR_NAME, session_scratch_slug(session_id))
+
+
+#: The mover shapes whose destination may be a DIRECTORY, for which the name actually
+#: created is the source's basename and therefore sits at the root itself. These are the
+#: strings `write_targets` emits, not prose:
+#: `tests/test_bash_write_guard.py::test_the_shapes_this_guard_refuses_are_the_ones_write_targets_actually_reports`
+#: re-derives them from the parser, because a rename of one would otherwise narrow this
+#: edge to nothing in silence.
+DATA_ROOT_DIR_DESTINATION_SHAPES: tuple[str, ...] = (
+    "a `cp` writing", "a `mv` writing", "a `install` writing",
+    "a `ln` writing", "a `rsync` writing")
+
+
+def bash_data_root_create_denial(target: str, shape: str,
+                                 session_id: "str | None") -> str | None:
+    """Why an unattended session's Bash write creating `target` is refused, None to allow.
+
+    The Bash half of the fs lane's `_data_root_top_level_refusal`, asked on the target
+    `write_targets` already resolved and classified, with the same three scoping edges —
+    create-only, unattended-only, top-level-only — and the same way out. Answers from path
+    arithmetic and one `lexists` test: no write is attempted, no directory is created, no
+    row is journalled, because the caller that raises this refuses the command before the
+    shell sees it and journals the refusal itself.
+
+    Fails OPEN where the fs lane fails open too: an unloadable session classifier or an
+    unresolvable root answers None. Both guards are rules about an *inventory*, not about
+    sacred bytes, and an instrument that cannot see the level it protects must not refuse
+    writes to every other level — the opposite failure from the deny-set above, which
+    refuses on set membership alone and has nothing to resolve.
+    """
+    if not target or not session_id:
+        return None
+    try:
+        from app.harness.service_control import is_background_session_id
+        unattended = is_background_session_id(session_id)
+    except Exception:  # noqa: BLE001 — an unloadable classifier must not refuse blindly
+        return None
+    if not unattended:
+        return None
+    root = data_root_real()
+    if not root:
+        return None
+    try:
+        real = os.path.realpath(target)
+        if os.path.dirname(real) == root:
+            if os.path.lexists(real):
+                return None
+        elif not (real == root and shape in DATA_ROOT_DIR_DESTINATION_SHAPES):
+            return None
+        # The `elif` arm is `cp /tmp/x <root>/`: the parser hands back the DIRECTORY, so
+        # the name actually created is the source's basename and is not recoverable from
+        # the resolved target. That is why the create-only test is not applied to it — a
+        # mover into a directory it names always puts a name at that level, and if one of
+        # that basename already stands there the write still replaces it. Refusing the
+        # form whole is the conservative side of a rule about an inventory; the message
+        # says the destination is the level itself, so the caller can tell the two apart.
+    except Exception:  # noqa: BLE001 — a target that cannot be judged is not a refusal
+        return None
+    scratch = session_scratch_dir(session_id)
+    where = (f"{scratch}/" if scratch else
+             f"a path at least one directory below {root}/")
+    return (f"creating a NEW name at the top level of the runtime data root ({root}) is "
+            f"refused for an unattended session: that level is an inventory — the "
+            f"guardian's hourly arrivals leg lists every name that appears in it, and a "
+            f"round's throwaway or witness copy is indistinguishable there from a file a "
+            f"person put there, which is how #5119 started and what brought #5351 back. "
+            f"Re-issue the write under {where} instead (create it first with "
+            f"`mkdir -p {scratch}` if it is missing); a path one directory down is "
+            f"invisible to that alert and is where scratch already lives, and a name "
+            f"already standing at the top level is writable as-is. Nothing was run.")
