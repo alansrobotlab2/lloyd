@@ -1444,10 +1444,9 @@ async def test_the_memory_file_beside_the_denied_one_still_lands(vault_lane):
 # `~/lloyd-data/logs/mcp.err` (counted 2026-11-20, first line 2026-10-25): the
 # warning had no reader, so the enforcement had to become a node.
 #
-# The snapshot below is strict on purpose — a tenth tool added upstream turns
-# these nodes red instead of shipping as an unclassified `tb_*`. Whether that
-# strictness outlives the round is the owed-check ruling recorded on #4433; it is
-# not something this file softens in advance.
+# The snapshot catches names already tracked in git: a mapped rename that is
+# dropped or malformed turns these nodes red. It cannot see a new upstream export;
+# #5343's opt-in live probe checks that separate case against `:8500/mcp`.
 
 #: Every bridge name the running aggregator served on 2026-11-20: `tools/list`
 #: against :8500 returned 158 tools, 49 of them the bridge's — the 40
@@ -1522,7 +1521,8 @@ def _bridge_namespace_defects(mapping: dict[str, str]) -> list[str]:
     if dupes:
         defects.append(f"Lloyd names two bridge tools share, so REVERSE_MAP loses one: "
                        f"{dupes}")
-    for bridge in sorted(TB_RENAMES):
+    for bridge in sorted(set(TB_RENAMES) | {
+            "searchByThread", "getUnsubscribeInfo", "repairFolder", "updateDraft"}):
         lloyd = mapping.get(bridge, "")
         if not lloyd.startswith(("email_", "calendar_")):
             defects.append(
@@ -1538,6 +1538,111 @@ def test_every_bridge_tool_the_aggregator_serves_is_mapped():
         "the served-name snapshot is not a subset of TOOL_NAME_MAP")
     assert {TB.TOOL_NAME_MAP[b] for b in TB_RENAMES} == set(TB_RENAMES.values())
     assert TB.REVERSE_MAP.get("email_message_headers") == "getMessageHeaders"
+
+
+TB_NEW_RENAMES = {
+    "searchByThread": "email_search_thread",
+    "getUnsubscribeInfo": "email_unsubscribe_info",
+    "repairFolder": "email_folder_repair",
+    "updateDraft": "email_update_draft",
+}
+
+
+def test_the_four_late_bridge_exports_never_ship_as_tb_names():
+    """#5343 clause 1, including the served-name half independent of discovery."""
+    for bridge, expected in TB_NEW_RENAMES.items():
+        assert TB.TOOL_NAME_MAP[bridge] == expected
+        assert TB._lloyd_name(bridge) == expected
+        assert not TB._lloyd_name(bridge).startswith("tb_")
+        assert A.is_open_world(expected) is True
+        assert A.annotations_for(expected).open_world_hint is True
+    defects = _bridge_namespace_defects(TB.TOOL_NAME_MAP)
+    assert not any(name in defect for name in TB_NEW_RENAMES for defect in defects)
+
+
+# ── live new-export probe (#5343 clause 4) ─────────────────────────────────
+
+
+def _live_served_tool_names():
+    """Return served names, or raise `Skipped` when the live surface is absent.
+
+    The request is deliberately stateless, matching the aggregator's HTTP API.
+    A missing credential, connection failure, non-200 response, malformed body,
+    or Thunderbird discovery failure all skip: none proves a clean catalog.
+    """
+    import os
+    import urllib.error
+    import urllib.request
+
+    from agent_mcp import aggregator_auth as auth
+
+    if os.environ.get("LLOYD_LIVE_AGGREGATOR") != "1":
+        pytest.skip("set LLOYD_LIVE_AGGREGATOR=1 to probe the running aggregator")
+    token = auth.read_token(publish=False)
+    if not token:
+        pytest.skip("no aggregator credential is available")
+    request = urllib.request.Request(
+        "http://127.0.0.1:8500/mcp",
+        data=json.dumps({
+            "jsonrpc": "2.0", "id": 1,
+            "method": "tools/list", "params": {},
+        }).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            auth.AUTH_HEADER: token,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            body = response.read().decode()
+        payload = json.loads(body)
+        tools = payload["result"]["tools"]
+        names = [tool["name"] for tool in tools]
+        assert names, "the aggregator returned an empty tools/list"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        pytest.skip(f"live aggregator is not reachable with a tools catalog: {exc}")
+    except urllib.error.HTTPError as exc:
+        pytest.skip(f"live aggregator refused tools/list: HTTP {exc.code}")
+
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8500/health", timeout=5) as response:
+            health = json.loads(response.read().decode())
+        thunderbird = health["discovery"]["thunderbird"]
+        assert thunderbird["ok"] is True
+        assert thunderbird["tools"] > 0
+    except (OSError, ValueError, KeyError, TypeError, AssertionError) as exc:
+        pytest.skip(f"Thunderbird is not discoverable by the live aggregator: {exc}")
+    return names
+
+
+def _assert_no_lloyd_bridge_passthrough(names):
+    offenders = sorted(name for name in names if name.startswith("tb_"))
+    assert not offenders, (
+        f"the live aggregator still serves unmapped Thunderbird exports: {offenders}")
+
+
+def test_the_live_aggregator_serves_no_unmapped_tb_bridge_export():
+    """Opt-in probe for the new-export case the git snapshot cannot see."""
+    _assert_no_lloyd_bridge_passthrough(_live_served_tool_names())
+
+
+def test_the_live_probe_fails_on_a_fake_served_tb_name():
+    with pytest.raises(AssertionError, match="unmapped Thunderbird exports"):
+        _assert_no_lloyd_bridge_passthrough(["email_read", "tb_newExport"])
+
+
+def test_the_live_probe_skips_when_the_aggregator_is_unreachable(monkeypatch):
+    import urllib.error
+
+    def unavailable(*args, **kwargs):
+        raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setenv("LLOYD_LIVE_AGGREGATOR", "1")
+    monkeypatch.setattr("urllib.request.urlopen", unavailable)
+    with pytest.raises(pytest.skip.Exception):
+        _live_served_tool_names()
 
 
 def test_a_bridge_name_dropped_from_the_map_is_reported():

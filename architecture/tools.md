@@ -17,7 +17,7 @@ relations:
   - autonomy/38-nightly-reflection-signals.md
   - architecture/autonomy-jobs.md
 tags: [architecture, tools, mcp]
-summary: The lloyd-mcp aggregator — 181 tools across 33 modules behind one
+summary: The lloyd-mcp aggregator — 185 tools across 33 modules behind one
   Server("lloyd") on :8500/mcp, the dispatch path every call takes, and every
   tool with its properties.
 type: reference
@@ -34,22 +34,16 @@ and no gateway. The in-process harness (`app/harness/`) is the client that
 dispatches tools. The Tools page's discovery (`app/mcp_discovery.py`) opens its
 own session to list them, and the backend reads the side routes in §2.
 
-**181 tools, 33 modules** — 2026-11-20's measured 158 / 29 on `:8500/health` and a
-token-bearing `tools/list`, which agreed exactly, plus the four `reminder_*` tools, `personal`'s 8, the five `errand_*` tools and the six `watch_*` tools, all added 2026-12-09
-([[assistant]]) (132 in the tree plus the
-Thunderbird bridge's 49 mapped names). It is the count §6's rows account for, not the
-count the box serves: the same two routes, re-measured 2026-12-20 and again agreeing
-name for name, give **185**, because the bridge exports 53 and four exports are not
-keys of `TOOL_NAME_MAP` — `tb_searchByThread`, `tb_getUnsubscribeInfo`,
-`tb_repairFolder`, `tb_updateDraft` — so they arrive under the bridge's own names,
-outside every annotation table, outside `_BRIDGE_NAME_RE`'s rewrite and outside this
-page, the regression #4433 closed on 2026-11-20 and which is open again (§6 thunderbird,
-#5343). The model is
+**185 tools, 33 modules** — 2026-12-20's measured 185 on `:8500/health` and a
+token-bearing `tools/list`, which agreed name for name, plus the four `reminder_*`
+tools, `personal`'s 8, the five `errand_*` tools and the six `watch_*` tools, all added
+2026-12-09 ([[assistant]]). It is the count §6's rows account for, and it includes the
+Thunderbird bridge's 53 mapped names. The model is
 shown fewer of the inventoried ones: `_BackgroundTaskDrain` is never advertised,
 `recall_observation` is offered only to a turn whose relief writes observation stubs
 (#1481), and config.yaml's tracked `disabled_tools` removes nineteen more — the four
-`discord_*` tools and fifteen Thunderbird mail verbs (§8) — so a chat turn sees 160 of
-them, plus those four whenever Thunderbird is up. Twelve were retired on
+`discord_*` tools and fifteen Thunderbird mail verbs (§8) — so a chat turn sees 164 of
+them. Twelve were retired on
 2026-09-23 as duplicates of, or subsumed by, a tool that stays: `fact_check`
 (`fact_resolve`), `fact_profile` (`fact_get`, which took its cap and `query`
 ranking), `browser_type` (`browser_fill(keystrokes=true)`), #376's
@@ -570,7 +564,7 @@ self-evidently a file with a fresh timestamp.
 | `skills` | 2 | the skill library ([[skills]]) |
 | `http_tools` | 3 | web search, fetch and raw requests (§9) |
 | `watches` | 6 | topic watches Alan creates from chat: a thin surface over `app/watches.py`, the registry the `watch` worker source runs ([[assistant]]) |
-| `thunderbird` | 49 | mail (34), calendar (7), to-dos (3), contacts (5), through a Node bridge over stdio. Zero tools, and still `ok`, when Thunderbird is not running. The proxy rewrites the bridge's prose, never its schema structure: bridge function names become Lloyd's, and repeated or long parameter text is replaced (`PARAM_DESCRIPTION_OVERRIDES`). Both are keyed on `TOOL_NAME_MAP`, whose 49 names are what this table and §11's dumps carry; the bridge exports **53** on this box (2026-12-20), and the four that are not keys of the map — `tb_searchByThread`, `tb_getUnsubscribeInfo`, `tb_repairFolder`, `tb_updateDraft` — come through un-renamed, un-annotated and un-rewritten exactly as the nine did before #4433, because the only export check behind that rename is a `logger.warning` at `agent_mcp/thunderbird.py:475` (§6 thunderbird, #5343) |
+| `thunderbird` | 53 | mail (38), calendar (7), to-dos (3), contacts (5), through a Node bridge over stdio. Zero tools, and still `ok`, when Thunderbird is not running. The proxy rewrites the bridge's prose, never its schema structure: bridge function names become Lloyd's, and repeated or long parameter text is replaced (`PARAM_DESCRIPTION_OVERRIDES`). Both are keyed on `TOOL_NAME_MAP`, whose 53 names are what this table and §11's dumps carry; the bridge exports **53** on this box (2026-12-20). An opt-in live probe fails if any served name still starts `tb_` (#5343) |
 | `reminders` | 4 | "remind me Friday at 3": set, list, cancel and snooze rows in `app/reminders.py`'s store; the backend's assistant loop fires them through `app.delivery`, independent of the worker pool ([[assistant]]). Mounted at the end of `agent_mcp/main.py` (line anchors), on both surfaces; a background session may hold 5 pending and touch only its own |
 
 ### Every tool
@@ -881,26 +875,15 @@ Topic watches ([[assistant]] "Topic watches"); the four mutators are `CHAT_ONLY`
 | `watch_run_now` | ID | `id` | Flag a watch to run on the source's next tick |
 | `watch_report` | RO | `id` | A watch's recent runs, with the new items and their links |
 
-#### `thunderbird` (49)
+#### `thunderbird` (53)
 
-All 49 rows are names `TOOL_NAME_MAP` gives Lloyd, and the count is the map's, not the
+All 53 rows are names `TOOL_NAME_MAP` gives Lloyd, and the count is the map's, not the
 bridge's: this section's heading and the regeneration block are both keyed on the map,
-and the parity node that forbids a `tb_*` row here is the sound half of #4433, so the
-rows below stay 49 even though the bridge serves more. The last nine arrived later than
-the map's first 40 and shipped unmapped as `tb_getMessageHeaders` … `tb_dryRunCompose`
-until 2026-11-20, which is what left them out of every annotation table and out of
-`_BRIDGE_NAME_RE`'s rewrite (#4433). **That regression is open again, and the guard
-named above cannot see it.** The bridge exports 53 on this box (2026-12-20) and the four
-newest are not keys of the map — `tb_searchByThread`, `tb_getUnsubscribeInfo`,
-`tb_repairFolder`, `tb_updateDraft` — so each ships with every annotation hint false
-(`readOnlyHint: false` makes a read plan-mode-blocked, bench-refused and effect-ledgered
-as a writer; `openWorldHint: false` on tools that dial IMAP/Exchange through the
-bridge). `tests/test_mcp_layer.py`'s snapshot asserts that the 2026-11-20 set is still a
-subset of `TOOL_NAME_MAP`, so it goes red when a mapped rename is dropped or a name is
-malformed, but it reads git and cannot see a new export: the bridge is gitignored and
-Thunderbird is down under test. The only thing that still fires is the `list_tools`
-warning at `agent_mcp/thunderbird.py:475`, and that is a log line. Four map entries and
-their classification in `agent_mcp/annotations.py` would close it (#5343).
+and the parity node that forbids a `tb_*` row here is the sound half of #4433. The
+snapshot asserts that the 2026-11-20 set is still a subset of `TOOL_NAME_MAP`, so it
+catches dropped, renamed or malformed mapped names; because it reads git, it cannot see
+a new upstream export. The opt-in live aggregator probe in `tests/test_mcp_layer.py`
+therefore checks the served names directly and fails on any `tb_*` passthrough (#5343).
 
 | Tool | Properties | Required | Does |
 |---|---|---|---|
@@ -953,6 +936,10 @@ their classification in `agent_mcp/annotations.py` would close it (#5343).
 | `email_virtual_folders` | RO OW | — | The saved searches with their scope and conditions |
 | `email_virtual_folder_delete` | DX ID OW | `folderPath` | Remove a saved-search view, keeping the messages. Badged like `email_delete_folder`: the view is gone and there is no trash for it |
 | `email_compose_dry_run` | RO OW | `to`, `subject`, `body` | Preflight an `email_send`: recipient counts and attachment checks, no delivery |
+| `email_search_thread` | RO OW | `messageId`, `folderPath` | Return headers for the thread containing one message; optional `maxResults` caps the result |
+| `email_unsubscribe_info` | RO OW | `messageId`, `folderPath` | Parse List-Unsubscribe headers without fetching, sending or changing anything |
+| `email_folder_repair` | OW FX | `folderPath` | Rebuild a local folder summary; works offline and refuses remote folders |
+| `email_update_draft` | OW FX | `messageId`, `folderPath` | Change selected fields of a saved draft without opening a compose window |
 
 ---
 
@@ -1000,7 +987,7 @@ comparison against a real box's two files.
   In config.yaml today: nineteen — the four `discord_*` tools and the fifteen
   Thunderbird mail verbs, `email_delete` and `email_empty_trash` among them, tracked
   since `abd0df13` (#3128, #3382) so a rebuild with no override file does not boot
-  mail mutation. A chat turn resolves to 160 tools (the 181 of the intro, minus the
+  mail mutation. A chat turn resolves to 164 tools (the 185 of the intro, minus the
   internal drain, minus the conditional `recall_observation`, minus the nineteen),
   and `tests/test_tools_md_inventory_parity.py` recomputes that figure from the
   served surface and config.yaml. `tests/test_tool_overrides.py::test_config_yaml_tracks_every_mail_mutator`
@@ -1359,6 +1346,12 @@ what it edits: the edit gates key on the raw `task:*` session.
 
 ## 11. Regenerating the inventory
 
+The git bridge snapshot detects dropped, renamed or malformed mapped names but cannot
+see a new upstream export. An opt-in live aggregator probe now fails when `tools/list`
+serves any `tb_*` name; it skips when the aggregator or Thunderbird is unavailable, so
+the gate's normal run stays green (#5343). Whether a new export may fail a gate at all
+remains the standing #4433 owed-check ruling.
+
 The running server counts exactly what it dispatches — **counts only**:
 `discovery.<module>.tools` is an integer, so this checks a total and catches a
 module that lost a tool without saying which one:
@@ -1370,7 +1363,7 @@ curl -s http://127.0.0.1:8500/health | python3 -m json.tool   # tools, modules, 
 The names with their annotations also come from `tools/list` on the same server,
 which since #1053 needs `X-Lloyd-Aggregator-Token: $(cat ~/.local/state/lloyd/aggregator-token)`
 on the request header. **Neither route is the only one that sees the Thunderbird
-bridge's rows, and this one is not the richer of the two.** The dump below prints all 49
+bridge's rows, and this one is not the richer of the two.** The dump below prints all 53
 whenever the bridge is reachable, because `agent_mcp/thunderbird.py` opens its *own*
 `node mcp-bridge.cjs` stdio session inside the module (`_get_pool`, :396-420), so any
 process that imports `agent_mcp.main` reaches the bridge: #1053 gated the HTTP routes
@@ -1401,7 +1394,7 @@ checkout (`git ls-files agent-services/services/thunderbird-mcp/` → 0 files), 
 … exporting no tools" and caches `[]` (:447-451). **With Thunderbird not running**,
 which is the degrade path §6's Modules table already states ("Zero tools, and still
 `ok`, when Thunderbird is not running"). In both cases the aggregator in `~/lloyd` still
-serves all 49 rows, and the block at the end of this section reads them.
+serves all 53 rows, and the block at the end of this section reads them.
 
 Offline, this prints every tool with its module, its marks and its required arguments.
 §6 is this output plus a hand-written "Does" column. The last line emits the two counts
@@ -1439,7 +1432,7 @@ against the same dispatch table it compares §6 to, so a regeneration that stops
 printing the number is caught rather than quietly copied.
 
 When the bridge is invisible to the tree you are standing in — an automod worktree, or
-Thunderbird closed — the aggregator in `~/lloyd` still holds all 49 rows, and this is
+Thunderbird closed — the aggregator in `~/lloyd` still holds all 53 rows, and this is
 the command that reads them. It prints the same four columns in the same order as the
 dump above, so the two compare name for name: the module column carries `thunderbird`
 for the bridge's rows (the names `thunderbird.py:TOOL_NAME_MAP` maps are tracked even
@@ -1452,13 +1445,12 @@ the totals line cannot reconcile, and a reader cannot see it reconciling: this b
 names rows through `_lloyd_name`, so an export that is not a key of the map keeps the
 bridge's own name and lands under `tb_*` with `-` for its module — the per-module tally
 then spans one name space fewer than the `modules=` total asserts, while every row count
-still agrees and the totals line still matches the wire. The map's 49 entries are all
-still there (#4433), so `bridge=49` is what this block reports even against a server
-that exports 53 here (2026-12-20) — the total is the map's, and the four un-mapped
-exports show up only in the *other* dump, attributed to no module: the same drift this
-paragraph describes, in the other direction, and open again (#5343). So regenerate §6
-from the map, not from the wire, until those four entries land: pasting a wire dump over
-§6 would move four rows out of the section §6 keeps them in and trip the parity node
+still agrees and the totals line still matches the wire. All 53 names are map keys now
+(#5343), so `bridge=53` is what this block reports against a server exporting 53 here
+(2026-12-20). An upstream export not yet in the map still passes through as `tb_*` in
+the other dump and is attributed to no module; the live probe, not this map-derived
+block, is the check for that case. So regenerate §6 from the map, not from the wire:
+pasting a wire dump over §6 would reintroduce unmapped rows and trip the parity node
 that forbids a `tb_*` row here. Say the number out loud when you regenerate, because a
 map that has silently lost a name prints a smaller total and still exits 0. `RO`/`DX`/`ID`/`OW` come off the wire and `RX`/`FX`/`PM` are
 recomputed here from the same `agent_mcp/annotations.py` the dump above uses. The
@@ -1619,8 +1611,10 @@ stops being executable is caught in the suite rather than at a reader's keyboard
   — onto `tests/test_mcp_layer.py`, which snapshots all 49 served bridge names and
   goes red for a tenth rather than letting it ship unclassified; whether a tenth
   upstream tool should keep that strictness is the ruling #4433 leaves to its
-  owed-check. `app/harness/tool_roster.py`'s committed snapshot still lists the nine
-  `tb_*` names by design: regenerating it inside a worktree would drop all 49 bridge
+  owed-check. The later #5343 measurement established that this snapshot cannot see a
+  new export; §11 now names the opt-in live probe as that check.
+  `app/harness/tool_roster.py`'s committed snapshot still lists the nine
+  `tb_*` names by design: regenerating it inside a worktree would drop all 53 bridge
   names, since the bridge is gitignored there, and its own header already rules a
   removed name stale-but-tolerated — it lingers until someone regenerates, where the
   worst it can do is accept a declared name that then fails at dispatch, "visible, not
@@ -1699,20 +1693,27 @@ stops being executable is caught in the suite rather than at a reader's keyboard
 - **2026-12-20 — `stale`.** Re-measured the surface and the counts moved: `:8500/health`
   and a token-bearing `tools/list` agree name for name at **185 tools / 33 modules**, and
   `main.MODULES` has 33 entries by AST, so the remaining prose copies of the module count
-  went 30 → 33. The 181 of §6 is the *inventoried* count and stays: the extra four are the
-  Thunderbird bridge's `tb_searchByThread`, `tb_getUnsubscribeInfo`, `tb_repairFolder`,
-  `tb_updateDraft`, exports that are not keys of `TOOL_NAME_MAP` and so serve un-renamed,
-  un-annotated and un-rewritten — the #4433 regression re-opened, filed as #5343, with the
-  reason `tests/test_mcp_layer.py`'s snapshot cannot see it (it reads git; the bridge is
-  gitignored and Thunderbird is down under test) and why §6's rows stay 49. Re-pointed the
-  thunderbird line numbers (`_get_pool` :396-420, the `FileNotFoundError` :408, the
-  cached-empty :447-451), `agent_mcp/annotations.py:88`, and `agent_mcp/main.py:1187`; the
-  OW row gained the `desktop_` prefix `_OPEN_WORLD_PREFIXES` has carried.
-  `app/harness/tool_schema.py:186` is stale digits — `build_tool_list` is at :301 — and is
-  left as the literal `tests/test_task_depth_cap.py` asserts, which reads no digit; moving
-  the pointer and the pin together is a code change, not a page edit. The five
-  `TIMEOUT_SECONDS` overrides, the 660 s/630 s pair, the 50k/2k spill, the 19 tracked
-  `disabled_tools`, the 28-tool baseline list, `MAX_TASK_DEPTH`, and the subagent store
-  bounds all re-derived clean; the ceiling nodes of
-  `tests/test_architecture_coverage_doc_claims.py` fail at base in a clean checkout and are
-  not this page's.
+  went 30 → 33. The 181 of §6 was the *inventoried* count and stayed: the extra four were
+  the Thunderbird bridge's `tb_searchByThread`, `tb_getUnsubscribeInfo`, `tb_repairFolder`,
+  `tb_updateDraft`, exports that were not keys of `TOOL_NAME_MAP` and so served
+  un-renamed, un-annotated and un-rewritten — the #4433 regression re-opened, filed as
+  #5343, with the reason `tests/test_mcp_layer.py`'s snapshot cannot see it (it reads git;
+  the bridge is gitignored and Thunderbird is down under test) and why §6's rows stayed 49.
+  The original re-pointing also cited `_get_pool` :396-420, the `FileNotFoundError` :408,
+  the cached-empty :447-451, `agent_mcp/annotations.py:88`, and `agent_mcp/main.py:1187`;
+  the OW row gained the `desktop_` prefix `_OPEN_WORLD_PREFIXES` has carried.
+  `app/harness/tool_schema.py:186` was left stale because `build_tool_list` is at :301 and
+  `tests/test_task_depth_cap.py` reads no digit; moving the pointer and pin together is a
+  code change, not a page edit. The five `TIMEOUT_SECONDS` overrides, the 660 s/630 s pair,
+  the 50k/2k spill, the 19 tracked `disabled_tools`, the 28-tool baseline list,
+  `MAX_TASK_DEPTH`, and the subagent store bounds re-derived clean; the ceiling nodes of
+  `tests/test_architecture_coverage_doc_claims.py` failed at base in a clean checkout and
+  were not this page's. #5343 subsequently implemented the four mappings and classifications.
+
+- **2026-12-20 — #5343 implemented.** The four late Thunderbird exports now map to
+  `email_search_thread`, `email_unsubscribe_info`, `email_folder_repair` and
+  `email_update_draft`; the two reads joined `READ_ONLY`, while both writes remain
+  side-effecting and none is destructive. The inventory now carries 185 tools / 53
+  Thunderbird rows, and the visible chat-turn count is 164. §11 distinguishes the git
+  snapshot's dropped/renamed/malformed reach from the opt-in live probe's new-export
+  check. Restarting the live aggregator and refreshing the tool roster remain owed.

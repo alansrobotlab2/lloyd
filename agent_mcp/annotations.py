@@ -107,6 +107,9 @@ READ_ONLY: frozenset[str] = frozenset({
     # bridge's late arrivals served `openWorldHint=false` to every consumer.
     "email_message_headers", "email_message_headers_batch",
     "email_attachment_search", "email_virtual_folders", "email_compose_dry_run", "errand_list", "errand_status",
+    # These two Thunderbird bridge exports only parse or return stored headers.
+    # They must not take the unclassified side-effecting default (#5343).
+    "email_search_thread", "email_unsubscribe_info",
 })
 
 # ---------------------------------------------------------------------------

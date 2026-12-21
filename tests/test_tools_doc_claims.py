@@ -169,18 +169,15 @@ def _row_cells(text: str, key: str) -> list[str]:
 
 
 def _section(text: str, heading: str) -> str:
-    """The body under `heading`, up to the next `##`/`###` heading."""
-    out, seen = [], False
-    for line in text.splitlines(keepends=True):
-        if line.startswith("### ") or line.startswith("## "):
-            if seen:
-                break
-            seen = line.startswith(heading)
-            continue
-        if seen:
-            out.append(line)
-    assert seen, f"no heading starting {heading!r} in {DOC.relative_to(ROOT)}"
-    return "".join(out)
+    """The exact subsection, stopping at a heading of the same or higher level."""
+    level = len(heading) - len(heading.lstrip("#"))
+    pattern = re.compile(r"^" + "#" * level + r" (.*)$", re.M)
+    start = next((match for match in pattern.finditer(text)
+                  if match.group(0) == heading), None)
+    assert start is not None, f"no heading {heading!r} in {DOC.relative_to(ROOT)}"
+    next_heading = re.compile(r"^" + "#" * level + r" ", re.M)
+    end = next_heading.search(text, start.end())
+    return text[start.end():end.start() if end else len(text)]
 
 
 def _nearest_state(text: str, name_pattern: str, window: int = STATE_WINDOW) -> str:
@@ -459,3 +456,29 @@ def test_the_wire_hint_detector_fires_on_the_pre_fix_summary() -> None:
 def test_the_true_shipped_off_prose_still_passes_the_bans() -> None:
     """The bans correct the claim, they do not forbid saying dispatch is off."""
     _check_no_stale_task_serialization(TRUE_PROSE_ABOUT_OFF_DISPATCH)
+
+
+def test_section11_distinguishes_the_snapshot_from_the_live_new_export_probe() -> None:
+    """#5343 clause 5: the published guard claim must match what each check sees."""
+    section = " ".join(_section(
+        DOC_TEXT, "## 11. Regenerating the inventory").split())
+    assert "goes red for a tenth" not in section
+    assert "snapshots all 49 served bridge names" not in section
+    assert "dropped, renamed or malformed mapped names" in section
+    assert "cannot see a new upstream export" in section
+    assert "opt-in live aggregator" in section
+    assert "serves any `tb_*` name" in section
+    assert "skips when the aggregator" in section
+
+
+def test_the_section11_guard_claim_cannot_regress_to_the_vacuous_snapshot_claim() -> None:
+    """Negative control: the sentence #5343 replaced must be detected if restored."""
+    planted = DOC_TEXT.replace(
+        "The git bridge snapshot detects dropped, renamed or malformed mapped names",
+        "The git snapshot snapshots all 49 served bridge names and goes red for a tenth; "
+        "it cannot see a new upstream export because it instead detects", 1)
+    assert planted != DOC_TEXT
+    section = " ".join(_section(
+        planted, "## 11. Regenerating the inventory").split())
+    assert "goes red for a tenth" in section
+    assert "snapshots all 49 served bridge names" in section

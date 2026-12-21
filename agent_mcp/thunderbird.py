@@ -136,6 +136,13 @@ TOOL_NAME_MAP = {
     "refreshFolder": "email_folder_refresh",
     "refreshCalendar": "calendar_refresh",
     "dryRunCompose": "email_compose_dry_run",
+    # The four exports that arrived after #4433 and had been passing through as
+    # `tb_*` (#5343). `repairFolder` only rebuilds a local .msf index, but its
+    # `email_` name inherits the prefix rule's conservative open-world badge.
+    "searchByThread": "email_search_thread",
+    "getUnsubscribeInfo": "email_unsubscribe_info",
+    "repairFolder": "email_folder_repair",
+    "updateDraft": "email_update_draft",
 }
 
 REVERSE_MAP = {v: k for k, v in TOOL_NAME_MAP.items()}

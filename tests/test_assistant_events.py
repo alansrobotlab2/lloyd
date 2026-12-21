@@ -323,7 +323,27 @@ def test_tb_call_goes_through_the_aggregators_thunderbird_module(monkeypatch):
     monkeypatch.setattr(TB, "call_tool", fake_call_tool)
     assert _run(E.tb_call("listEvents", {})) == (True, [{"id": 1}])
     assert _run(E.tb_call("getUnsubscribeInfo", {})) == (False, "nope")
-    assert seen == ["calendar_events", "tb_getUnsubscribeInfo"]
+    assert seen == ["calendar_events", "email_unsubscribe_info"], (
+        "a bridge export that is now mapped must reach the bridge by its Lloyd name")
+
+
+def test_tb_call_dispatches_a_newly_mapped_export_under_its_lloyd_name(monkeypatch):
+    """Clause 3: `tb_call` crosses the map before entering `TB.call_tool`."""
+    from mcp.types import CallToolResult, TextContent
+
+    from agent_mcp import thunderbird as TB
+
+    seen = []
+
+    async def fake_call_tool(name, args):
+        seen.append(name)
+        return CallToolResult(
+            content=[TextContent(type="text", text='{"ok": true}')])
+
+    monkeypatch.setattr(TB, "call_tool", fake_call_tool)
+    assert _run(E.tb_call("searchByThread", {})) == (True, {"ok": True})
+    assert seen == ["email_search_thread"]
+    assert not any(name.startswith("tb_") for name in seen)
 
 
 def test_the_loop_is_off_under_test_and_idempotent(monkeypatch):

@@ -592,7 +592,7 @@ def test_a_row_left_on_the_bridges_own_name_is_reported(page_text):
 
 def test_section11_states_the_row_count_the_map_carries(page_text):
     """§11's row-count sentences and its `bridge=` total are what a regeneration
-    copies §6's counts from, so each one must state the map's 49."""
+    copies §6's counts from, so each one must state the map's current count."""
     stated = (_BRIDGE_ROW_COUNT.findall(_section11(page_text))
               + _BRIDGE_TOTAL.findall(_section11(page_text)))
     assert len(stated) >= 4, (
@@ -603,13 +603,14 @@ def test_section11_states_the_row_count_the_map_carries(page_text):
 
 
 def test_a_stale_row_count_in_section11_is_reported(page_text):
-    """The revival this guards: the page saying `all 40 rows` while the map and the
-    server both carry 49."""
-    planted = _planted(page_text, "The dump below prints all 49",
-                       "The dump below prints all 40")
-    assert any("40" in d for d in _bridge_inventory_defects(planted)), (
-        "§11 could go back to stating 40 while the map carries 49 and the "
-        "regeneration would freeze nine rows without a sound")
+    """The revival this guards: a stale count while the map and server differ."""
+    current = len(set(TB.TOOL_NAME_MAP.values()))
+    stale = current - 1
+    planted = _planted(page_text, f"The dump below prints all {current}",
+                       f"The dump below prints all {stale}")
+    assert any(str(stale) in d for d in _bridge_inventory_defects(planted)), (
+        f"§11 could state {stale} while the map carries {current}; regeneration "
+        "would freeze a mapped row without a sound")
 
 
 # ── The chat-turn count, §intro and §8 (#3382) ───────────────────────────────

@@ -178,6 +178,28 @@ def test_the_classification_comes_from_annotations_not_a_second_list():
     # An unclassified tool is guarded, not waved through — the same default
     # `annotations_for` gives plan mode.
     assert A.side_effecting("some_tool_nobody_classified")
+
+
+def test_the_four_new_thunderbird_exports_have_their_effects_classified():
+    """#5343 clause 2: two reads, two writes, and no destructive export."""
+    from agent_mcp import thunderbird as TB
+
+    reads = [TB.TOOL_NAME_MAP[name] for name in
+             ("searchByThread", "getUnsubscribeInfo")]
+    writes = [TB.TOOL_NAME_MAP[name] for name in ("updateDraft", "repairFolder")]
+
+    for name in reads:
+        assert name in A.READ_ONLY
+        assert A.annotations_for(name).read_only_hint is True
+        assert A.side_effecting(name) is False
+    for name in writes:
+        assert name not in A.READ_ONLY
+        assert A.annotations_for(name).read_only_hint is False
+        assert A.side_effecting(name) is True
+    assert all(name not in A.DESTRUCTIVE for name in reads + writes)
+
+
+def test_idempotent_tools_remain_non_side_effecting():
     # A tool may not be in both lists; REPEAT_EXPECTED would silently win.
     assert not (A.READ_ONLY & A.REPEAT_EXPECTED)
     # Acceptance clause (d): IDEMPOTENT is the classification source too. A
