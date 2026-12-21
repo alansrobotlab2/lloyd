@@ -182,6 +182,48 @@ def test_refuses_when_the_baseline_is_not_positive(tmp_path):
     assert _tarballs(home) == []
 
 
+def test_a_frozen_floor_still_refuses_when_it_cannot_be_compared(tmp_path):
+    """#5344 clause 5's refusal half, over the bytes the freeze's own writer produces.
+
+    The four refusal nodes above predate #5344 and plant a two-key file. The floor this
+    item installs carries two more keys (`event`, `event_date`) and one more writer
+    (`--record-damage-floor`), and a shell guard that parses by key could in principle
+    trip on the new shape — so the unreadable-reference states are re-run here over files
+    in the NEW shape, each with a previous snapshot on disk to protect. Every one must
+    exit 1, name the path, and leave the window unrotated: a snapshot taken after a wipe
+    rotates the last good one out of the 30-day window, which is the reason #917 made an
+    absent reference a refusal at all.
+
+    They are one loop because clause 5 is one claim — adding keys to the floor file must
+    not move the backup contract by any behaviour at all — and the claim is only as strong
+    as the weakest state. The positive leg of the same clause is
+    `test_positive_active_edges_with_floor_provenance_still_permits_backup`.
+    """
+    for why, raw in (
+            ("absent", None),
+            ("unparseable", "not json at all {{{"),
+            ("no active_edges key", json.dumps({"recorded_at": "2026-12-21T00:00:00+00:00",
+                                               "event": "restore-drill-2026-12-21"})),
+            ("non-positive", json.dumps({"active_edges": 0,
+                                         "recorded_at": "2026-12-21T00:00:00+00:00",
+                                         "event": "restore-drill-2026-12-21",
+                                         "event_date": "2026-12-21"}))):
+        home = _fake_home(tmp_path / str(why), active=3900, baseline_raw=raw)
+        dest = _baseline_path(home).parent.parent / "backups" / "daily"
+        dest.mkdir(parents=True)
+        previous = dest / "graph-20260101.tar.gz"
+        previous.write_bytes(b"previous snapshot")
+
+        result = _run(home)
+        assert result.returncode == 1, (
+            f"{why}: a floor that cannot be compared let a snapshot through "
+            f"(exit {result.returncode})\n{result.stdout}{result.stderr}")
+        assert "REFUSING" in result.stderr, f"{why}: {result.stderr}"
+        assert str(_baseline_path(home)) in result.stderr, f"{why}: {result.stderr}"
+        assert previous.read_bytes() == b"previous snapshot", f"{why}: damaged the window"
+        assert _tarballs(home) == [previous], f"{why}: wrote a snapshot it refused to take"
+
+
 def test_the_script_reads_no_override_switch_at_all():
     """The refusal has no escape hatch, and no knob that could grow one.
 
@@ -213,6 +255,20 @@ def test_no_environment_override_disables_the_baseline_check(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     assert "REFUSING" in result.stderr
     assert _tarballs(home) == []
+
+
+def test_positive_active_edges_with_floor_provenance_still_permits_backup(tmp_path):
+    """#5344 clause 5: extra floor provenance does not change the backup contract."""
+    home = _fake_home(tmp_path, active=3900, baseline={
+        "active_edges": 3894,
+        "event": "restore-drill-2026-12-21",
+        "event_date": "2026-12-21",
+    })
+    result = _run(home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert len(_tarballs(home)) == 1
+    assert "3900 active edges" in result.stdout
+    assert "baseline 3894" in _guard_line(result)
 
 
 def test_writes_snapshot_when_at_baseline(tmp_path):
@@ -247,8 +303,12 @@ def test_success_line_says_unknown_when_recorded_at_is_absent(tmp_path):
 def test_the_baseline_the_sweep_actually_writes_passes_the_guard(tmp_path):
     """The reference is written by another program and read by this one.
 
-    entity-resolution-sweep.py owns graph-baseline.json: `update_baseline` is a
-    max-ratchet that stamps `recorded_at` with a timezone-aware isoformat. The
+    entity-resolution-sweep.py owns graph-baseline.json: `update_baseline` bootstraps an
+    absent floor at the count it read and stamps `recorded_at` with a timezone-aware
+    isoformat (since #5344 it no longer ratchets a floor it can read, so these are the
+    only bytes the nightly path itself writes; a restore's bytes come from
+    `record_damage_floor`, which adds `event` and `event_date` — pinned by
+    `test_positive_active_edges_with_floor_provenance_still_permits_backup`). The
     shell script never imports it, so nothing but this test puts the writer's
     real bytes in front of the guard.
     """

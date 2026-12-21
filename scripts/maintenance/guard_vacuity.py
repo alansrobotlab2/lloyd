@@ -643,7 +643,9 @@ def build_guards(autonomy, ers, kgr, gate_mod, shc, promote_mod, common):
         site_file="scripts/memory/entity-resolution-sweep.py", site_needle="def degraded_reason",
         symbol="degraded_reason",
         action="merge (--apply)",
-        note="mutant = never degraded. update_baseline is max-only, so a shrinking "
+        note="mutant = never degraded. The floor is frozen against the run it guards "
+             "(#5344), so no shrinking or growing count can move it and disarm the "
+             "comparison; before that it was max-only, so a shrinking "
              "baseline cannot disarm the guard; what #1557 closed is the other side — "
              "the file bootstraps itself to the current count when it is missing, so a "
              "lost baseline used to leave the whole run unmeasured while the report read "
@@ -651,9 +653,11 @@ def build_guards(autonomy, ers, kgr, gate_mod, shc, promote_mod, common):
              "and #2968 closed the rest of it: a lost baseline over a store that still "
              "holds edges refuses too (`baseline_zero`), because an apply whose comparison "
              "could not run is the 2026-09-22 incident and the job runs unattended. What "
-             "still survives is provenance in the other direction: the floor is written by "
-             "a job in the same family that reads it, which is Deliverable 3's "
-             "independent-reference ask",
+             "still survives is provenance in the other direction: the floor's SEED is "
+             "written by a job in the same family that reads it, and #5344 put every "
+             "revision of it behind a named restore event — which is where this guard's "
+             "independence actually comes from, not from an independently sourced nightly "
+             "number (Deliverable 3's ask, answered rather than revived)",
     real=degraded_real, mutant=lambda p: PASS,
         classes=[
             # TWO classes over the same two numbers, because #2968 split what was one "
@@ -674,7 +678,9 @@ def build_guards(autonomy, ers, kgr, gate_mod, shc, promote_mod, common):
                        {"active": 50908, "baseline": 0, "measured": True},
                        "the same store and the same 0, the floor MEASURED: the file is "
                        "present, parses, and states 0. Still applies, labelled — "
-                       "update_baseline is max-only, so a recorded 0 can only mean the store "
+                       "neither floor writer records a 0 (bootstrap needs a positive "
+                       "count, #5344; record_damage_floor refuses one), so a recorded 0 "
+                       "can only mean the store "
                        "was empty when the count was taken, and refusing on that would strand "
                        "the recovery (a dry-run bootstraps the floor, the next apply has a "
                        "real count) behind --allow-degraded, which nothing unattended passes. "

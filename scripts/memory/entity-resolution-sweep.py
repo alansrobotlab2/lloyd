@@ -94,11 +94,25 @@ import kg_hygiene  # noqa: E402
 
 OUT_DIR = PIPELINE_DIR / "memory-graph"
 BASELINE_PATH = OUT_DIR / "graph-baseline.json"
-# --apply refuses when the graph holds less than this fraction of the largest
-# active-edge count ever recorded here, unless --allow-degraded. On 2026-09-03
-# an apply ran against a 2-edge graph (baseline 7,260): every entity had degree
-# 0, so every suffix pair passed the "a variant has 0 degree" shortcut, and 151
-# semantic conflations were merged with no check at all.
+# --apply refuses when the graph holds less than this fraction of the damage floor
+# in `graph-baseline.json`, unless --allow-degraded. On 2026-09-03 an apply ran
+# against a 2-edge graph (floor 7,260): every entity had degree 0, so every suffix
+# pair passed the "a variant has 0 degree" shortcut, and 151 semantic conflations
+# were merged with no check at all.
+#
+# THIS IS A COARSE SEVERE-LOSS LIMIT, NOT A CALIBRATED CONTROL BAND (#5344), and it
+# is not a knob. It is not sensitive: the only partial loss on record passes it. The
+# 2026-08-22 destruction left the store rebuilt to 3,789 active edges against that
+# 7,260 floor — ratio 0.5219 — and the 4,029 figure in
+# `knowledge/ai/2026-08-22-entity-graph-incident.md` gives 0.5550; both are ABOVE 0.5,
+# so this branch as shipped would have let that apply through. It has never bitten on
+# real data either (0 of the 39 nightly run records #5344 read printed it), and
+# `active_edges` fell on 0 of the 85 nightly readings from 2026-09-23 to 2026-12-20, so
+# every value in (0, 1) is consistent with every observation ever taken here and
+# re-tuning the number is undefined, not merely untried. What IS measurable is the
+# nightly CHANGE of the count (sd 0.0096 of the level): a control band on that, from a
+# frozen Phase-I window the run may read and never write, is owed on #5344 and is NOT
+# implemented here — so "not degraded" must not be read as "in control".
 DEGRADED_FRACTION = 0.5
 ALL_TIERS = ("CASE", "PUNCT", "SUFFIX_SAFE")
 
@@ -1596,11 +1610,70 @@ def load_baseline(path: Path | None = None) -> int:
         return 0
 
 
+def record_damage_floor(active: int, path: Path,
+                        *, event: str, event_date: str) -> int:
+    """Record the damage floor for a named restore event — the only writer that may
+    revise a floor this script guards (#5344).
+
+    The floor is what the guards compare against, so the run they judge cannot be the
+    run that moves it: `update_baseline` bootstraps an absent file and nothing else,
+    and this function is reached only from `--record-damage-floor`, which a person runs
+    after actually restoring the graph. That is why `event` and `event_date` are
+    required keyword arguments and are validated instead of defaulted — a floor whose
+    provenance is "a run wrote it" is the self-reference `corpus_shape.py` names as
+    #543's failure, and the point of the split is that a later reader can ask WHICH
+    event a count stands for. An absent `event` key therefore means "seeded by a run,
+    no restore recorded", which is a weaker claim and has to stay distinguishable.
+
+    `active_edges` keeps its meaning and path for `scripts/backup/backup-graph.sh`,
+    which exits 1 on a missing or non-positive value, so this writer refuses one too;
+    `recorded_at` stays because that script prints it beside the counts.
+    """
+    if active <= 0:
+        raise ValueError(
+            f"a damage floor must be a positive active-edge count, not {active}: "
+            "backup-graph.sh refuses on a non-positive one")
+    if not str(event).strip():
+        raise ValueError("a damage floor requires the restore event it records")
+    try:
+        dt.date.fromisoformat(str(event_date).strip())
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"a damage floor requires its event date as an ISO date (YYYY-MM-DD), "
+            f"got {event_date!r}") from exc
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "active_edges": int(active),
+        "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "event": str(event).strip(),
+        "event_date": str(event_date).strip(),
+    }, indent=2), encoding="utf-8")
+    return int(active)
+
+
 def update_baseline(active: int, path: Path | None = None) -> int:
-    """Record the largest active-edge count seen; returns the baseline in force."""
+    """Bootstrap an ABSENT floor, and never revise a positive one (#5344).
+
+    This is the fresh-install / lost-file recovery path and nothing else. #3221 made it
+    a max-ratchet on the apply path so that a reference which stopped being rewritten
+    could not drift below a growing store (it froze at 50,152 while six applies took
+    the store to 52,878). #5344 took the ratchet back out: a floor the guarded run
+    rewrites upward is not a reference but the run grading its own answer, and while it
+    was in force `active_edges` fell on 0 of 85 nightly readings, so the severe-loss
+    comparison in `degraded_reason` never had a fall to catch. What makes that branch
+    unidentifiable is the absence of any recorded loss here, not the ratchet alone —
+    but the ratchet guaranteed the ratio could only ever sit at or above 1.
+
+    Revising a floor that already holds a positive count is `record_damage_floor`'s
+    job, and it demands a named event and its date. A written floor therefore means one
+    of two things, and which one it is stays readable: a file with an `event` key was
+    recorded by a restore, one without it was seeded here. The bootstrap writes only
+    from a positive count, because a floor of 0 makes `backup-graph.sh` refuse every
+    backup with no route back.
+    """
     path = path or BASELINE_PATH
     current = load_baseline(path)
-    if active > current:
+    if current <= 0 and active > 0:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"active_edges": active,
                                     "recorded_at": dt.datetime.now(dt.timezone.utc).isoformat()}, indent=2))
@@ -1636,13 +1709,30 @@ def degraded_reason(active: int, baseline: int, fraction: float = DEGRADED_FRACT
                     baseline_path: "Path | None" = None) -> "str | None":
     """Why --apply must refuse, or None.
 
+    THREE TRIPS, AND THEY ARE NOT EQUALLY LOAD-BEARING.
+
+    TRIP 1 — `active <= 0`, the empty or unmeasurable store. This is the only branch
+    PROVEN to bite, and the only one that needs no floor file to do it: on 2026-09-22
+    the store held 0 active edges with `baseline_active_edges: 0` on disk, so TRIP 3's
+    comparison was `0 < 0 * 0.5` — false, and permissive by construction — while on
+    2026-09-03 the pre-guard bootstrap had made the comparison
+    `degraded_reason(active, active)`, which cannot fire whatever the fraction says.
+    TRIP 2 — `baseline <= 0` with `measured=False`, #2968's refusal of a comparison
+    that could not run. TRIP 3 — the coarse `DEGRADED_FRACTION` severe-loss limit,
+    which has never fired on real data and passes the one partial loss on record
+    (2026-08-22: 3,789 active edges against a 7,260 floor, ratio 0.5219; the 4,029
+    reading gives 0.5550). It is a backstop against a wiped store, not a control band,
+    so a `None` from this function means "no wipe and a readable floor", NOT "in
+    control" — the sensitive rung, a band on the nightly CHANGE of the count computed
+    from a frozen Phase-I window the run may read and never write, is owed on #5344.
+
     An empty store refuses whatever the baseline file says (#1557). Before this,
     the guard opened with `if baseline <= 0: return None`, so a missing or
     unparseable `graph-baseline.json` disarmed it for the whole run — and
-    `update_baseline` is max-only and bootstraps `baseline := active` three lines
-    before the guard is consulted, so `degraded_reason(active, active)` can never
-    fire and the freshly written floor is whatever the degraded count happened to
-    be. The 2026-09-22 apply is that shape on disk:
+    `update_baseline` was then max-only and bootstrapped `baseline := active` three
+    lines before the guard was consulted, so `degraded_reason(active, active)` can
+    never fire and the freshly written floor was whatever the degraded count happened
+    to be. The 2026-09-22 apply is that shape on disk:
     `entity-merges-applied-2026-09-22-20260922T204831Z.json` carries
     `baseline_active_edges: 0`, `safety.degraded_graph: "not degraded"`, 30 applied
     merges and `rewritten_edges: 0`, against a 77,824-byte store backup where the
@@ -1652,9 +1742,9 @@ def degraded_reason(active: int, baseline: int, fraction: float = DEGRADED_FRACT
     about the store, so it does not need the baseline file to be knowable.
 
     `measured` says whether a floor was on disk before this run wrote one, and it
-    is deliberately NOT inferred from `baseline <= 0`: `update_baseline` is max-only
-    and bootstraps an absent file to the current count, so a caller that read the
-    number AFTER writing it could not tell a measured floor from a self-reference.
+    is deliberately NOT inferred from `baseline <= 0`: `update_baseline` bootstraps an
+    absent file to the current count, so a caller that read the number AFTER writing
+    it could not tell a measured floor from a self-reference.
 
     #2968 changed what an unmeasured floor costs, and this is the ruling: an apply
     whose guard could not run REFUSES. `measured=False` over a store that holds edges
@@ -1678,6 +1768,9 @@ def degraded_reason(active: int, baseline: int, fraction: float = DEGRADED_FRACT
     window was worth closing: nobody is left in that loop to read the printed
     `guard unmeasured` note, which used to be the only signal.
     """
+    # TRIP 1 — the empty or unmeasurable store, kept as its own trip because it is the
+    # only branch proven to bite and the only one that needs no floor file: a count of
+    # zero is a fact about the store, not a comparison against a reference.
     if active <= 0:
         floor = ("and no baseline was on disk before this run, so there was no recorded "
                  "count to compare against either" if not measured else
@@ -1689,13 +1782,21 @@ def degraded_reason(active: int, baseline: int, fraction: float = DEGRADED_FRACT
                 f"fact dirs on 2026-09-22 while rewriting 0 edges, {floor}. Point --db at "
                 f"the real store and restore the graph, or pass --allow-degraded if you "
                 f"have reviewed the plan by hand.")
+    # TRIP 2 — the comparison itself is missing. Split in two by `measured`: a floor
+    # that says 0 is a statement, an absent one is not.
     if baseline <= 0:
         if measured:
             # A floor was measured and it says 0 — the file is there, it parses, and
             # the count is a statement about the store, not an absence (#1557, kept on
-            # purpose). `update_baseline` is max-only, so a recorded 0 can only mean the
-            # store was empty when the count was taken; refusing on it would strand a
-            # legitimate recovery behind a flag no unattended job passes.
+            # purpose). Since #5344 neither writer can produce it: `update_baseline`
+            # bootstraps only from a positive count and `record_damage_floor` refuses
+            # one, so a recorded 0 is a hand-edit or a file predating the freeze. The
+            # apply route never reaches this branch with `measured=True` either, because
+            # the caller's `baseline_measured` is `load_baseline(...) > 0` — so a file
+            # hand-set to 0 reads as unmeasured and the apply refuses on TRIP 2's other
+            # half. Reached only by a direct caller, and kept permissive: refusing here
+            # would strand a recovery behind a flag no unattended job passes. The
+            # hand-edit case is recorded as owed on #5344.
             return None
         # Nothing was measured and the store holds edges, so the comparison itself is
         # what is missing. An apply here runs on a store nothing has verified (#2968).
@@ -1712,6 +1813,10 @@ def degraded_reason(active: int, baseline: int, fraction: float = DEGRADED_FRACT
                 "the daily `backup-graph.sh` count or restore last night's copy, or "
                 "pass --allow-degraded to apply anyway — which is a decision about an "
                 "UNVERIFIED store, not a clean run.")
+    # TRIP 3 — the coarse severe-loss limit against the frozen damage floor. Backstop
+    # only: it passes the 2026-08-22 loss at 0.5219 and has never fired on real data, so
+    # falling through to `None` here is not a statement that the graph is in control
+    # (see the comment on DEGRADED_FRACTION and the band owed on #5344).
     if active < baseline * fraction:
         return (f"graph is degraded: {active:,} active edges is below {fraction:.0%} of the "
                 f"recorded baseline {baseline:,}. Every entity looks disconnected on a broken "
@@ -1980,7 +2085,35 @@ def main() -> int:
                          "transaction committed: replay only the dir_operations that report has "
                          "not journaled done, write no alias and no edge, and keep the original "
                          "run's (old_edge_id, new_edge_id) pairs so revert stays exact by id")
+    ap.add_argument("--record-damage-floor", type=int, metavar="ACTIVE_EDGES",
+                    help="record a damage floor after a named restore, with event provenance")
+    ap.add_argument("--floor-event", default=None,
+                    help="restore event name; required with --record-damage-floor")
+    ap.add_argument("--floor-event-date", default=None,
+                    help="YYYY-MM-DD restore event date; required with --record-damage-floor")
     args = ap.parse_args()
+
+    if args.record_damage_floor is not None:
+        if not args.floor_event or not args.floor_event_date:
+            ap.error("--record-damage-floor requires --floor-event and --floor-event-date")
+        # The path is the run's OUT_DIR expression, not the module constant, so the floor
+        # lands in the ONE file the guard reads. `--out-dir` overrides where that is, and a
+        # floor recorded beside a different out-dir would be a floor nothing compares
+        # against — the restore drill would report success while the next apply refused on
+        # the stale count.
+        floor_path = Path(args.out_dir) / "graph-baseline.json"
+        # A bad count or date is a usage error, not a traceback: this action is run by a
+        # person standing at the store after a restore, and what they need from a refusal
+        # is the shape of the argument that was wrong.
+        try:
+            recorded = record_damage_floor(args.record_damage_floor, floor_path,
+                                           event=args.floor_event,
+                                           event_date=args.floor_event_date)
+        except ValueError as exc:
+            ap.error(f"--record-damage-floor: {exc}")
+        print(f"Damage floor recorded: {floor_path} active_edges={recorded:,} "
+              f"(event={args.floor_event}, date={args.floor_event_date})")
+        return 0
 
     # An `--apply` that names no tiers is refused (#4197), HERE, before a store is
     # opened, a gate built, a plan written, an alias committed or a report saved:
@@ -2150,36 +2283,13 @@ def main() -> int:
         print(f"\nREFUSING --apply: {reason}")
         return 3
 
-    # Past the decision, and only there, the floor moves (#2968 put the bootstrap
-    # here; #3221 restored the ratchet the move silently dropped). A refusal returned
-    # above and wrote nothing, so a night whose store is in trouble leaves the floor as
-    # it found it instead of lowering it — and a dry-run never reaches this line
-    # either, which is what keeps a read-only invocation read-only (rule 1). Two routes
-    # meet on one call:
-    #
-    #   * an unmeasured run seeds the floor it could not read (#2968). An apply the
-    #     operator chose to --allow-degraded DOES seed it: that count is an accepted
-    #     one, and leaving the file absent would make every following night refuse with
-    #     no route back, which is the permanent-refusal state #1395 recorded.
-    #   * a measured run RATCHETS it up to this run's count (#3221). Wrapping the call
-    #     in `if not baseline_measured:` took the ratchet out of every run that READ a
-    #     floor — which is every nightly #48 apply — and left `graph-baseline.json` at
-    #     its first bootstrap while the store grew behind it: frozen at 50,152 across
-    #     six applies whose own counts climbed to 52,878, so the trip point shared by
-    #     this guard, `backup-graph.sh` and `knowledge-health-report.py` sat 27,802
-    #     edges below the store and drifted further with every edge added.
-    #
-    # `update_baseline` is max-only, so the call can only ever RAISE the file, and what
-    # it writes is `len(active_edges)` — the store's count read before this run applied
-    # anything, which is the same number the guard just compared (#1557's
-    # measure-before-write order: a leak keeps the higher floor instead of meeting the
-    # damage). `baseline` is deliberately not reassigned on the measured route, so the
-    # report's `baseline_active_edges` keeps naming the floor the guard actually
-    # compared against, stale included — that field is the only place a reader can see
-    # the reference stop ageing.
-    ratcheted = update_baseline(len(active_edges), baseline_path)
+    # A refusal returned above wrote nothing. After the decision, only an unmeasured
+    # recovery may bootstrap an absent floor; an ordinary apply NEVER revises an
+    # existing positive damage floor (#5344). In particular the #3221 measured ratchet
+    # is gone: the store must never rewrite the reference it is about to be judged by.
+    # A real restore records its event and date through `record_damage_floor` instead.
     if not baseline_measured:
-        baseline = ratcheted
+        baseline = update_baseline(len(active_edges), baseline_path)
 
     # Apply. One stamp per run: the report's name, the store backup it takes, and the
     # `timestamp` field a `--resume` reads back all carry the plan emit's value, so no

@@ -83,6 +83,16 @@ APPLY_CMD = "`--apply --tiers CASE,PUNCT`"
 #: `DEAD_DRY_RUN` is the pre-#3221 shape of the read-only bound: it names the seed and
 #: says nothing about a floor the dry-run *read*, which is the half that has to be on the
 #: page now the apply path is the one that raises.
+#: What #3221 put in rule 3 and #5344 took out, in one sentence, as the splice material
+#: for `_floor_move_sentence`. It is not "wrong" in the sense the two constants above are:
+#: it described the code exactly as it stood from #3221 to #5344. It is the sentence the
+#: predicate must keep REJECTING, because a rule that lets the guarded run raise its own
+#: reference is the self-reference the rest of this rule exists to prevent, and the freeze
+#: only survives as long as somebody still refuses to write that sentence back.
+DEAD_RATCHET_LIVES = ("The apply path ratchets the floor up to that run's pre-apply "
+                      "active-edge count, and an unmeasured apply bootstraps the file at "
+                      "that same place.")
+
 DEAD_BOOTSTRAP_SENTENCE = "A floor is bootstrapped only by a run that went on to apply"
 DEAD_SELF_HEAL = ("(b) `update_baseline` is max-only, so a slow leak never trips it, "
                   "which is also what self-heals a refused backup within one nightly sweep")
@@ -337,22 +347,24 @@ def _rule3(text: str) -> str:
     return _rule_block(_section(text, RULES_SECTION), "3.")
 
 
-def _ratchet_sentence(block: str) -> str | None:
-    """The one sentence stating where the floor may move, and to which count.
+def _floor_move_sentence(block: str) -> str | None:
+    """The one sentence stating which run may move the floor, and which may not.
 
-    Four requirements because the sentence has to be the rule and not the story of the
-    bug: the floor moves on an APPLY that got past the guard's DECISION (not "a run that
-    went on to apply", which after #2968 described a bootstrap and nothing else); it moves
-    by RATCHET; it moves to the store's count BEFORE the apply, which is #1557's
-    measure-before-write order; and the block's own explanatory sentence about what #2968
-    broke — which mentions a ratchet, an apply and a decision — carries no `pre-apply`, so
-    only the normative sentence clears this.
+    Three requirements, and the middle one is what #5344 changed. The sentence has to name
+    the writer (`update_baseline`, or the apply path), because that is what #3221 added the
+    predicate for; it has to say that writer does NOT revise a floor already there
+    ("never revises", "frozen", "freeze"), because since #5344 that IS the rule and the
+    old form — a ratchet to the run's pre-apply count — is the self-reference this rule has
+    always been against; and it has to name the one route that may move it,
+    `--record-damage-floor`, because a freeze with no way out strands every real recovery
+    behind `--allow-degraded`. A sentence about the ratchet's HISTORY mentions the writer
+    and a ratchet and still fails this, which is the point: the rule is the sentence with
+    the freeze and the named route in it, not the paragraph explaining the supersession.
     """
     for s in _sentences(block):
-        if (re.search(r"\bratchet", s, re.I)
-                and re.search(r"\bappl(?:y|ies)\b", s, re.I)
-                and re.search(r"\bdecision\b|\brefus", s, re.I)
-                and re.search(r"pre-apply|before[^\n]{0,40}appl", s, re.I)):
+        if (re.search(r"update_baseline|apply path|\bappl(?:y|ies)\b", s, re.I)
+                and re.search(r"never revis|never raise|never move|frozen|freeze", s, re.I)
+                and re.search(r"record[-_]damage[-_]floor", s, re.I)):
             return s
     return None
 
@@ -395,27 +407,39 @@ def _defined_nodes() -> set[str]:
 
     The #3221 review-log entry pins nodes in BOTH files — the behaviour in the sweep's own
     suite, the prose here — so its citations can only resolve against both, where #2641's
-    entry was deliberately held to this module alone.
+    entry was deliberately held to this module alone. #5344 added the third: its damage
+    floor lives in `_pipeline/memory-graph/graph-baseline.json`, which
+    `scripts/backup/backup-graph.sh` also reads and refuses on, so clause 5's pin is a
+    node in `tests/test_backup_graph.py` and a citation to it can only resolve here.
+    Widening the SET of files a citation may name costs the check nothing — a name still
+    has to be defined in one of them, so a renamed or deleted node stays a dead cite.
     """
     names: set[str] = set()
-    for f in (Path(__file__), ROOT / "tests" / "test_entity_sweep.py"):
+    for f in (Path(__file__), ROOT / "tests" / "test_entity_sweep.py",
+              ROOT / "tests" / "test_backup_graph.py"):
         for n in ast.walk(ast.parse(f.read_text())):
             if isinstance(n, ast.FunctionDef) and n.name.startswith("test_"):
                 names.add(n.name)
     return names
 
 
-def test_rule_3_names_where_the_ratchet_lives_and_what_re_heals_a_refused_backup():
-    """Clause 5 of #3221: rule 3 has to say which run may move the floor, and which run
-    re-arms a backup — the two things its old sentences left a reader to guess.
+def test_rule_3_names_which_run_may_move_the_floor_and_what_re_heals_a_refused_backup():
+    """Rule 3 has to say which run may move the floor, and which run re-arms a backup —
+    the two things #3221 clause 5 added a predicate for, on the understanding that the
+    answer would one day change and the predicate would change with it.
 
-    The three dead sentences above are asserted absent, then each live replacement is
-    located, then each is spliced back out and re-graded against its own predicate, so a
-    node that only ever sees the current bytes cannot pass by accident of phrasing.
-    Rule 3's (c) — the floor is written by a job in the family that reads it, which is
-    Deliverable 3's independent-reference ask — is re-checked rather than rewritten: the
-    ratchet is more reasons for that complaint, not fewer, and (c) is the sentence a
-    reader needs to still be there after the paragraph around it moved.
+    #5344 is that day, and the change is in the open: clause 5's first predicate looked
+    for a sentence in which the apply RATCHETS the floor to the store's pre-apply count,
+    and the diff that froze the floor rewrote both the sentence and the predicate in the
+    same commit, so the check now demands the freeze plus the one named route out. The
+    splice below splices back #3221's own wording and expects a rejection, which is the
+    difference between a predicate that tracks the rule and one that merely likes the
+    current bytes.
+
+    The three dead sentences above stay asserted absent, the dry-run and self-heal
+    predicates are untouched because #5344 changed neither bound, and rule 3's (c) — the
+    floor's SEED is written by a job in the family that reads it — is re-checked in its
+    narrowed form, because the freeze is exactly what narrowed it.
     """
     text = _text()
     block = _rule3(text)
@@ -425,13 +449,15 @@ def test_rule_3_names_where_the_ratchet_lives_and_what_re_heals_a_refused_backup
             f"it stayed true while the mechanism it described went missing, and it is "
             f"why nobody noticed the floor had stopped moving")
 
-    ratchet = _ratchet_sentence(block)
-    assert ratchet is not None, (
-        "rule 3 never states, in one sentence, that the floor RATCHETS on an apply that "
-        "got past the guard decision to the store's PRE-apply count. Without it, "
-        "'where does the reference come from' has no answer on the page — which is how "
-        "the floor sat at 50,152 while the store grew to 52,878 and three guards kept "
-        "trip-pointing off it")
+    move = _floor_move_sentence(block)
+    assert move is not None, (
+        "rule 3 never states, in one sentence, that the apply path never revises a floor "
+        "already there and that `--record-damage-floor` is the only route that may. "
+        "'Where does the reference come from' has to have one answer on the page: before "
+        "#5344 it was the ratchet, and the answer now is a frozen floor with a named way "
+        "out — a freeze with no way out strands every real recovery behind "
+        "`--allow-degraded`, and a rule that omits the apply's own bound invites the "
+        "sentence back")
     dry_run = _dry_run_sentence(block)
     assert dry_run is not None, (
         "rule 3 never says the dry-run bootstraps a floor it could not read and NEVER "
@@ -448,16 +474,36 @@ def test_rule_3_names_where_the_ratchet_lives_and_what_re_heals_a_refused_backup
         "claim it is replacing: " + self_heal[:120])
     assert re.search(r"\(c\)[\s\S]{0,240}?written by a job in the family that\s+reads it",
                      block, re.I), (
-        "rule 3's (c) is gone or reworded past recognition. The ratchet gives that "
-        "complaint MORE weight, not less — the job that gates on the reference now also "
-        "raises it — so (c) has to survive the paragraph around it")
+        "rule 3's (c) is gone or reworded past recognition. It narrowed when #5344 froze "
+        "the floor — the job in the family now writes only the SEED, and a revision has to "
+        "name a restore event — but narrowed is not deleted, and a reader who does not "
+        "know the seed is still self-written will not ask the question (c) exists to keep "
+        "askable")
 
     # Each predicate must reject the wording it replaced, one at a time.
-    no_ratchet = block.replace(ratchet, DEAD_BOOTSTRAP_SENTENCE + ".", 1)
-    assert DEAD_BOOTSTRAP_SENTENCE in no_ratchet, "the splice did not take — nothing tested"
-    assert _ratchet_sentence(no_ratchet) is None, (
-        "the ratchet predicate passed the pre-#3221 sentence, so it is not checking for "
-        "a floor that moves on a passed decision")
+
+    # (1) #3221's own normative sentence, spliced back in verbatim. It was true of the
+    # code from #3221 to #5344 and it is what this predicate now refuses: a floor the
+    # guarded apply raises is the run grading its own answer.
+    no_move = block.replace(move, DEAD_RATCHET_LIVES, 1)
+    assert DEAD_RATCHET_LIVES in no_move, "the splice did not take — nothing tested"
+    assert _floor_move_sentence(no_move) is None, (
+        "the floor-move predicate passed #3221's ratchet sentence, so it is not checking "
+        "for a frozen floor — the supersession is the claim, not the phrasing")
+
+    # (2) The same sentence with only its named route stripped: still asserts the freeze,
+    # and still strands a restore behind `--allow-degraded`, so it is not the rule either.
+    no_route = move.replace("--record-damage-floor", "a later command", 1)
+    assert "--record-damage-floor" not in no_route, "the splice did not take"
+    assert _floor_move_sentence(block.replace(move, no_route, 1)) is None, (
+        "the predicate passed a sentence that freezes the floor without naming the one "
+        "route that may move it, so it is not checking for the way out")
+
+    no_bootstrap = block.replace(move, DEAD_BOOTSTRAP_SENTENCE + ".", 1)
+    assert DEAD_BOOTSTRAP_SENTENCE in no_bootstrap, "the splice did not take — nothing tested"
+    assert _floor_move_sentence(no_bootstrap) is None, (
+        "the floor-move predicate passed the pre-#3221 bootstrap-only sentence, so it is "
+        "not checking which writer the rule is about")
 
     no_dry_run = block.replace(dry_run, DEAD_DRY_RUN + ".", 1)
     assert DEAD_DRY_RUN in no_dry_run, "the splice did not take — nothing tested"
@@ -472,46 +518,109 @@ def test_rule_3_names_where_the_ratchet_lives_and_what_re_heals_a_refused_backup
         "run re-seeds an absent floor")
 
 
-def test_review_log_names_3221_and_where_the_ratchet_moved():
-    """The section's own form: a dated bullet naming what was stale, ending `Pinned by …`
-    with the nodes that hold it. #3221 corrected rule 3 in a paragraph an operator reads
-    before deciding whether a nightly write into `kg.sqlite` needs watching, and a
-    correction with no entry is one the next review pass re-litigates.
+def _entry_naming(tag: str, dated: str) -> str | None:
+    """The entry for `tag`, selected by its own date prefix.
 
-    The entry also has to carry the measured pair — 50,152 frozen against 52,878 of
-    store — because that is what makes it a record rather than a paraphrase of the rule,
-    and its citations have to resolve across both test files it pins.
+    The date is not decoration: the two entries name each other (#5344 cites the ratchet
+    it superseded, #3221's header carries the parenthetical naming the item that superseded
+    it), so a lookup on the tag alone returns whichever entry the section happens to list
+    first and each node would silently grade the other item's prose.
     """
-    entry = next((e for e in _review_entries(_section(_text(), REVIEW_SECTION))
-                  if "#3221" in e), None)
-    assert entry is not None, (
-        "§Review log has no entry for #3221, so nothing records that rule 3's floor "
-        "sentence was corrected here rather than left as a true-but-empty claim")
-    assert entry.startswith("- **2026-10-24"), (
-        "the #3221 entry must carry the date the correction was made, the way every "
-        "other entry in this section does: " + entry[:40])
-    for site in ("rule 3", "dry-run", "max-only"):
-        assert site in entry.lower(), (
-            f"the entry names #3221 but never the {site} — the entry exists to say "
-            "which sentence moved and to which mechanism")
-    for figure in ("50,152", "52,878"):
-        assert figure in entry, (
-            f"the entry does not carry the measured {figure}; without the frozen floor "
-            "beside the store's own count it restates the rule instead of recording what "
-            "the rule failed to catch")
+    return next((e for e in _review_entries(_section(_text(), REVIEW_SECTION))
+                 if tag in e and e.startswith(f"- **{dated}")), None)
+
+
+def _check_entry_form(entry: str, tag: str) -> set[str]:
+    """The section's own form, applied to any entry: a date, a `Pinned by …` line, and
+    citations that resolve to nodes that actually exist.
+
+    A pin to a renamed node is the failure this whole check exists for and it is easy to
+    introduce from the OTHER side: the diff that renames a test to say something new
+    leaves every earlier entry citing the old name, and the entry that still reads as a
+    dated, `Pinned by`-ending record is then the most trustworthy-looking dead cite in the
+    file. So the citation set is returned rather than ignored, and it is checked against
+    every file that defines a pin (`_defined_nodes`), not only this one.
+    """
     assert "Pinned by" in entry, (
-        "the entry does not follow the section's `Pinned by …` form, so it reads as a "
-        "claim rather than a checked one")
+        f"the {tag} entry does not follow the section's `Pinned by …` form, so it reads "
+        "as a claim rather than a checked one")
     cited = set(re.findall(r"::(test_\w+)", entry))
-    assert cited, "the entry cites no test node by name, so its pin cannot resolve"
-    assert "tests/test_kg_doc_claims.py" in entry and "tests/test_entity_sweep.py" in entry, (
-        "the entry pins only one file; the behaviour and the prose are pinned in two, and "
-        "a reader needs to find both")
+    assert cited, f"the {tag} entry cites no test node by name, so its pin cannot resolve"
     missing = cited - _defined_nodes()
     assert not missing, (
-        f"the entry pins {sorted(missing)}, which neither test file defines — a pin to a "
-        "node that does not exist is worse than no pin, because it closes the report "
+        f"the {tag} entry pins {sorted(missing)}, which no test file defines — a pin to "
+        "a node that does not exist is worse than no pin, because it closes the report "
         "that would have found the gap")
+    return cited
+
+
+def test_review_log_names_5344_and_the_frozen_floor():
+    """The #5344 entry has to record the supersession as a measurement, not as a diff.
+
+    What makes it a record rather than a paraphrase of the new rule: the blind spot that
+    motivated it (the one loss on record passes the coarse fraction at 0.5219), the fact
+    that the sensitive rung is NOT built here and what it will have to say
+    (`PHASE_I_WINDOW_ABSENT`, ±k sigma with the ARL measured on the window), and pins that
+    resolve into the two files the mechanism is actually tested in — the sweep's own suite
+    and the backup suite, since `backup-graph.sh` reads the same file.
+    """
+    entry = _entry_naming("#5344", "2026-12-21")
+    assert entry is not None, (
+        "§Review log has no #5344 entry dated 2026-12-21, so nothing records that the "
+        "floor was frozen here rather than re-tuned")
+    # Whitespace-normalised, because this file wraps at ~80 columns: a required phrase
+    # that happens to straddle a line break is present, not omitted, and the only thing a
+    # raw substring check would then be teaching is where to put the newlines.
+    flat = " ".join(entry.lower().split())
+    for site in ("ordinary measured", "existing positive damage floor",
+                 "--record-damage-floor", "severe-loss", "active_edges",
+                 # The reason the freeze happened instead of a re-tune, in its measured
+                 # form: the shipped fraction passes the only partial loss on record.
+                 "0.5219", "7,260", "3,789",
+                 # And what this round deliberately did NOT build, so that a later reader
+                 # cannot mistake the frozen floor for a control chart.
+                 "phase_i_window_absent", "owed"):
+        assert site in flat, f"the #5344 entry omits {site}"
+    assert "tests/test_entity_sweep.py" in entry and "tests/test_backup_graph.py" in entry, (
+        "the #5344 entry pins only one file; the freeze is tested in the sweep's suite and "
+        "clause 5's contract in the backup suite, and a reader needs to find both")
+    _check_entry_form(entry, "#5344")
+
+
+def test_review_log_keeps_3221_as_a_superseded_entry():
+    """#3221's entry survives as history, in the past tense, with pins that still resolve.
+
+    The round that superseded it rewrote BOTH review-log nodes in this file, and the easy
+    way through that is to delete the older check — which is how a superseded entry ends
+    up keeping `The apply path now ratchets the floor` as live prose (it did, in the first
+    draft of #5344: `grep -c "now ratchets"` found it twice, one of them the sentence
+    itself) and citing two nodes the same diff renamed
+    (`..._ratchets_the_floor_to_its_pre_apply_count`,
+    `test_rule_3_names_where_the_ratchet_lives_...`). So this node re-pins, on the entry
+    that #5344 did NOT replace: it stays dated 2026-10-24, it keeps the measured pair that
+    makes it a record (50,152 frozen under a store that reached 52,878), it names the
+    supersession, and its `Pinned by` list resolves against the current tree — the only
+    way a rename in one entry stops being a dead cite in another.
+    """
+    entry = _entry_naming("#3221", "2026-10-24")
+    assert entry is not None, (
+        "§Review log has no #3221 entry dated 2026-10-24. Superseding a rule is not "
+        "deleting its record: the entry is what tells a reader why the floor used to move")
+    flat = " ".join(entry.lower().split())
+    assert "superseded" in flat and ("historical" in flat or "past tense" in flat), (
+        "the #3221 entry does not say it was superseded, so a reader who lands mid-paragraph "
+        "gets a rule that no longer exists")
+    for figure in ("50,152", "52,878"):
+        assert figure in entry, (
+            f"the entry dropped the measured {figure}; without the frozen floor beside the "
+            "store's own count it restates the rule instead of recording what it missed")
+    # The phrase may appear exactly once, and only as the quoted sentence being retracted.
+    assert entry.count("now ratchets") == 1, (
+        "'now ratchets' appears as more than the single quoted retraction, so the entry "
+        "asserts the ratchet in its own voice")
+    assert 'its "apply path now ratchets" sentence' in entry, (
+        "the one surviving 'now ratchets' is not the quoted retraction")
+    _check_entry_form(entry, "#3221")
 
 
 # ── #3354: who types the edge #51 lands, and in which document ────────────────────

@@ -1474,7 +1474,12 @@ armed.
 The script takes a consistent SQLite backup plus a JSON export and keeps 30
 days under `_pipeline/backups/daily/`. It **refuses** — non-zero, previous
 snapshots untouched — when the store will not open or when active edges have
-fallen below half of `_pipeline/memory-graph/graph-baseline.json`. A snapshot
+fallen below half of the damage floor in
+`_pipeline/memory-graph/graph-baseline.json`. Since #5344 that floor is frozen against
+the sweep it guards — an ordinary apply never revises it, only the named
+`--record-damage-floor` action does, which records the restore event and its date beside
+the count — so the number the backup is compared with is never simply the count of the
+last run that succeeded. A snapshot
 taken after a wipe is worse than none: it rotates the last good one out of the
 window and records the damage as normal.
 

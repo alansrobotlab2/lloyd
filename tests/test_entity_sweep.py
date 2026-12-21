@@ -188,6 +188,17 @@ def test_is_alias_noise_rule():
 
 def test_degraded_reason():
     assert ers.degraded_reason(2, 7260) is not None
+    # This line pins the coarse guard's KNOWN BLIND SPOT, not a calibrated limit
+    # (#5344). 3,789 is the disk-verified active-edge count the store was rebuilt to
+    # after the 2026-08-22 destruction (`memory/vault-maintenance/
+    # vault-maintenance-2026-09-03.md`: "6,368 edges total, 3,789 active"), against the
+    # 7,260 floor of the day before — ratio 0.5219, above DEGRADED_FRACTION, so the
+    # severe-loss trip PASSES the only partial loss on record. (The 4,029 figure in
+    # `knowledge/ai/2026-08-22-entity-graph-incident.md` gives 0.5550 and passes too.)
+    # Do not "fix" this by re-tuning the fraction: `active_edges` fell on 0 of the 85
+    # nightly readings 2026-09-23..2026-12-20, so every value in (0, 1) fits every
+    # observation ever taken here and the number is unidentifiable, which is exactly why
+    # the sensitive rung is a band on the nightly CHANGE, owed on #5344.
     assert ers.degraded_reason(3789, 7260) is None
     # #1557 replaced `assert ers.degraded_reason(5, 0) is None  # no baseline yet →
     # nothing to compare`. That assertion pinned the hole: with `baseline <= 0`
@@ -208,9 +219,10 @@ def test_degraded_reason():
     # ...until #2968 closed this line, and the two halves are now named rather than
     # defaulted. `degraded_reason(5, 0)` reads the signature's DEFAULT `measured=True`,
     # and a MEASURED floor of 0 keeps #1557's answer: the file is there, it parses, the
-    # count is a statement about the store rather than an absence, and since
-    # `update_baseline` is max-only a recorded 0 can only mean the store was empty when
-    # the count was taken. What changed is the half that default cannot reach: with no
+    # count is a statement about the store rather than an absence. Since #5344 neither
+    # writer can produce that 0 — the bootstrap needs a positive count and
+    # `record_damage_floor` refuses one — so a recorded 0 now means a hand-edit or a
+    # file that predates the freeze. What changed is the half that default cannot reach: with no
     # measured floor the COMPARISON is missing, and an apply on a store its own guard
     # could not verify is the 2026-09-22 shape. Both classes are pinned by name because
     # that default is the one way left to disarm the guard by forgetting an argument —
@@ -243,11 +255,139 @@ def test_safety_record_labels_an_unmeasured_guard_apart_from_a_clean_one():
                                  active_edges=0, measured=False)
     assert bypassed["degraded_graph"] == "bypassed: --allow-degraded"
 
-def test_update_baseline_keeps_the_max(tmp_path):
+def test_update_baseline_bootstraps_an_absent_floor_and_never_revises_one(tmp_path):
+    """#5344 clause 1's mechanism at the writer itself: the floor is frozen once written.
+
+    #3221 made this function a max-ratchet so a reference that stopped being rewritten
+    could not drift below a growing store; #5344 took the ratchet out, because the run
+    that is judged by the floor must not be the run that moves it. The first two
+    assertions are #3221's own (an absent file gets seeded, a lower count never lowers
+    it); the third is the new half — a count ABOVE the floor leaves the file untouched,
+    which is what a nightly apply that reads its own store now does to it, which is
+    nothing. The fourth says a seeded floor carries no `event` key, so a reader can tell
+    a seed from a restore, which is the ruling owed on #5344.
+    """
     p = tmp_path / "b.json"
-    assert ers.update_baseline(100, p) == 100
+    assert ers.update_baseline(100, p) == 100, "an absent floor must still bootstrap"
+    seeded = p.read_bytes()
+    assert "event" not in json.loads(seeded), \
+        "a seed that reads like a restore destroys the seed/restore distinction"
     assert ers.update_baseline(50, p) == 100
     assert ers.load_baseline(p) == 100
+    assert ers.update_baseline(5_000, p) == 100, \
+        ("the floor ratcheted up to 5,000, so the guarded run rewrote its own reference "
+         "(#3221's ratchet, superseded by #5344)")
+    assert p.read_bytes() == seeded, "the file changed even though the count did not"
+    assert ers.update_baseline(0, tmp_path / "empty.json") == 0, \
+        ("a bootstrap from a 0-edge store would write a floor backup-graph.sh refuses "
+         "with no route back")
+    assert not (tmp_path / "empty.json").exists()
+
+
+def test_damage_floor_writer_requires_restore_event_and_date(tmp_path):
+    """#5344 clause 2: only a named restore event may write, or revise, a damage floor.
+
+    The provenance is the clause, so the rejections are as load-bearing as the write:
+    an event that defaults to the run's own clock, or a date that is free text, leaves a
+    floor that reads as restore-backed without a restore behind it. The last two
+    assertions check that this writer CAN revise a positive floor — it is the one route
+    that may, and a freeze that also froze the restore route would strand every real
+    recovery behind `--allow-degraded`.
+    """
+    path = tmp_path / "graph-baseline.json"
+    with pytest.raises(TypeError):
+        ers.record_damage_floor(2, path)                       # event/date are required
+    with pytest.raises(ValueError, match="restore event"):
+        ers.record_damage_floor(2, path, event="   ", event_date="2026-12-21")
+    with pytest.raises(ValueError, match="ISO date"):
+        ers.record_damage_floor(2, path, event="restore-drill", event_date="yesterday")
+    with pytest.raises(ValueError, match="backup-graph.sh"):
+        ers.record_damage_floor(0, path, event="restore-drill", event_date="2026-12-21")
+    assert not path.exists(), "a rejected write left a floor on disk"
+
+    assert ers.record_damage_floor(
+        7260, path, event="restore-drill-2026-12-21",
+        event_date="2026-12-21") == 7260
+    written = json.loads(path.read_text())
+    assert written["active_edges"] == 7260
+    assert written["event"] == "restore-drill-2026-12-21"
+    assert written["event_date"] == "2026-12-21"
+    # `backup-graph.sh` prints this key beside its counts, so the writer keeps it.
+    dt.datetime.fromisoformat(written["recorded_at"])
+
+    # The named action is the exception to the freeze: a seeded positive floor moves
+    # for a restore, and the seed's provenance is replaced by the event's.
+    seeded = tmp_path / "seeded.json"
+    assert ers.update_baseline(76_100, seeded) == 76_100
+    assert ers.record_damage_floor(3_789, seeded, event="re-derivation-2026-09-03",
+                                   event_date="2026-09-03") == 3_789
+    assert ers.load_baseline(seeded) == 3_789
+
+
+def test_recording_a_floor_from_the_cli_writes_the_file_the_guard_reads(tmp_path):
+    """#5344 clause 2 across the process boundary: `--record-damage-floor` lands where
+    `--apply` looks, and a bad date is a usage error rather than a floor.
+
+    This is the seam the function-level node cannot see. The guard opens
+    `<out-dir>/graph-baseline.json` while the module's own `BASELINE_PATH` is derived
+    from the default out-dir, so an action that wrote the constant would record a floor
+    into a file nothing compares against whenever `--out-dir` is overridden — which is
+    every test here and every off-default run a person makes while repairing a store. A
+    drill that silently recorded into the wrong file is worse than no drill. So the
+    middle block runs `--apply` over the fixture store against the file the CLI just
+    wrote, and the run has to refuse on 7,260 — proof the two commands agree on one path.
+
+    The loop at the end is the two usage refusals: no event named, and a count of 0. Both
+    exit 2 with argparse's usage error and neither may disturb the standing floor.
+    """
+    out = tmp_path / "out"; out.mkdir()
+    floor = out / "graph-baseline.json"
+    root, db = _tree(tmp_path)
+
+    def cli(*extra):
+        return subprocess.run(
+            [sys.executable, str(SWEEP), "--out-dir", str(out), *extra],
+            capture_output=True, text=True, timeout=120)
+
+    r = cli("--record-damage-floor", "7260",
+            "--floor-event", "restore-drill-2026-12-21",
+            "--floor-event-date", "2026-12-21")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Damage floor recorded" in r.stdout, r.stdout
+    assert floor.exists(), (
+        "the floor landed somewhere other than the out-dir the guard reads:\n" + r.stdout)
+    written = json.loads(floor.read_text())
+    assert written["active_edges"] == 7260
+    assert written["event"] == "restore-drill-2026-12-21"
+    assert written["event_date"] == "2026-12-21"
+
+    # A recorded floor of 7,260 is what the NEXT apply compares against — the drill's
+    # number is the reference, not the store's own count at that moment. This is the leg
+    # that closes the boundary: `--apply` has to open the file `--record-damage-floor`
+    # wrote and refuse on the fixture's 2 active edges against it. `_run` supplies the
+    # flags that make it a real guarded apply (`--facts-dir`, `--db`, `--out-dir`,
+    # `--no-gate`, `--tiers CASE,PUNCT`) and `floor=None` leaves the CLI's bytes alone
+    # instead of re-seeding them. An earlier draft passed `--store`, a flag this script
+    # does not define, so argparse exited 2 on a usage error and the leg cleared on
+    # `returncode != 0` without ever reaching the guard — the vacuous-guard shape this
+    # item exists to remove, reproduced inside its own test.
+    r = _run(root, db, out, "--apply", floor=None)
+    got = r.stdout + r.stderr
+    assert r.returncode == 3, f"a 2-edge store passed the 7,260 floor the CLI recorded:\n{got}"
+    assert "REFUSING --apply" in got, got
+    assert "recorded baseline 7,260" in got, (
+        "the refusal did not name the floor the CLI had just written, so the two "
+        "commands are not reading one file:\n" + got)
+    assert (root / "vllm").exists(), "the refused apply moved fact dirs"
+
+    for bad, why in ((("--record-damage-floor", "7260"), "no event named"),
+                     (("--record-damage-floor", "0", "--floor-event", "drill",
+                       "--floor-event-date", "2026-12-21"), "a zero count")):
+        bad_run = cli(*bad)
+        assert bad_run.returncode == 2, f"{why}: exit {bad_run.returncode}\n{bad_run.stderr}"
+        assert "--record-damage-floor" in bad_run.stderr, f"{why}: {bad_run.stderr}"
+        assert json.loads(floor.read_text())["active_edges"] == 7260, (
+            f"{why}: the rejected call overwrote the standing floor")
 
 
 # ── end to end on a temp tree ────────────────────────────────────────────────
@@ -322,12 +462,12 @@ def _run(root, db, out, *extra, floor="auto", tiers="CASE,PUNCT"):
     which is the argv #4197 refuses; another set exercises a tier restriction directly.
 
     `"auto"` (the default for `floor`) seeds the floor with THIS store's own live count when the file
-    is not already there. That is what a healthy previous night leaves behind —
-    `update_baseline` is max-only and, since #3221, runs again on every apply that gets
-    past its guard, so a store that has not lost edges sits exactly at its floor. On the
-    live tree it did NOT between #2968 and #3221: a nightly apply read the floor and
-    never raised one, so a real floor can legitimately sit BELOW the store it guards —
-    which is why a node states the floor it wants instead of inferring it from the
+    is not already there. That is what the first night on a fresh install leaves behind:
+    `update_baseline` bootstraps an absent file at the count it just read. It does NOT
+    track the store any more — #3221 put a max-ratchet on every apply past the guard and
+    #5344 took it off — so a floor that predates growth legitimately sits BELOW the store
+    it guards, and a floor seeded at the store's count sits at it only until the store
+    moves. That is why a node states the floor it wants instead of inferring it from the
     counts. Seeding is also why the apply fixtures already in this file are untouched by
     #2968 instead of every one of them refusing on a file none of them ever wrote. It is NOT
     `--allow-degraded`: the guard still runs, so a fixture that goes on to DELETE edges
@@ -577,31 +717,12 @@ def test_an_unmeasured_apply_bootstraps_the_floor_only_once_it_applied(tmp_path)
     assert json.loads(floor.read_text())["active_edges"] == _live_edges(db) == 1, \
         "the dry-run no longer seeds the floor, which removes the fresh-install route"
 
-def test_a_measured_apply_above_its_floor_ratchets_the_floor_to_its_pre_apply_count(tmp_path):
-    """#3221 clause 1: the max-ratchet is back on the MEASURED path.
+def test_a_measured_apply_above_its_floor_leaves_the_floor_byte_identical(tmp_path):
+    """#5344 clause 1: an ordinary apply never revises the damage floor upward.
 
-    #2968 moved the bootstrap below the guard decision and wrapped it in `if not
-    baseline_measured:`, which silently took the ratchet out of every run that READ a
-    floor — i.e. every nightly #48 apply. On disk that is
-    `~/lloyd-data/_pipeline/memory-graph/graph-baseline.json` frozen at
-    `{"active_edges": 50152, "recorded_at": "2026-10-17T15:19:37.561400+00:00"}`
-    across the six applies that followed, whose `safety.active_edges` climbed 50,650 →
-    52,878 with `baseline_active_edges: 50152` on every one. Three consumers trip off
-    that one file — this guard, `backup-graph.sh`'s `THRESHOLD=$((BASE / 2))`, and
-    `knowledge-health-report.py`'s `baseline * 0.5` — so at that frozen floor the shared
-    trip point sat at 25,076 under a 52,878-edge store, and every edge added widened it.
-
-    The fixture is that state in miniature: a floor BELOW the store's own count, which
-    is what a ratcheting nightly run leaves behind and what a frozen one is stuck in.
-    Two assertions carry the clause:
-
-    * the floor rises to THIS run's count and `recorded_at` moves off the seed's fixed
-      2026-01-01 stamp — a stamp that never ages is the visible signature of the bug;
-    * it rises to the PRE-apply count. The apply aliases `vllm`→`vLLM`, which retires
-      one of the fixture's two edges, so the store holds 1 active edge when the run is
-      over and the floor holds 2. A ratchet reading the post-apply store would write 1,
-      which is not the count the guard compared (#1557's measure-before-write order),
-      and this node fails.
+    This supersedes the former max-ratchet assertion by name. The store starts above
+    the seeded floor and the apply retires an edge, but the guard's reference must be
+    byte-for-byte identical afterward, including its original event/date provenance.
     """
     root, db = _tree(tmp_path); out = tmp_path / "out"; out.mkdir()
     live = _live_edges(db)
@@ -613,50 +734,36 @@ def test_a_measured_apply_above_its_floor_ratchets_the_floor_to_its_pre_apply_co
     got = r.stdout + r.stderr
     assert r.returncode == 0, f"an apply holding more edges than its floor refused:\n{got}"
     assert "guard unmeasured" not in got, "a readable floor must read as measured"
-
-    floor = json.loads((out / "graph-baseline.json").read_text())
-    assert floor["active_edges"] == live == 2, (
-        f"the floor stayed at {floor['active_edges']}, so the ratchet is still "
-        "unreachable on a run that read one — #3221: three guards then share a trip "
-        "point below the store and drift lenient as it grows")
-    assert (out / "graph-baseline.json").read_bytes() != seeded
-    assert dt.datetime.fromisoformat(floor["recorded_at"]) > dt.datetime.fromisoformat(
-        json.loads(seeded.decode())["recorded_at"]), (
-        "the count moved but the stamp did not, so `backup-graph.sh`'s unit-log line "
-        "would go on printing a reference that has stopped ageing")
-
-    assert _live_edges(db) == 1, (
-        "the apply stopped retiring the aliased edge, so the pre/post distinction this "
-        "node is checking has stopped existing")
+    assert (out / "graph-baseline.json").read_bytes() == seeded
+    assert _live_edges(db) == 1, "the apply must actually retire the aliased edge"
     rep = json.loads(sorted(out.glob("entity-merges-applied-*.json"))[-1].read_text())
     assert rep["safety"]["active_edges"] == 2, rep["safety"]
-    assert rep["baseline_active_edges"] == live - 1, (
-        "the report names the ratcheted count instead of the floor the guard compared, "
-        "and the one field that lets a reader SEE a stale reference went blind")
+    assert rep["baseline_active_edges"] == live - 1, rep
 
 
 def test_a_measured_apply_below_its_floor_never_lowers_the_floor(tmp_path):
-    """#3221 clause 2: the restored ratchet is max-only, and the guard still compared
-    the PRE-run floor.
+    """Rule 3's (b) as #5344 left it: a leak cannot lower the floor, and since the
+    freeze neither direction moves it at all.
 
     The store holds 2 active edges and the floor says 3 — above the store, but inside
-    `DEGRADED_FRACTION`, so this apply is legal rather than a refusal. That is exactly
-    the case a ratchet must not turn into a downward revision: `update_baseline` writes
-    only when `active > current`, so the file is left byte-for-byte as found,
-    `recorded_at` included. That is rule 3's (b) with the ratchet back — growth raises
-    the reference, a leak cannot lower it to meet the damage.
+    `DEGRADED_FRACTION`, so this apply is legal rather than a refusal. That is the case
+    #3221 called a ratchet question and #5344 answered by taking the writer away:
+    `update_baseline` bootstraps an absent file only, so the floor is left byte-for-byte
+    as found, `recorded_at` included. Read beside
+    `test_a_measured_apply_above_its_floor_leaves_the_floor_byte_identical`, which is the
+    other half, the pair says an ordinary apply moves this reference in NEITHER
+    direction — a leak cannot lower it to meet the damage, and growth cannot raise it to
+    meet the store.
 
     The comparison the guard made is pinned from both sides: the run prints
     `Baseline:        3 active edges (now 2)`, and the report carries
     `baseline_active_edges: 3` beside `safety.active_edges: 2`.
 
     What this node does NOT pin, stated so the next reader does not look for it here:
-    reassigning `update_baseline`'s return into `baseline` is invisible on this route,
-    because a kept floor and a returned floor are the same number when the store is
-    below it. The ratchet's return value is pinned where the two differ instead — in
-    `test_a_measured_apply_above_its_floor_ratchets_the_floor_to_its_pre_apply_count`,
-    where the floor the guard compared is 1 and the count it ratchets to is 2, and a
-    reassignment would report the second as if it were the first.
+    `update_baseline`'s return value, which on this route is never read — a measured
+    floor means the call is skipped, so a kept floor and a returned floor are the same
+    number. The bootstrap's return is pinned on the unmeasured route, in
+    `test_an_unmeasured_apply_bootstraps_the_floor_only_once_it_applied`.
     """
     root, db = _tree(tmp_path); out = tmp_path / "out"; out.mkdir()
     _write_floor(out, 3)
@@ -671,12 +778,85 @@ def test_a_measured_apply_below_its_floor_never_lowers_the_floor(tmp_path):
         "the printed comparison is not the pre-run floor against the store's count:\n" + got)
 
     assert (out / "graph-baseline.json").read_bytes() == seeded, (
-        "the ratchet revised the floor DOWN. Max-only is rule 3 (b): a slow leak has to "
-        "leave the higher reference standing or the guard measures itself")
+        "the floor moved DOWN. Rule 3 (b): a slow leak has to leave the higher reference "
+        "standing or the guard is measuring itself")
     rep = json.loads(sorted(out.glob("entity-merges-applied-*.json"))[-1].read_text())
     assert rep["baseline_active_edges"] == 3, rep
     assert rep["safety"]["active_edges"] == 2, rep["safety"]
     assert rep["safety"]["baseline_measured"] is True, rep["safety"]
+
+
+def test_severe_loss_below_half_frozen_floor_refuses_apply(tmp_path):
+    """#5344 clause 3: freezing the floor did not disarm the coarse severe-loss trip.
+
+    The floor here is a FROZEN one in the new shape — written by a named restore event,
+    100 active edges, while the store holds 2 — so this node checks the two halves
+    together: the freeze holds the reference at the restore's count, and TRIP 3 still
+    refuses at 2 of 100 (ratio 0.02, against `DEGRADED_FRACTION` 0.5). The refusal names
+    the floor it compared, and the frozen file is left byte-for-byte as the restore
+    wrote it, because a refusal that "helpfully" re-seeded the floor would re-arm the
+    very guard that just fired.
+
+    The other side of the trip — a store inside the fraction, so legal — is
+    `test_a_measured_apply_below_its_floor_never_lowers_the_floor`, and the fact that the
+    fraction passes the 2026-08-22 loss at 0.5219 is pinned in `test_degraded_reason`.
+    """
+    root, db = _tree(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    floor = out / "graph-baseline.json"
+    floor.write_text(json.dumps({
+        "active_edges": 100,
+        "recorded_at": "2026-01-01T00:00:00+00:00",
+        "event": "restore-drill-2026-01-01",
+        "event_date": "2026-01-01",
+    }, indent=2))
+    seeded = floor.read_bytes()
+
+    r = _run(root, db, out, "--apply", floor=None)
+    got = r.stdout + r.stderr
+    assert r.returncode == 3, f"a 2-of-100 store passed the severe-loss trip:\n{got}"
+    assert "REFUSING --apply" in got
+    assert "graph is degraded" in got
+    assert "below 50% of the recorded baseline 100" in got, (
+        "the refusal does not name the frozen floor it compared:\n" + got)
+    assert floor.read_bytes() == seeded, (
+        "the refused run revised the restore-recorded floor")
+    assert (root / "vllm").exists(), "a refused apply moved fact dirs"
+
+
+def test_empty_store_refuses_with_floor_present_or_absent(tmp_path):
+    """#5344 clause 4: TRIP 1 is its own named trip and never becomes a fresh floor.
+
+    Both halves matter. With no floor the run cannot compare anything, and with a floor
+    it can still refuse — the empty store is a fact about the store, not a missing file
+    (#1557). In neither case does the refused run leave a floor behind or move the one it
+    found: an empty store that seeded `{"active_edges": 0}` would make
+    `backup-graph.sh` refuse every later backup, and one that seeded the store's own
+    count from a damaged store is the 2026-09-22 self-reference.
+    """
+    for present in (False, True):
+        case = tmp_path / str(present)
+        root, db = _tree(case, edges=0)
+        out = case / "out"
+        out.mkdir()
+        seeded = None
+        if present:
+            seeded = _write_floor(out, 100).read_bytes()
+
+        r = _run(root, db, out, "--apply", floor=None)
+        got = r.stdout + r.stderr
+        ctx = f"floor_present={present}"
+        assert r.returncode == 3, f"{ctx}: an empty store applied anyway:\n{got}"
+        assert "REFUSING --apply" in got, ctx
+        assert "empty or unmeasurable" in got, (
+            f"{ctx}: TRIP 1 did not name the empty store: {got}")
+        assert (root / "vllm").exists(), f"{ctx}: a refused apply moved fact dirs"
+        if present:
+            assert (out / "graph-baseline.json").read_bytes() == seeded, ctx
+        else:
+            assert not (out / "graph-baseline.json").exists(), (
+                f"{ctx}: a refused run seeded a floor from an empty store")
 
 
 def test_a_refused_apply_leaves_the_floor_it_compared_byte_identical(tmp_path):

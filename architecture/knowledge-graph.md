@@ -729,14 +729,16 @@ see *Tools*.
    half has refused since #1557 and still does, and a measured floor of 0 still applies
    labelled `unmeasured` — a recorded zero is a statement, an absent one is a missing
    comparison, and the two are separate classes in `guard_vacuity.py` so a defaulted
-   `measured` argument cannot quietly re-widen the hole. **The floor moves only on a run
-   that got past this decision** (#3221): on the apply path, once a refusal has already
-   returned, `update_baseline` ratchets it up to that run's *pre-apply* active-edge
-   count, and an unmeasured apply bootstraps the file at that same place. A dry-run
-   bootstraps a floor it could not read — the fresh-install route — and never raises one
-   it read, because a read-only run must not move the reference the apply is then
-   measured against; `scripts/maintenance/corpus_shape.py` names that self-reference as
-   #543's failure in its own module docstring, "a baseline the run it judges rewrites".
+   `measured` argument cannot quietly re-widen the hole. **The floor is frozen against the
+   run it guards** (#5344, which supersedes #3221's ratchet rule): `update_baseline`
+   bootstraps an absent file and NEVER revises a positive one, so an apply that got past
+   this decision leaves the floor byte-for-byte as found however its own count compares,
+   and the only route that moves an existing floor is `--record-damage-floor`, which
+   requires a named restore event and its ISO date and stores both beside the count. A
+   dry-run bootstraps a floor it could not read — the fresh-install route — and never
+   raises one it read, because a read-only run must not move the reference the apply is
+   then measured against; `scripts/maintenance/corpus_shape.py` names that self-reference
+   as #543's failure in its own module docstring, "a baseline the run it judges rewrites".
    Either way a night that refuses leaves the floor as it found it
    instead of recording the damaged count as the new normal. Why the ratchet's location
    is stated as a rule: #2968 moved the bootstrap past the decision inside
@@ -744,19 +746,39 @@ see *Tools*.
    *read* a floor — every nightly #48 apply — and the file froze at its first bootstrap
    (50,152, stamped 2026-10-17) while six applies grew the store to 52,878, each one
    reporting `baseline_active_edges: 50152`. A reference that stops being rewritten is a
-   trip point drifting below the graph it guards, one edge per edge added. What still does not refuse, named so nobody rediscovers it:
+   trip point drifting below the graph it guards, one edge per edge added — and #5344
+   accepted that drift anyway, on the measurement that the ratchet was not buying
+   sensitivity: with it in force `active_edges` sat at or above its floor on every one of
+   the 85 nightly readings from 2026-09-23 to 2026-12-20 (it FELL on none), so the
+   fraction below had no fall to catch, while the floor it rewrote each night was the
+   same run's own answer. What still does not refuse, named so nobody rediscovers it:
    (a) `--allow-degraded` on one of those runs both applies and seeds the floor from the
    run's own count, re-arming the guard from a possibly-damaged store — deliberate, since
-   a permanently absent file strands every following night (#1395); (b) `update_baseline`
-   is max-only, so the ratchet can only ever *raise* the reference and a slow leak never
-   trips it. What self-heals a refused backup within one nightly sweep is emphatically
+   a permanently absent file strands every following night (#1395), and narrower than it
+   was: since #5344 it can only ever SEED an absent file, because the bootstrap it reaches
+   refuses to revise a floor already there; (b) the freeze is symmetric, so no ordinary
+   run moves the reference in either direction, which is the price of it — a slow leak
+   never trips it, and steady growth quietly turns the same absolute floor into a smaller
+   and smaller fraction of the store, 7,260 against 32,808 in 2026-09-23 becoming 7,260
+   against 76,039 by 2026-12-20. That drift is why the sensitive rung cannot be a
+   percentage of a frozen count at all and has to be a band on the nightly CHANGE, with
+   its limit quoted as ±k sigma of the measured change and its ARL measured on the window
+   rather than assumed (a centred ±3σ band fires 3 times on these 85 changes: observed
+   ARL ≈ 28 nights, not the textbook 371). It is owed on #5344, its frozen Phase-I window
+   must live outside the retention sweep, and until it exists a run prints nothing about
+   control state, so a missing window has to read `PHASE_I_WINDOW_ABSENT` and never
+   "in control". What self-heals a refused backup within one nightly sweep is emphatically
    not max-only: a backup refuses on an *absent* reference, which only a bootstrap can
    answer, and the bootstrap that answers it is the **#48 dry-run's** — the job's skill
    runs the dry-run half before the apply every night, so the absent file is re-seeded
    by a run that cannot be refused; an unattended `--apply` alone would meet #1395's
    permanent refusal, because #2968 made an absent floor a refusal and a refusal writes
-   nothing. (c) the floor is written by a job in the family that
-   reads it, which is Deliverable 3's independent-reference ask. A backup
+   nothing. (c) the floor's *seed* is still
+   written by a job in the family that
+   reads it — the dry-run bootstrap above — which is what Deliverable 3's
+   independent-reference ask was answering; #5344 narrowed that to the seed alone, since a
+   revision is now a named restore event recorded by a person, and independence belongs to
+   the verification event rather than to a second nightly number. A backup
    taken after a wipe is worse than no backup: it rotates the last good
    snapshot out of the window.
 4. **Expire, never delete.** The pre-merge graph must stay readable, and a
@@ -1090,7 +1112,47 @@ overlap heuristic firing on two facts phrased alike. Both tools now take
   `::test_the_quoted_fallback_chain_is_the_chain_the_code_runs` parsing
   `land_approved_edges()` so the sentence is checked against the writer and not only
   against itself.
-- **2026-10-24 — #3221 fixed: rule 3's floor had stopped moving.** The rule said a
+- **2026-12-21 — #5344 superseded #3221's measured ratchet: the floor is frozen against
+  the run it guards.** An ordinary measured `--apply` no longer moves an existing positive
+  damage floor even when its store holds more than it — `update_baseline` bootstraps an
+  absent file and writes nothing else, so the reference is byte-for-byte unchanged across
+  an apply in either direction. The ratchet test it replaces is named here rather than
+  left to vanish: `test_a_measured_apply_above_its_floor_ratchets_the_floor_to_its_pre_apply_count`
+  is now `test_a_measured_apply_above_its_floor_leaves_the_floor_byte_identical`, and its
+  sibling `test_update_baseline_keeps_the_max` is now
+  `test_update_baseline_bootstraps_an_absent_floor_and_never_revises_one`. The exception is
+  the named action: `--record-damage-floor` records a count through `record_damage_floor`
+  with a required `--floor-event` and a required ISO `--floor-event-date`, both stored
+  beside `active_edges`, and it is the only route that revises a positive floor — so the
+  absence of an `event` key still means "seeded by a bootstrap, no restore recorded",
+  which is the distinction owed after landing (no restore event has ever been recorded
+  here; the standing 76,100 is a seed). Why the ratchet went rather than being re-tuned:
+  with it in force the guarded ratio could only sit at or above 1.0, and `active_edges`
+  fell on 0 of the 85 nightly readings from 2026-09-23 to 2026-12-20, so the coarse
+  fraction below it had no fall to catch — and that fraction still passes the only partial
+  loss on record (2026-08-22: 3,789 active edges rebuilt against the 7,260 floor, 0.5219;
+  the 4,029 reading, 0.5550), which `test_degraded_reason` now pins as a blind spot rather
+  than as a calibrated limit. What remains pinned unchanged: the severe-loss refusal, the
+  empty-store refusal (the only branch proven to bite), and `backup-graph.sh`'s
+  `active_edges` contract at `_pipeline/memory-graph/graph-baseline.json`. Pinned by
+  `tests/test_entity_sweep.py::test_a_measured_apply_above_its_floor_leaves_the_floor_byte_identical`,
+  `::test_update_baseline_bootstraps_an_absent_floor_and_never_revises_one`,
+  `::test_damage_floor_writer_requires_restore_event_and_date`,
+  `::test_recording_a_floor_from_the_cli_writes_the_file_the_guard_reads` (the process
+  boundary: the action writes `<out-dir>/graph-baseline.json`, the same path `--apply`
+  reads, not the module's default constant),
+  `::test_severe_loss_below_half_frozen_floor_refuses_apply`,
+  `::test_empty_store_refuses_with_floor_present_or_absent`, and
+  `tests/test_backup_graph.py::test_positive_active_edges_with_floor_provenance_still_permits_backup`.
+  Not built here, and owed on the item: the control band itself. Its statistic is the
+  nightly CHANGE of the count, its limit must be quoted as ±k sigma of the measured change
+  with the ARL measured on the same window — a centred ±3σ band fires 3 times on these 85
+  changes, an observed ARL ≈ 28 nights against the textbook 371 — its frozen Phase-I window
+  must live where the retention sweep cannot reach it, and a missing window must print
+  `PHASE_I_WINDOW_ABSENT` rather than read as "in control".
+
+- **2026-10-24 — #3221 fixed: rule 3's floor had stopped moving.** (Historical entry;
+  #5344 superseded its "apply path now ratchets" sentence on 2026-12-21.) The rule said a
   floor is "bootstrapped only by a run that went on to apply", and after #2968 that
   was true in a way nobody intended: the move put `update_baseline` below the guard
   decision inside `if not baseline_measured:`, so a run that *read* a floor never wrote
@@ -1100,16 +1162,22 @@ overlap heuristic firing on two facts phrased alike. Both tools now take
   `baseline_active_edges: 50152`. Three consumers read that one number — the sweep's
   guard, `backup-graph.sh`'s `THRESHOLD=$((BASE / 2))` and
   `knowledge-health-report.py`'s `baseline * 0.5` — so a 27,802-edge loss (53% of the
-  store) passed all three. The apply path now ratchets the floor after the decision, on
-  the count it read before applying, max-only as ever; the dry-run stays bootstrap-only.
+  store) passed all three. The apply path *then* ratcheted the floor after the decision,
+  on the count it read before applying, max-only as ever; the dry-run stayed
+  bootstrap-only. Both of those sentences are past tense on purpose: #5344 removed the
+  ratchet on 2026-12-21, and an entry that kept writing it in the present would leave a
+  false rule standing in the paragraph that explains why the rule changed.
   Rule 3's (b) also credited `update_baseline` being max-only with self-healing a
   refused backup within one nightly sweep — true, but by the #48 dry-run's bootstrap of
-  an absent floor, not by max-only, and the sentence now says which is which. Pinned by
-  `tests/test_entity_sweep.py::test_a_measured_apply_above_its_floor_ratchets_the_floor_to_its_pre_apply_count`,
-  `::test_a_measured_apply_below_its_floor_never_lowers_the_floor`,
+  an absent floor, not by max-only, and the sentence says which is which. Pinned by
+  `tests/test_entity_sweep.py::test_a_measured_apply_below_its_floor_never_lowers_the_floor`
+  (the half of #3221 that survives the freeze: a leak still cannot lower the reference),
   `::test_a_refused_apply_leaves_the_floor_it_compared_byte_identical`,
   `::test_a_dry_run_bootstraps_an_absent_floor_and_never_ratchets_one_it_read`, and
-  `tests/test_kg_doc_claims.py::test_rule_3_names_where_the_ratchet_lives_and_what_re_heals_a_refused_backup`.
+  `tests/test_kg_doc_claims.py::test_rule_3_names_which_run_may_move_the_floor_and_what_re_heals_a_refused_backup`.
+  Its upward half is no longer pinned because it no longer exists:
+  `test_a_measured_apply_above_its_floor_ratchets_the_floor_to_its_pre_apply_count` was
+  replaced in the #5344 diff, and its successor is cited in the 2026-12-21 entry above.
 - **2026-10-18 — stale.** All the machinery is live and re-verified against the
   tree (store API, gate order, write chain, tools, the doc-claim tests), but the
   document's *measured state* was three weeks behind an event it never
