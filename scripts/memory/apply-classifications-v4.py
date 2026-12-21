@@ -43,6 +43,21 @@ re-applies until a pass plans zero, bounded at MAX_PASSES; the cap is reported
 with the residual plan rather than raised, because the next nightly run picks
 it up. What a single retype expires is unchanged — #1246 owns that seam.
 
+Two records can resolve to ONE key, because the reversed `related_to` fold
+above re-keys a record onto its live edge. When they do, exactly one retype is
+booked and the other record is counted `duplicate_pair` — but which record gets
+that one booking is now decided by strength, not by arrival (`_takes_the_pair`):
+a directional verb takes the pair from `related_to` at >= the symmetric claim's
+confidence, then higher confidence, then first-to-reach-the-key. Before that,
+record order was the JSONL first-seen order, so the 2026-12-21 apply expelled a
+fresh `AI Agents → Co-RL discusses@0.90` (direction_check confirmed) in favour of
+a `related_to@0.85` judged fifteen days earlier — replaying this pass over that
+apply's own pre-write backup reproduces the lane's single loser, the one the
+classifier run-log had already named in three consecutive cycles (#5366). The
+lane still counts every collision, including the one it just won, so
+`duplicate_pair` means what it meant before; what changed is only which verb
+lands.
+
 Each pass is ONE transaction: a crash halfway through leaves that pass's
 graph untouched rather than half-upgraded. A backup is taken before the
 first write.
@@ -88,6 +103,81 @@ CLASSIFIER_PROVENANCE_PREFIX = "EXTRACTED_CLASSIFIER"
 # future input could make oscillate from looping forever. Hitting it is
 # reported, not raised.
 MAX_PASSES = 4
+
+# What this pass treats as the symmetric verb — defined as exactly the literal
+# the reversed-fold branch already tests, and nothing else. There is no
+# symmetric-verb SET here on purpose: the only other list in the tree,
+# `ASYMMETRIC_VERBS` in `classify-relationships-v4.py`, omits verbs the
+# classifier emits (`competes_with` is in neither list), so importing it would
+# move behaviour for records that never reach a collision at all (#5366).
+SYMMETRIC_VERB = "related_to"
+
+
+def _takes_the_pair(incumbent_type: str, incumbent_conf: float,
+                    challenger_type: str, challenger_conf: float) -> bool:
+    """Whether a colliding record displaces the claim already booked for a key.
+
+    Verb class first, then confidence, then arrival order — recency is NOT a
+    criterion. A directional verb takes the pair from `related_to` at *at
+    least* the symmetric claim's confidence; a same-class challenger only at
+    strictly higher confidence, so at equal confidence the record that reached
+    the key first keeps it, as before. A directional claim at strictly lower
+    confidence than the symmetric one it collides with also leaves the
+    symmetric claim standing: the confidence number is the classifier's own
+    belief, and the item's rule is `>=`, not "directional always".
+
+    Recency is excluded because on 2026-12-21 8 of the 9 fresh records that
+    disagreed with their own reverse record were the OPPOSITE shape — a fresh
+    `related_to` against an older directional verb (`Context Windows → Anders
+    Swanson` fresh `related_to@0.9` against `discusses@0.95` from 2026-11-09) —
+    so "prefer the newer record" would promote `related_to` over the
+    informative verb in 8 of 9 cases, which is the loss this lane keeps
+    inflicting.
+    """
+    incumbent_symmetric = incumbent_type == SYMMETRIC_VERB
+    challenger_symmetric = challenger_type == SYMMETRIC_VERB
+    if incumbent_symmetric != challenger_symmetric:
+        # Exactly one of the two is directional: it takes the pair, and only at
+        # >= the confidence of the claim it is colliding with.
+        return (not challenger_symmetric
+                and challenger_conf >= incumbent_conf)
+    return challenger_conf > incumbent_conf
+
+
+def _unbook(counter: Counter, label) -> None:
+    """Undo one booking in a report counter, and drop the label at zero.
+
+    `Counter.most_common` still prints a key whose count is back to 0, and the
+    transition and new-type tables are read off the nightly report, so a
+    displaced booking must leave no `0  mentions → related_to` row behind."""
+    counter[label] -= 1
+    if counter[label] == 0:
+        del counter[label]
+
+
+def _change_for(key: tuple[str, str], new_type: str, conf: float,
+                edge_id: int, rec: dict, now: str) -> dict:
+    """One booked retype, keyed on the live edge the fold resolved it to.
+
+    Shared by the first booking of a key and by a displacement, so a record
+    that wins a collision books exactly what a first-arrival books (#5366)."""
+    return {
+        "edge_id": edge_id,
+        "source": key[0],
+        "target": key[1],
+        "new_type": new_type,
+        "confidence": conf,
+        "reason": rec.get("reason", ""),
+        "model": rec.get("model", ""),
+        "classified_at": rec.get("classified_at") or now,
+        "verdict_adjustment": rec.get("verdict_adjustment"),
+        "direction_check": rec.get("direction_check"),
+        "quote_verified": rec.get("quote_verified"),
+        "reason_quote": rec.get("reason_quote"),
+        "src_type_hint": rec.get("src_type_hint"),
+        "tgt_type_hint": rec.get("tgt_type_hint"),
+        "prompt_version": rec.get("prompt_version", "v4"),
+    }
 
 
 def _load_v4_records(classified_dir: Path, pattern: str) -> list[dict]:
@@ -203,6 +293,12 @@ def _plan(st: KGStore, records: list[dict], min_confidence: float, now: str,
 
     Re-read on every pass, which is the whole fix: the index this builds is
     what decides eligibility, and the previous pass's retypes moved it.
+
+    Within a pass, the change booked for a live `mentions` edge is the
+    STRONGEST claim among the records that resolve to that key
+    (`_takes_the_pair`), not the first one to arrive: the reversed-`related_to`
+    fold makes one key reachable from two records, and `changes` holds one
+    booking per key (#5366).
     """
     active = st.edges.active()
     active_mentions = _build_active_mentions_index(active)
@@ -227,7 +323,10 @@ def _plan(st: KGStore, records: list[dict], min_confidence: float, now: str,
         "protected_pair": 0,
         "upgrades": 0,
     }
-    seen_pairs: set[tuple[str, str]] = set()
+    # key → index into `changes`, not just "has been booked": a later record
+    # that resolves to the same key may displace the booking, and the displaced
+    # change has to be reachable to be replaced (#5366).
+    seen_pairs: dict[tuple[str, str], int] = {}
     transitions: Counter = Counter()
     new_type_counts: Counter = Counter()
     changes: list[dict] = []
@@ -273,8 +372,11 @@ def _plan(st: KGStore, records: list[dict], min_confidence: float, now: str,
                 dc_val = _dir_check(rec.get("direction_check"))
                 va = rec.get("verdict_adjustment")
 
-                if new_type == "related_to":
-                    # Symmetric: just flip to match live edge
+                if new_type == SYMMETRIC_VERB:
+                    # Symmetric: just flip to match live edge. This fold is why
+                    # two records can resolve to one key, and so why the
+                    # collision below has to compare claims rather than arrival
+                    # order (#5366).
                     source, target = target, source
                     key = rev
                 elif va == "downgraded_reversed":
@@ -318,32 +420,37 @@ def _plan(st: KGStore, records: list[dict], min_confidence: float, now: str,
             continue
 
         if key in seen_pairs:
-            # Two records for one pair after the reversed-key fold. The first
-            # already consumed the edge; a second retype would expire the
-            # relation it just created.
+            # Two records for one pair after the reversed-key fold. Only ONE
+            # retype may be booked for the key — a second would expire the
+            # relation the first just created — so the lane counts the
+            # collision first, whatever the outcome: `duplicate_pair` is the
+            # number of records that collided, including the one that just won
+            # it (#5366).
             stats["duplicate_pair"] += 1
+            # Then reconcile: the record already booked for the key is a
+            # placeholder, not a verdict. Before #5366 the FIRST record to
+            # reach the key always won, and record order is the JSONL first-seen
+            # order — neither confidence nor recency — so a fresh directional
+            # verb was thrown away in favour of an older, weaker, symmetric
+            # one, and the graph systematically lost its most informative edges
+            # to `related_to`.
+            booked_at = seen_pairs[key]
+            incumbent = changes[booked_at]
+            if _takes_the_pair(incumbent["new_type"], incumbent["confidence"],
+                               new_type, conf):
+                _unbook(transitions, ("mentions", incumbent["new_type"]))
+                _unbook(new_type_counts, incumbent["new_type"])
+                changes[booked_at] = _change_for(key, new_type, conf,
+                                                 active_mentions[key], rec, now)
+                transitions[("mentions", new_type)] += 1
+                new_type_counts[new_type] += 1
             continue
-        seen_pairs.add(key)
+        seen_pairs[key] = len(changes)
         stats["upgrades"] += 1
         transitions[("mentions", new_type)] += 1
         new_type_counts[new_type] += 1
-        changes.append({
-            "edge_id": active_mentions[key],
-            "source": source,
-            "target": target,
-            "new_type": new_type,
-            "confidence": conf,
-            "reason": rec.get("reason", ""),
-            "model": rec.get("model", ""),
-            "classified_at": rec.get("classified_at") or now,
-            "verdict_adjustment": rec.get("verdict_adjustment"),
-            "direction_check": rec.get("direction_check"),
-            "quote_verified": rec.get("quote_verified"),
-            "reason_quote": rec.get("reason_quote"),
-            "src_type_hint": rec.get("src_type_hint"),
-            "tgt_type_hint": rec.get("tgt_type_hint"),
-            "prompt_version": rec.get("prompt_version", "v4"),
-        })
+        changes.append(_change_for(key, new_type, conf, active_mentions[key],
+                                   rec, now))
     return changes, stats, transitions, new_type_counts, redundant
 
 

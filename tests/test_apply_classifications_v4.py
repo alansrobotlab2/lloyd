@@ -323,3 +323,273 @@ def test_apply_still_supersedes_the_classifier_s_own_co_resident_edges(
     assert redundant["expired_at"] is not None, redundant
     assert "already typed as uses" in redundant["expired_reason"], redundant
     st.close()
+
+
+# ── #5366: a fresh directional verb must not be expelled by an older reverse `related_to` ──
+#
+# Two records can resolve to ONE live key. `_plan` folds a record whose own
+# direction holds no eligible `mentions` edge onto the live edge whenever its
+# verb is symmetric (`new_type == "related_to"`), and only afterwards asks
+# whether the key is already taken. Until #5366 the first record to reach the
+# key always kept it, and arrival order is `_load_v4_records`' JSONL first-seen
+# order — neither confidence nor recency. The losers the
+# `kg-mention-classifier` run-log named across three cycles: 2026-12-19
+# `vllm → NVIDIA uses@0.95`, 2026-12-20 `Swe_Bench → SWE-bench uses@0.90` and
+# `LLM → KV Cache uses@0.95`, and 2026-12-21 `AI Agents → Co-RL discusses@0.90`
+# (judged that evening, direction_check confirmed) against a reverse
+# `related_to@0.85` judged fifteen days earlier.
+#
+# Only the 2026-12-21 shape is reproducible from the code, and so is the only
+# one pinned below: a reverse record can reach another record's key ONLY through
+# the symmetric fold, because a directional verb whose own direction holds no
+# eligible `mentions` edge is routed to `still_mentions` and books nothing. The
+# collision surface is therefore exactly `related_to` versus a directional verb —
+# which is why the fix compares verb class before anything else.
+#
+# The precedence rule now: verb class first (a directional verb takes the key
+# from `related_to` at >= the symmetric claim's confidence), then confidence,
+# then arrival. Recency is NOT a criterion — 8 of the 9 fresh records that
+# disagreed with their own reverse record on 2026-12-21 were the opposite shape
+# (a fresh `related_to@0.9` against `Context Windows → Anders Swanson
+# discusses@0.95` from 2026-11-09), so a newer-wins rule would promote
+# `related_to` over the informative verb 8 times out of 9.
+
+
+def _edge(src: str, tgt: str, typ: str, conf: float, prov: str) -> dict:
+    return {"source": src, "target": tgt, "type": typ, "confidence": conf,
+            "provenance": prov}
+
+
+def _verdict(src: str, tgt: str, new_type: str, conf: float, judged: str,
+             reason: str) -> dict:
+    return {"source": src, "target": tgt, "new_type": new_type,
+            "confidence": conf, "classified_at": judged, "reason": reason,
+            "direction_check": "confirmed", "verdict_adjustment": "none"}
+
+
+def _colliding_store(tmp_path, edges: list[dict], records: list[dict]) -> dict:
+    """A tmp store plus a classified dir whose RECORD ORDER is the fixture's.
+
+    `_load_v4_records` returns records in first-seen order, so the record listed
+    first here is the record that reaches the key first — the condition that
+    used to decide the loss."""
+    db = tmp_path / "kg.sqlite"
+    st = KGStore(db)
+    ids: dict[str, int] = {}
+    for e in edges:
+        ids[f"{e['source']}->{e['target']}"] = st.edges.add(
+            e, origin="classifier"
+            if e["provenance"].startswith("EXTRACTED_CLASSIFIER") else "extractor")
+    st.close()
+    classified = tmp_path / "classified"
+    classified.mkdir()
+    (classified / "classified-v4-batch.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in records))
+    return {"db": db, "classified": classified, "ids": ids}
+
+
+def _transition_count(out: str, new_type: str) -> int:
+    """The plan's `mentions → <new_type>` row, 0 when the table has no such row.
+
+    `_print_plan` prints `  {count:>5}  {old:<10} → {new}`; a displaced booking
+    must leave no row behind, not even a zero one."""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[1:3] == ["mentions", "→"] and parts[3] == new_type:
+            return int(parts[0])
+    return 0
+
+
+def test_a_reverse_related_to_loses_the_key_to_a_directional_verdict_reaching_it_later(
+        monkeypatch, tmp_path, capsys):
+    """Clauses 1 and 2, on the exact shape the 2026-12-21 apply lost.
+
+    The pair held one eligible `mentions` edge (`AI Agents → Co-RL
+    mentions@0.75 EXTRACTED`) and a prior classifier verdict in the OTHER
+    direction, so only the `related_to` record can fold onto the live key — and
+    it reached that key first. The plan still books exactly one change for the
+    pair (`upgrades` 1, `duplicate_pair` 1) and that change is `discusses` at
+    0.90, with no trace of the displaced booking left in the transition table.
+    All eight lane names are still printed, so the nightly report parses as it
+    did before.
+    """
+    store = _colliding_store(tmp_path, [
+        _edge("AI Agents", "Co-RL", "mentions", 0.75, "EXTRACTED"),
+        _edge("Co-RL", "AI Agents", "related_to", 0.85, "EXTRACTED_CLASSIFIER_V4"),
+    ], [
+        _verdict("Co-RL", "AI Agents", "related_to", 0.85,
+                 "2026-12-06T19:03:54.190612+00:00", "reached the key first"),
+        _verdict("AI Agents", "Co-RL", "discusses", 0.90,
+                 "2026-12-21T19:03:10.129972+00:00", "directional, at higher confidence"),
+    ])
+    assert _run(monkeypatch, store, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert _stat(out, "total_records") == 2, out
+    assert _stat(out, "duplicate_pair") == 1, (
+        "the collision is counted whether it was won or lost")
+    assert _stat(out, "upgrades") == 1, "one key still books exactly one retype"
+    assert _transition_count(out, "discusses") == 1, out
+    assert _transition_count(out, "related_to") == 0, (
+        "the displaced booking must not stay in the table:\n" + out)
+    for name in ("below_threshold", "still_mentions", "no_eligible_edge",
+                 "already_typed", "protected_pair"):
+        assert _stat(out, name) == 0, out
+
+
+def test_the_directional_verdict_is_what_lands_under_apply(monkeypatch, tmp_path, capsys):
+    """Clause 1's write half, plus clause 2's one-active-edge invariant.
+
+    The edge comes back `discusses` at the directional record's OWN confidence;
+    the ordered pair is left with exactly one active edge, as `retype`
+    guarantees; and the prior verdict in the reverse direction is untouched —
+    re-typing (A,B) never reaches (B,A), which
+    `tests/test_apply_classifications_v4_convergence.py::test_a_typed_edge_on_the_reverse_direction_survives_every_pass`
+    pins for the pass loop.
+    """
+    store = _colliding_store(tmp_path, [
+        _edge("AI Agents", "Co-RL", "mentions", 0.75, "EXTRACTED"),
+        _edge("Co-RL", "AI Agents", "related_to", 0.85, "EXTRACTED_CLASSIFIER_V4"),
+    ], [
+        _verdict("Co-RL", "AI Agents", "related_to", 0.85,
+                 "2026-12-06T19:03:54.190612+00:00", "reached the key first"),
+        _verdict("AI Agents", "Co-RL", "discusses", 0.90,
+                 "2026-12-21T19:03:10.129972+00:00", "directional, at higher confidence"),
+    ])
+    assert _run(monkeypatch, store, "--apply") == 0
+    out = capsys.readouterr().out
+    assert _stat(out, "duplicate_pair") == 1, out
+    assert _stat(out, "upgrades") == 1, out
+
+    st = KGStore(store["db"])
+    on_pair = st.edges.active(source="AI Agents", target="Co-RL")
+    assert [e["type"] for e in on_pair] == ["discusses"], (
+        "expected exactly one active edge on the pair: " + str(on_pair))
+    landed = on_pair[0]
+    assert landed["confidence"] == 0.90, "the winner lands at its own confidence"
+    assert landed["provenance"] == "EXTRACTED_CLASSIFIER_V4", landed
+    assert landed["superseded_edge_id"] == store["ids"]["AI Agents->Co-RL"], landed
+    expired = st.edges.by_id(store["ids"]["AI Agents->Co-RL"])
+    assert "v4 reclassified mentions → discusses" in (expired["expired_reason"] or ""), expired
+    reverse = [e["type"] for e in st.edges.active(source="Co-RL", target="AI Agents")]
+    assert reverse == ["related_to"], reverse
+    st.close()
+
+
+def test_a_fresher_related_to_does_not_displace_a_directional_claim_already_booked(
+        monkeypatch, tmp_path, capsys):
+    """Clause 4: recency is not a criterion, and the loser is still counted.
+
+    The folded `related_to` arrives later AND at higher confidence (0.95 against
+    a booked `uses@0.90`) and still loses, because a directional claim is more
+    informative than the symmetric one whatever the calendar said. The displaced
+    record is counted in `duplicate_pair` all the same, so the lane keeps
+    counting every collision — the ones it wins and the ones it loses.
+
+    This is the one clause whose outcome the pre-fix code already got right (the
+    first arrival won, and here the first arrival was the directional verb), so
+    it passes against `HEAD`. It is the guard against the wrong fix: a
+    prefer-the-newer-record rule takes this pair and lands `related_to@0.95`.
+    Freshness-first is not a hypothetical rule — of the 9 records judged on
+    2026-12-21 that disagreed with their own reverse record, 8 were exactly this
+    shape, a fresh `related_to` against an older directional verb."""
+    store = _colliding_store(tmp_path, [
+        _edge("Router", "LiteLLM", "mentions", 0.80, "EXTRACTED"),
+        _edge("LiteLLM", "Router", "related_to", 0.95, "EXTRACTED_CLASSIFIER_V4"),
+    ], [
+        _verdict("Router", "LiteLLM", "uses", 0.90,
+                 "2026-11-15T19:03:54+00:00", "directional, booked first"),
+        _verdict("LiteLLM", "Router", "related_to", 0.95,
+                 "2026-12-21T19:03:54+00:00", "fresher and higher-scoring, still symmetric"),
+    ])
+    assert _run(monkeypatch, store, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert _stat(out, "duplicate_pair") == 1, out
+    assert _stat(out, "upgrades") == 1, out
+    assert _transition_count(out, "uses") == 1, out
+    assert _transition_count(out, "related_to") == 0, out
+
+    assert _run(monkeypatch, store, "--apply") == 0
+    capsys.readouterr()
+    st = KGStore(store["db"])
+    landed = [(e["type"], e["confidence"])
+              for e in st.edges.active(source="Router", target="LiteLLM")]
+    assert landed == [("uses", 0.90)], landed
+    st.close()
+
+
+def test_between_two_directional_claims_on_one_key_confidence_decides_and_a_tie_keeps_first(
+        tmp_path):
+    """Clause 3, asserted on `_plan` itself.
+
+    `_load_v4_records` keeps ONE record per exact (source, target) — the newest
+    `classified_at` — so two records sharing a key exactly never reach the
+    planner from the JSONL; the collisions it really sees arrive through the
+    reverse fold, pinned through `main()` above and below. Calling `_plan` with
+    both records is how the same-class branch of the rule gets pinned with no
+    loader in the way: the higher-confidence claim takes the key, and at equal
+    confidence the record that reached the key first keeps it, which is today's
+    behaviour and stays today's behaviour.
+    """
+    db = tmp_path / "kg.sqlite"
+    st = KGStore(db)
+    st.edges.add(_edge("Isaac Lab", "Newton", "mentions", 0.8, "EXTRACTED"),
+                 origin="extractor")
+    st.close()
+    st = KGStore(db)
+    now = "2026-12-21T12:00:00+00:00"
+
+    changes, stats, transitions, new_types, redundant = apply_mod._plan(st, [
+        _verdict("Isaac Lab", "Newton", "uses", 0.80,
+                 "2026-12-01T00:00:00+00:00", "first to reach the key"),
+        _verdict("Isaac Lab", "Newton", "depends_on", 0.95,
+                 "2026-12-21T00:00:00+00:00", "same verb class, stronger claim"),
+    ], 0.6, now)
+    assert (stats["duplicate_pair"], stats["upgrades"]) == (1, 1), stats
+    assert len(changes) == 1, changes
+    assert (changes[0]["new_type"], changes[0]["confidence"]) == ("depends_on", 0.95), changes
+    assert transitions[("mentions", "depends_on")] == 1, transitions
+    assert ("mentions", "uses") not in transitions, (
+        "the displaced transition must leave no zero row in the report")
+    assert new_types["depends_on"] == 1 and "uses" not in new_types, new_types
+    assert not redundant, redundant
+
+    tied_changes, tied_stats = apply_mod._plan(st, [
+        _verdict("Isaac Lab", "Newton", "uses", 0.90,
+                 "2026-12-01T00:00:00+00:00", "first to reach the key"),
+        _verdict("Isaac Lab", "Newton", "depends_on", 0.90,
+                 "2026-12-21T00:00:00+00:00", "equal confidence, so the tie keeps first"),
+    ], 0.6, now)[:2]
+    assert (tied_stats["duplicate_pair"], tied_stats["upgrades"]) == (1, 1), tied_stats
+    assert (tied_changes[0]["new_type"], tied_changes[0]["confidence"]) == ("uses", 0.90), (
+        tied_changes)
+    st.close()
+
+
+def test_two_symmetric_claims_on_one_key_the_stronger_confidence_lands(
+        monkeypatch, tmp_path, capsys):
+    """Clause 3's same-class branch on the input the loader really produces.
+
+    Both records are `related_to` — one on the live direction, one folded onto it
+    from the reverse — so verb class cannot decide and confidence does: 0.95
+    takes the key from 0.60 even though it arrived second. Equal confidence
+    keeps the first arrival, pinned on the direct-`_plan` path above.
+    """
+    store = _colliding_store(tmp_path, [
+        _edge("NotebookLM", "Obsidian", "mentions", 0.80, "EXTRACTED"),
+        _edge("Obsidian", "NotebookLM", "related_to", 0.60, "EXTRACTED_CLASSIFIER_V4"),
+    ], [
+        _verdict("NotebookLM", "Obsidian", "related_to", 0.60,
+                 "2026-11-01T00:00:00+00:00", "booked first, weaker claim"),
+        _verdict("Obsidian", "NotebookLM", "related_to", 0.95,
+                 "2026-12-21T00:00:00+00:00", "folded in later, stronger claim"),
+    ])
+    assert _run(monkeypatch, store, "--apply") == 0
+    out = capsys.readouterr().out
+    assert _stat(out, "duplicate_pair") == 1, out
+    assert _stat(out, "upgrades") == 1, out
+
+    st = KGStore(store["db"])
+    landed = [(e["type"], e["confidence"])
+              for e in st.edges.active(source="NotebookLM", target="Obsidian")]
+    assert landed == [("related_to", 0.95)], landed
+    st.close()
