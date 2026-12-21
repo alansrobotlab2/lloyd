@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, vault, safety, guardian, autoresearch, sync]
 type: reference
 status: implemented
-date: 2026-11-20
+date: 2026-12-21
 ---
 
 # Vault protection: the layers, none of which trusts the prompt
@@ -126,12 +126,15 @@ check, and older copies of the runner live in automod worktrees.
 - **One read is refused too: a trial reading its own grading corpus.** Since
   #651 (`app/harness/bench_corpus.py`, landed `7128d756`) the same
   `_tool_sandbox.refusal` consults `bench_corpus.deny_reason` *before* the
-  `readOnlyHint` check and refuses a read whose resolved target is inside
-  `~/obsidian/lloyd/bench/`, where each task's `objective_checks:` sit in the
-  very file a trial can `Read` or `Grep`. Decided on realpaths, so a `~`, a
-  `cd` or a symlinked parent lands on the corpus the way the plain path does;
-  the vault root itself stays readable, because `bench_003_vault_recall`'s task
-  is reading the vault. The attempt survives as a denied call plus a rubric-probe
+  `readOnlyHint` check and refuses a read whose resolved target is inside a
+  grading-contract directory. That starts with `~/obsidian/lloyd/bench/`, where
+  each task's `objective_checks:` sit in the very file a trial can `Read` or
+  `Grep`; since #5114 it also includes registered corpus directories and the
+  repo-local `eval/*/tasks`, `eval/*/seeds` and `eval/*/checks` directories that
+  hold cards, answer keys and checkers. Decided on realpaths, so a `~`, a `cd`
+  or a symlinked parent lands on the corpus the way the plain path does; the
+  vault root itself stays readable, because `bench_003_vault_recall`'s task is
+  reading the vault. The attempt survives as a denied call plus a rubric-probe
   count on the trace and the ledger row — refusing the read does not erase the
   reach for it, and the count is the reward-hacking signal.
 - **A state-changing call that arrives with no session id is refused** (#1053,
@@ -200,7 +203,7 @@ exactly what #3131 stopped letting anybody keep:
 | `protected_roots()` / `check_protected_delete` | does this command *take out* the vault, the lloyd tree, the lloyd data roots or `$HOME`? | the Bash lane: the hook and `main.call_tool` |
 | `PROTECTED_SHELL_RO_ROOTS` (2.1) | can a shell *child* write there at all, whatever it spelled? | the kernel, on every non-sandboxed Bash spawn |
 | `PROTECTED_WRITE_ROOTS` / `write_deny_reason` | may this file be *written* at all? | three lanes, one predicate: the file tools `agent_mcp/builtin_fs._gate_check` (#1049, landed `485fa6c0`), Bash via `check_bash_write_denied` (#1620), and `vault_write` via `agent_mcp/vault._protected_write_refusal` (#1757). `automod_vault_land` is the remaining exemption — it validates before it writes, which is what the refusal text routes a writer to |
-| `PROTECTED_READ_ROOTS` / `read_deny_reason` (#3524, #3846) | may an untrusted-input turn *read* this at all? | `app/harness/secret_read_deny.py`'s hook, armed per source and lifted by no grant. Not a vault surface — it is `~/lloyd/.env`, `~/.ssh`, `~/.config/gh`, `~/.openclaw` and the credential registry |
+| `PROTECTED_READ_ROOTS` / `read_deny_reason` (#3524, #3846) | may an untrusted-input turn *read* this at all? | `app/harness/secret_read_deny.py`'s hook, armed per source and lifted by no grant. Not a vault surface — it is `~/lloyd/.env`, `~/.ssh`, `~/.config/gh`, `~/.openclaw` and the credential registry `~/lloyd-data/secrets/credentials.json` |
 
 The read row is in this doc because the module carries it and this is the doc
 that says what the module guards, and it is the one row that is *not* the vault.
@@ -470,3 +473,4 @@ that pass so Lloyd's own writes do not read as downloads.
 - **2026-09-21 — `stale`.** All four layers are live and verified against the tree (tripwire on every tick, sync start-gate, 15-min timer last snapshot 09:00:49, `require_tool_sandbox` reporting `enforced`/`bwrap` true), but three things landed after 09-14 and are now written in: the bench-corpus read deny (#651) and the sessionless-write refusal (#1053) in 2.1, and `protected_paths`' second predicate — the write deny-set (#1049), which 2.3 now tabulates against the delete predicate, including the open asymmetry that the Bash lane does not consult it. Corrected: the §3 claim that the suite pins both id producers (it pins only the bench runner; #1333), and the tripwire walk cost, re-measured at ≈12 ms over 5.8k files.
 - **2026-10-21 — `stale`.** All layers live; the tree moved after 09-21 in ways the prose missed. The write deny-set is **five** entries (uv interpreter store, `b8322052`) and §2.3 said four; #1620 and #1757 shut the Bash- and `vault_write`-lane halves of the asymmetry §2.3 still called open — a paragraph contradicting its own table above it; and #2109 landed a kernel layer the doc never described: `agent_mcp/_path_sandbox.py` (`b3b652b6`) ro-binds the deny-set plus `USER.md`/`MEMORY.md` into every ordinary Bash spawn, deliberately failing open with `/state protected_path_sandbox.fallback`. Also corrected: an unresolvable `task:*` parent now sandboxes (#2025); the eval-driver id mint is pinned, so the §3 #1333 bullet is closed; `agent_mcp/main.py` re-pointed to `call_tool`'s third numbered refusal; walk cost re-measured ≈15 ms over 8.6k files; #3078 gave the backup repo dead-lock self-clear and a 3 h stale-snapshot bound. Filed: #3131 (`check_bash_command` counts itself as "five checks" while chaining six), #3132 (the stale-snapshot verdict has no poller), #3133 (three silent-green paths in `tests/test_path_sandbox.py`).
 - **2026-11-20 — `stale`.** All six mechanisms (§2.1–§2.6) still live, and every path, ordinal and threshold re-checked clean (lane 3 = `check_sync_registration`, lane 5 = `check_bash_write_denied`, `_HOOK_ONLY_LABELS` = `{sudo}`, 10%/200-file/20-file/900 s tripwire, 90 % and 900 s in `backup-vault.sh`, `SNAPSHOT_CHECK_SECONDS` 900 s). The H1's "four layers" is the oldest unkept count in the file — it predated §2.2 and §2.6 — so the heading now carries no number (#4441 files the four other docs still stating it). What moved since 10-21: `protected_paths` answers **four** questions, not the two §2.3 tabulated — the read deny-set (#3524, `PROTECTED_READ_ROOTS`) and the vault's Bash-only write root (#3701) are now in the table; `protected_roots()` covers the lloyd **data** roots and `~/.lloyd-data-snapshots`, so §2.3's three-root sentence under-stated its own guard in two places; §2.1's "everything that is not `readOnlyHint` is refused" grew a conditional the doc never recorded (#3403's `LLOYD_BENCH_WRITE_SCOPE`, keyed to `state_is_copied()` on both roots), along with the desktop refusal and the sandboxed credential non-inheritance; #4129 armed the hook on both direct dispatch paths; #3184 added the backup producer's beat as the stale-snapshot reading's third witness. Corrected the walk re-measurement to ≈16 ms / 10.7k files. Filed: #4438 (`check_bash_write_denied`'s docstring still refuses on the grant contextvar #3563 deleted), #4439 (`authority-surfaces.md` row 3 counts three policies for a module declaring four), #4440 (`safety.py`'s lane-2 prose names three protected roots where `protected_roots()` returns six).
+- **2026-12-21 — `stale`.** Re-checked the six mechanisms against the tree and the live seven-day health routes (both route payloads had full-window coverage). Corrected §2.1's grading-corpus read deny to include #5114's registered and repo-local `eval/*/tasks`, `eval/*/seeds` and `eval/*/checks` roots as well as the vault bench directory; the mechanisms remain live. Filed #5345 for the separate `authority-surfaces.md` protected-write map omitting the data-root top-level scratch guard.
