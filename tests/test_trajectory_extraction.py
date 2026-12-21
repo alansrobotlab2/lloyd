@@ -6059,3 +6059,207 @@ def test_the_shrink_override_is_listed_in_help_and_performs_the_rewrite(tmp_path
     written = day_file.parent / "2026-09-04.jsonl"
     assert [json.loads(l)["session_key"] for l in
             written.read_text().splitlines()] == ["20260904_120000_cli1"]
+
+
+
+# ── #5354 (extractor side): the row keeps the prose, and says it is misshapen ──
+#
+# One assistant message in `~/lloyd-data/sessions/20261220_182520_autocode_5e9d.json`
+# carries a `tool_call.function.name` of 927 characters of transcript prose with
+# `arguments: {}`, and its tool result reads `Tool call arguments could not be parsed as
+# JSON: Expecting ',' delimiter: line 1 column 205` — the harness lost the call's
+# argument block, so the call's own prose landed in the name field. The extractor stored
+# it verbatim, `candidate_pattern_key` composed it into a 933-character error key, and
+# `emit_candidates` WROTE a candidate for it at threshold=1. The live corpus is clean
+# only because the default threshold=2 session gate happened to exclude that pattern
+# (24 patterns at threshold=2, none with a >30-char name) — an accident of n, not a
+# guard. A length cap would not close it either: the 43-character `PHANTOM_43` below is
+# already published in `trajectories/2026-12-18.jsonl` and slugifies to a filename that
+# reads as legitimate, so only the character class rejects both.
+
+import ast
+
+PHANTOM_927 = 'Readfile_path" type=\\"string\\" : /home/alansrobotlab/lloyd-work/SM_20261221_022547/home/lloyd/tests/test_architecture_coverage_doc_claims.py", "limit": 40, "offset": 5642, "summary": "Reading more context for insertion point"} Unie="tool_call" index="1" name="Read" tool_call_id="toolu_01T2YhQ7qJd4YMvDq5SxQc9V" summary="Reading more context for insertion point" file_path="/home/alansrobotlab/lloyd-work/SM_20261221_022547/home/lloyd/tests/test_architecture_coverage_doc_claims.py" offset="5642" limit="40" Wait, I need to use the correct format. Let me try again. Let me read around line 5642-5700 to find a good insertion point after the existing similar test. Actually, looking at the prior branch\'s approach, they inserted the new test after `test_the_two_automod_threat_rows_are_anchored_on_the_definitions_that_decide` at around line 5757. Let me check what\'s around there. Let me read lines 5750-5770.:"+isNew":false}},'
+PHANTOM_43 = 'backlog_get_task=\n<parameter name="task_id"'
+PHANTOM_18 = 'backlog_get_task=\n'
+PHANTOMS = (PHANTOM_927, PHANTOM_43, PHANTOM_18)
+
+#: Every tool name the 21 December buckets (`~/lloyd-data/_pipeline/trajectories/
+#: 2026-12-*.jsonl`) carry in `tools[]` or `error_tools[]`, minus the 3 phantoms
+#: above: 107 distinct, 104 accepted, longest `mcp__lloyd__autonomy_get_task` at 29
+#: characters. Measured 2026-12-21 over the published corpus and held here as a
+#: literal, so that "every one of the 104 real tool names still produces exactly the
+#: key it produces today" stays pinned after those buckets rotate out of the store.
+REAL_TOOL_NAMES = (
+    "Bash",
+    "Bash_query",
+    "Bashback_placeholder",
+    "Bashbacklog",
+    "Bashlog",
+    "ClearGoal",
+    "Edit",
+    "ExitPlanMode",
+    "Glob",
+    "Grep",
+    "JSON",
+    "Read",
+    "Scratchpad",
+    "Scratchup",
+    "SetGoal",
+    "Task",
+    "TodoWrite",
+    "VERDICT",
+    "Write",
+    "ambient_decide",
+    "automod_abort",
+    "automod_amend_clause",
+    "automod_gate",
+    "automod_gate_wait",
+    "automod_land",
+    "automod_start",
+    "automod_status",
+    "automod_vault_land",
+    "autonomy_get_task",
+    "autonomy_health",
+    "autonomy_run_task",
+    "autonomy_tasks",
+    "autonomy_write_task",
+    "backlog_boards",
+    "backlog_get_task",
+    "backlog_search",
+    "backlog_tasks",
+    "backlog_write_task",
+    "browser_evaluate",
+    "browser_navigate",
+    "browser_scroll",
+    "browser_snapshot",
+    "browser_tabs",
+    "browser_wait",
+    "calendar_events",
+    "calendar_list",
+    "chat_list_sessions",
+    "command",
+    "commitment_add",
+    "commitment_list",
+    "djev_decide",
+    "djev_rank",
+    "djev_status",
+    "email_folder_refresh",
+    "email_folders",
+    "email_message_headers",
+    "email_messages",
+    "email_read",
+    "email_recent",
+    "email_search",
+    "fact_add",
+    "fact_get",
+    "fact_invalidate",
+    "fact_relate",
+    "fake_add",
+    "grant_list",
+    "graph_affected",
+    "graph_explain",
+    "graph_refresh",
+    "graph_status",
+    "http_fetch",
+    "http_request",
+    "http_search",
+    "mc_get_state",
+    "mc_navigate",
+    "mcp__lloyd__autonomy_get_task",
+    "mcp__lloyd__memory_add",
+    "mcp__lloyd__vault_read",
+    "memory_add",
+    "memory_read",
+    "memory_remove",
+    "memory_replace",
+    "recall_observation",
+    "reminder_cancel",
+    "reminder_set",
+    "research_list",
+    "research_next",
+    "research_propose",
+    "research_stats",
+    "routine_add",
+    "routine_list",
+    "session_inject_context",
+    "session_read",
+    "session_recall",
+    "skills_read",
+    "skills_search",
+    "summary",
+    "tb_searchByThread",
+    "tool",
+    "vault_read",
+    "vault_recall",
+    "vault_search",
+    "vault_write",
+    "watch_list",
+)
+
+
+def test_a_misshapen_tool_name_keeps_its_error_row_and_carries_the_flag(tmp_path):
+    """Clause 4. The row is evidence, so the name stays verbatim — this is the only copy
+    of the harness writing prose into a name field — and the flag is what lets the miner
+    refuse the key and this run's total name it. Silence was the defect: the extractor
+    passed the prose straight through into the candidate corpus and said nothing."""
+    harness_text = ("Tool call arguments could not be parsed as JSON: Expecting ',' "
+                    "delimiter: line 1 column 205")
+    rows = [et.parse_session(write_session(
+               tmp_path, [(PHANTOM_927, {}, harness_text, True)], name="phantom-927")),
+            et.parse_session(write_session(
+               tmp_path, [("Bash", {"command": "ls"}, "boom", True)], name="plain-name"))]
+    phantom_row, plain_row = rows
+    assert phantom_row is not None and phantom_row["tool_count"] == 1
+    assert phantom_row["error_count"] == 1, "the row must survive: it is the evidence"
+    flagged = phantom_row["error_tools"][0]
+    assert flagged["name"] == PHANTOM_927, "the name is kept verbatim, never normalised"
+    assert flagged["tool_name_shape_ok"] is False
+    assert plain_row["error_tools"][0]["tool_name_shape_ok"] is True
+
+    rejected_rows, rejected_names = et.shape_rejected_error_rows(rows)
+    assert rejected_rows == 1
+    assert rejected_names == [PHANTOM_927]
+    line = et.shape_rejected_line(rejected_rows, rejected_names)
+    assert "implausible tool name: 1" in line
+    assert "1 distinct name" in line and "927 chars" in line
+
+
+def test_the_shape_flag_survives_the_bucket_json_round_trip(tmp_path):
+    """The seam the miner reads across: the flag is only worth having if it is still
+    there after the row is written to a bucket and read back, because
+    `split_by_tool_name_shape` and the run total read the flag rather than re-running the
+    predicate over whatever the rule happens to say today."""
+    row = et.parse_session(write_session(
+        tmp_path, [(PHANTOM_43, {}, "Tool call arguments could not be parsed as JSON", True)],
+        name="phantom-43"))
+    restored = json.loads(json.dumps(row))
+    assert restored["error_tools"][0]["tool_name_shape_ok"] is False
+    assert et.shape_rejected_error_rows([restored]) == (1, [PHANTOM_43])
+    # A row written before the flag existed is an old row, not a rejection.
+    old = json.loads(json.dumps(row))
+    old["error_tools"][0].pop("tool_name_shape_ok")
+    assert et.shape_rejected_error_rows([old]) == (0, [])
+
+
+def test_the_run_prints_its_shape_rejected_total_from_the_rows_it_wrote():
+    """Clause 4's "printed per-run total", pinned structurally because `main()` is the
+    only place a run's rows exist together: it has to count the rows it just parsed and
+    print the line, not merely expose helpers somebody might call. Always-on printing is
+    pinned by the wording of `shape_rejected_line` itself, which carries a count for
+    every input including the empty one (#2644)."""
+    tree = ast.parse((_ROOT / "scripts" / "extract-trajectories.py").read_text(encoding="utf-8"))
+    main = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == "main")
+    called = {node.func.id for node in ast.walk(main)
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)}
+    assert {"shape_rejected_error_rows", "shape_rejected_line", "print"} <= called
+    prints_the_total = any(
+        isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        and node.func.id == "print"
+        and any(isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
+                and inner.func.id == "shape_rejected_line"
+                for inner in ast.walk(node))
+        for node in ast.walk(main))
+    assert prints_the_total, "main() must print the total, not merely compute it"
+    assert et.shape_rejected_line(0, []).startswith("Error rows with an implausible tool name: 0")

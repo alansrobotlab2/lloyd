@@ -424,6 +424,81 @@ HARNESS_BLOCK_RE = re.compile(
 )
 
 
+# ── Tool-name shape (#5354) ──────────────────────────────────────────────────
+#
+# A `tool_call.function.name` is an identifier, not free text — and downstream it is
+# a JOIN KEY, not a label: `candidate_pattern_key()` in `mine-trajectories.py`
+# returns `f"{tool_name}/{error_type}"`, and that string is the only link between a
+# candidate file and its row in the verdict ledger. On 2026-12-20 one assistant
+# message (`sessions/20261220_182520_autocode_5e9d.json`) carried a `function.name`
+# of 927 characters of transcript prose with `arguments: {}`, and its result read
+# `Tool call arguments could not be parsed as JSON: Expecting ',' delimiter: line 1
+# column 205` — the harness lost the call's argument block, so the prose landed in
+# the name field and this script stored it verbatim. It reached key derivation as a
+# 933-character pattern key, which `skill_verdicts.py`'s `^pattern:\s*(\S+)` reads
+# back as 14 characters: the mint side and the read side of the ledger join were
+# different strings and both looked populated.
+#
+# The guard is a character class plus a ceiling, never a ceiling alone. The sweep
+# that found the 927-char name also found a 43-character
+# `backlog_get_task=\n<parameter name="task_id"` already published in
+# `_pipeline/trajectories/2026-12-18.jsonl`: 43 clears any sane length cap and
+# slugifies to `backlog-get-task-parameter-name-task-id`, a filename that reads as
+# legitimate. Measured over all 21 December buckets (107 distinct tool names across
+# `tools[]` and `error_tools[]`): this class admits 104 of them — every hyphenated
+# MCP name, and the longest real name, `mcp__lloyd__autonomy_get_task`, at 29
+# characters — and rejects exactly the 3 phantoms (927, 43, and an 18-character
+# `backlog_get_task=\n` truncation of the second).
+TOOL_NAME_MAX_LEN = 64
+TOOL_NAME_SHAPE_RE = re.compile(rf"[A-Za-z0-9_-]{{1,{TOOL_NAME_MAX_LEN}}}\Z")
+
+
+def is_plausible_tool_name(name: object) -> bool:
+    """Whether `name` has the shape of a tool identifier: 1-64 of [A-Za-z0-9_-].
+
+    One definition, shared with `mine-trajectories.py` by import (`_extractor_module`),
+    because the writer of the corpus and the composer of the ledger key have to refuse
+    the same strings — a rule restated in two files is a rule that drifts one member
+    at a time, and these two sides already disagreed once (#5354). `\\Z`, not `$`: an
+    embedded newline must not pass an end-anchor. A non-str is refused rather than
+    coerced — a dict or a list in this field is the same corruption wearing JSON.
+    """
+    return isinstance(name, str) and TOOL_NAME_SHAPE_RE.match(name) is not None
+
+
+def shape_rejected_error_rows(trajectories: list[dict]) -> tuple[int, list[str]]:
+    """(`rows`, `names`) for the `error_tools[]` entries this run flagged as misshapen.
+
+    Counted off the flag, never off a re-run of the predicate over the row: the flag is
+    what the row carries, so a bucket written before the flag existed reports 0 instead
+    of being re-judged by whatever the rule says today. `is False`, not falsy — an
+    absent key is an old row, not a rejection.
+    """
+    rows = 0
+    names: list[str] = []
+    for traj in trajectories:
+        for et in traj.get("error_tools", []):
+            if et.get("tool_name_shape_ok") is False:
+                rows += 1
+                names.append(str(et.get("name", "")))
+    return rows, names
+
+
+def shape_rejected_line(rows: int, names: list[str]) -> str:
+    """This run's printed total of shape-rejected error rows.
+
+    Printed on every run, the zero included: a line that appears only when the guard
+    bites cannot tell "nothing was misshapen tonight" apart from "the build you ran has
+    no guard" — the same reasoning behind the miner's always-on suppressed-key split
+    (#2644). The distinct-name count and the longest length are here because the
+    finding this closes was a single call, and a bare `1` reads like noise.
+    """
+    distinct = sorted(set(names))
+    longest = max((len(n) for n in distinct), default=0)
+    return (f"Error rows with an implausible tool name: {rows} "
+            f"({len(distinct)} distinct name(s), longest {longest} chars)")
+
+
 def classify_failure(content_text: str, exit_code: int | None) -> str:
     """Class of a step the extractor already flagged as failed.
 
@@ -829,6 +904,12 @@ def parse_session(path: Path) -> dict | None:
         if is_error:
             error_tools.append({
                 "name": name,
+                # Shape, not verdict. The name above stays verbatim — this row is the
+                # evidence that the harness wrote prose into a name field, and dropping
+                # or truncating it here would destroy the only copy of the incident. The
+                # flag is what lets the miner refuse the key and this run's total name
+                # it, instead of passing the prose through to both (#5354).
+                "tool_name_shape_ok": is_plausible_tool_name(name),
                 "sequence": seq,
                 # Read from `res_summary` — the text this row persists — never
                 # from `content_text`, so no candidate can carry a keyword that
@@ -1393,6 +1474,12 @@ def main() -> None:
             failed += 1
 
     print(f"  Parsed: {len(trajectories)}  Skipped (no tools): {skipped}  Failed: {failed}", file=sys.stderr)
+
+    # One line per run, the zero included, from the rows this run just wrote — the
+    # loud half of #5354: the extractor kept passing prose through and nothing said
+    # so, which is why a 927-character name reached the candidate key unremarked.
+    _rejected_rows, _rejected_names = shape_rejected_error_rows(trajectories)
+    print(f"  {shape_rejected_line(_rejected_rows, _rejected_names)}", file=sys.stderr)
 
     # Write output
     if trajectories:

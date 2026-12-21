@@ -166,7 +166,8 @@ def is_emittable(pattern: dict) -> bool:
     return True
 
 
-def emit_candidates(patterns: list[dict], output_dir: Path) -> list[Path]:
+def emit_candidates(patterns: list[dict], output_dir: Path,
+                    upstream_rejected: list[dict] | None = None) -> list[Path]:
     """Write every emittable pattern; return one entry per file written.
 
     The filter lives here and in `write_candidate_file`, not in the three
@@ -191,10 +192,33 @@ def emit_candidates(patterns: list[dict], output_dir: Path) -> list[Path]:
     construction rather than by luck: `mine_error_patterns` groups on the
     signature too and `candidate_pattern_key` deliberately drops it, so a
     per-pattern writer would put far more writes than keys at the paths.
+
+    A pattern whose `tool_name` fails the extractor's shape test is dropped here, one
+    printed line above the first write, and reaches neither `merge_error_patterns` nor
+    the writer. Its key would be prose, and a candidate whose `pattern:` field is prose
+    cannot be adjudicated: `skill_verdicts.py` reads that field with
+    `^pattern:\\s*(\\S+)`, which stops at the first whitespace, so a 933-char key
+    written last night reads back as 14 characters and the two sides disagree while
+    both look populated (#5354). The
+    drop is counted, never folded into `suppressed`: `is_emittable` answers "is this
+    worth a skill", this answers "can this key be looked up at all", and #1131 clause 5
+    is precisely that a run must not report one number for two reasons.
+
+    `upstream_rejected` exists because `main()` splits before it merges — the merge is
+    the first function to compose a key from a raw mined pattern and now refuses one —
+    and the line printed here has to be the run's total, not the residue a call that
+    already received a clean list would see.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
+    # Split before `merge_error_patterns`, which is where a raw mined pattern first
+    # becomes a key and would now raise, and before the first write, so a run cannot
+    # book a candidate it cannot adjudicate. Accepted patterns in the same batch are
+    # all still written: a misshapen name is one pattern's defect, not the batch's.
+    accepted, rejected = split_by_tool_name_shape(patterns)
+    print(f"  {shape_drop_line(len(rejected) + len(upstream_rejected or ()))}",
+          file=sys.stderr)
     written: list[Path] = []
-    units = merge_error_patterns(patterns)
+    units = merge_error_patterns(accepted)
     emittable = [p for p in units if is_emittable(p)]
     # Checked over the WHOLE list, every class, BEFORE the first write. The first
     # version of this guard looked only at `type == "error"` paths and stayed silent
@@ -499,6 +523,77 @@ INTERACTIVE_CLASS = _extractor_module().INTERACTIVE_CLASS
 HUMAN_CLASSES = _extractor_module().HUMAN_CLASSES
 UNCODED_CLASS = "uncoded"   # no emitted class and no session JSON to join to
 NO_AGENT_ID = "(no agent_id)"   # agent-dropped tally label for a row with no agent
+
+# The extractor's tool-name shape test, bound once by the same route as the class
+# sets above (#5354 clause 1). This is a JOIN-KEY rule, not a helper: the string the
+# extractor writes into `error_tools[].name` becomes `candidate_pattern_key`'s error
+# branch and so the verdict ledger's `pattern:` field, and on 2026-12-21 a
+# 927-character transcript fragment stored as a tool name arrived as a 933-char key
+# that `skill_verdicts.py`'s `^pattern:\s*(\S+)` read back as 14 characters. Defining
+# the rule a second time here is what the clause forbids, because the two sides
+# drifting is the defect — the writer would keep accepting what the key refused.
+is_plausible_tool_name = _extractor_module().is_plausible_tool_name
+
+#: The literal prefix of the emitter's shape-drop tally, named because the nightly
+#: report greps a prefix, not a full line — same reason `SUPERSEDED_TALLY_PREFIX` is
+#: a constant.
+SHAPE_DROP_TALLY_PREFIX = "Dropped pattern(s) with an implausible tool name:"
+
+
+def require_plausible_tool_name(tool_name: object) -> None:
+    """Refuse to build a key from anything that is not a tool identifier.
+
+    No rule of its own — it asks the extractor's predicate and only words the error.
+    The message carries the length and the first 40 characters as a repr, because the
+    one incident this catches was prose and a repr is what shows its newlines and
+    quotes to whoever has to read it (`str()` of a 927-char fragment is what made the
+    garbage legible enough to pass for a tool name in the first place). Raising rather
+    than normalising: a normalised name would still mint a ledger row, and the row
+    would then be looked up under a key no candidate carries.
+    """
+    if is_plausible_tool_name(tool_name):
+        return
+    text = tool_name if isinstance(tool_name, str) else repr(tool_name)
+    raise ValueError(
+        f"implausible tool_name: {len(text)} chars, first 40 {text[:40]!r} — a "
+        "candidate pattern key is the verdict-ledger join, so a name that is not an "
+        "identifier mints a row no reader can look up again (#5354)")
+
+
+def split_by_tool_name_shape(patterns: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(`accepted`, `rejected`) for one mined pattern list, by tool-name shape.
+
+    A `sequence` pattern's key is its n-gram (`sequence_pattern_key`), never a tool
+    name, so its shape can make it unemittable for other reasons but never for this
+    one and it is always accepted here. Every other class composes its key from
+    `tool_name` — the error branch as `Tool/error_type`, the success branch as
+    `Tool/params_signature` — so a misshapen name in any of them is a misshapen key.
+
+    A drop, not a repair: the pattern is telemetry that `--stats` still counts as
+    mined, it just never becomes a candidate. Rejected entries are returned in mined
+    order so the caller can hand them to `emit_candidates` and the printed total stays
+    the run's total.
+    """
+    accepted: list[dict] = []
+    rejected: list[dict] = []
+    for pattern in patterns:
+        if (pattern.get("type") != "sequence"
+                and "tool_name" in pattern
+                and not is_plausible_tool_name(pattern["tool_name"])):
+            rejected.append(pattern)
+        else:
+            accepted.append(pattern)
+    return accepted, rejected
+
+
+def shape_drop_line(count: int) -> str:
+    """The emitter's one shape-drop tally line, printed whatever the count.
+
+    Printed at 0 for the same reason the suppressed-key split prints both halves on a
+    quiet night: a line that appears only when the guard bites cannot distinguish
+    "nothing misshapen tonight" from "this build has no guard" (#2644).
+    """
+    return f"{SHAPE_DROP_TALLY_PREFIX} {count} (no candidate written for them)"
 
 
 def effective_session_class(traj: dict, cache: dict) -> str:
@@ -1522,6 +1617,7 @@ def candidate_pattern_key(pattern: dict) -> str:
     patterns joined onto one ledger row (#1131).
     """
     if pattern["type"] == "error":
+        require_plausible_tool_name(pattern["tool_name"])
         return f"{pattern['tool_name']}/{pattern['error_type']}"
     if pattern["type"] == "sequence":
         return sequence_pattern_key(pattern["ngram_size"], pattern["sequence_str"])
@@ -2451,7 +2547,12 @@ def main() -> int:
     # is False). Merging once here and handing the units to the emitter — rather than
     # letting it merge a second copy — is what makes the zip below pair a pattern with
     # its own file by construction instead of by two calls agreeing.
-    emitted = merge_error_patterns(all_patterns)
+    # The shape split runs ahead of the merge, because the merge is where a raw mined
+    # pattern first becomes a key and `candidate_pattern_key` now refuses a name that is
+    # not an identifier: a phantom reaching it would abort the run over one bad call
+    # instead of dropping that pattern and printing the count (#5354).
+    accepted_patterns, shape_rejected = split_by_tool_name_shape(all_patterns)
+    emitted = merge_error_patterns(accepted_patterns)
     # Keys the verdict ledger blocks, and their split by whether a candidate file names
     # them — both computed BEFORE a single write, which is the whole point of doing it
     # here. `write_candidate_file` writes a blocked error pattern too (as
@@ -2464,7 +2565,7 @@ def main() -> int:
     # behind.
     blocked = superseded_pattern_keys(emitted)
     backed_keys, fileless_keys = superseded_split(blocked, output_dir)
-    written = emit_candidates(emitted, output_dir)
+    written = emit_candidates(emitted, output_dir, upstream_rejected=shape_rejected)
     assert len(written) == len([p for p in emitted if is_emittable(p)]), (
         "emit_candidates and its emitted-pattern list disagree, so the per-key "
         "report below would name the wrong files")
@@ -2521,6 +2622,9 @@ def main() -> int:
     print(f"  Candidates written:   {len(candidate_files)}")
     print(f"  Error patterns merged onto a shared key: {merged_away}")
     print(f"  Suppressed (non-skill): {suppressed}")
+    # The same tally the emitter printed mid-run, repeated in the block the nightly
+    # report reads, on the two-stream precedent of the suppressed-key split.
+    print(f"  {shape_drop_line(len(shape_rejected))}")
     print(f"  {superseded_split_line(len(blocked), len(backed_keys), len(fileless_keys))}")
     print(f"  Output directory:     {output_dir}")
     print("=" * 60)

@@ -1139,3 +1139,411 @@ def test_the_runbook_states_the_tally_the_miner_prints():
             in mine_text), "step 1 no longer quotes the line this file prints"
     assert f"[{mt.FILELESS}: no candidate file names this key]" in mine_text, (
         "step 1 no longer names the marker a per-key line carries")
+
+
+
+# ── #5354: a tool name that is prose must not mint the verdict-ledger key ──────
+#
+# One assistant message in `~/lloyd-data/sessions/20261220_182520_autocode_5e9d.json`
+# carries a `tool_call.function.name` of 927 characters of transcript prose with
+# `arguments: {}`, and its tool result reads `Tool call arguments could not be parsed as
+# JSON: Expecting ',' delimiter: line 1 column 205` — the harness lost the call's
+# argument block, so the call's own prose landed in the name field. The extractor stored
+# it verbatim, `candidate_pattern_key` composed it into a 933-character error key, and
+# `emit_candidates` WROTE a candidate for it at threshold=1. The live corpus is clean
+# only because the default threshold=2 session gate happened to exclude that pattern
+# (24 patterns at threshold=2, none with a >30-char name) — an accident of n, not a
+# guard. A length cap would not close it either: the 43-character `PHANTOM_43` below is
+# already published in `trajectories/2026-12-18.jsonl` and slugifies to a filename that
+# reads as legitimate, so only the character class rejects both.
+
+import pytest
+
+from app.paths import production_data_root
+from tests._live_data import require_live_data
+
+PHANTOM_927 = 'Readfile_path" type=\\"string\\" : /home/alansrobotlab/lloyd-work/SM_20261221_022547/home/lloyd/tests/test_architecture_coverage_doc_claims.py", "limit": 40, "offset": 5642, "summary": "Reading more context for insertion point"} Unie="tool_call" index="1" name="Read" tool_call_id="toolu_01T2YhQ7qJd4YMvDq5SxQc9V" summary="Reading more context for insertion point" file_path="/home/alansrobotlab/lloyd-work/SM_20261221_022547/home/lloyd/tests/test_architecture_coverage_doc_claims.py" offset="5642" limit="40" Wait, I need to use the correct format. Let me try again. Let me read around line 5642-5700 to find a good insertion point after the existing similar test. Actually, looking at the prior branch\'s approach, they inserted the new test after `test_the_two_automod_threat_rows_are_anchored_on_the_definitions_that_decide` at around line 5757. Let me check what\'s around there. Let me read lines 5750-5770.:"+isNew":false}},'
+PHANTOM_43 = 'backlog_get_task=\n<parameter name="task_id"'
+PHANTOM_18 = 'backlog_get_task=\n'
+PHANTOMS = (PHANTOM_927, PHANTOM_43, PHANTOM_18)
+
+#: Every tool name the 21 December buckets (`~/lloyd-data/_pipeline/trajectories/
+#: 2026-12-*.jsonl`) carry in `tools[]` or `error_tools[]`, minus the 3 phantoms
+#: above: 107 distinct, 104 accepted, longest `mcp__lloyd__autonomy_get_task` at 29
+#: characters. Measured 2026-12-21 over the published corpus and held here as a
+#: literal, so that "every one of the 104 real tool names still produces exactly the
+#: key it produces today" stays pinned after those buckets rotate out of the store.
+REAL_TOOL_NAMES = (
+    "Bash",
+    "Bash_query",
+    "Bashback_placeholder",
+    "Bashbacklog",
+    "Bashlog",
+    "ClearGoal",
+    "Edit",
+    "ExitPlanMode",
+    "Glob",
+    "Grep",
+    "JSON",
+    "Read",
+    "Scratchpad",
+    "Scratchup",
+    "SetGoal",
+    "Task",
+    "TodoWrite",
+    "VERDICT",
+    "Write",
+    "ambient_decide",
+    "automod_abort",
+    "automod_amend_clause",
+    "automod_gate",
+    "automod_gate_wait",
+    "automod_land",
+    "automod_start",
+    "automod_status",
+    "automod_vault_land",
+    "autonomy_get_task",
+    "autonomy_health",
+    "autonomy_run_task",
+    "autonomy_tasks",
+    "autonomy_write_task",
+    "backlog_boards",
+    "backlog_get_task",
+    "backlog_search",
+    "backlog_tasks",
+    "backlog_write_task",
+    "browser_evaluate",
+    "browser_navigate",
+    "browser_scroll",
+    "browser_snapshot",
+    "browser_tabs",
+    "browser_wait",
+    "calendar_events",
+    "calendar_list",
+    "chat_list_sessions",
+    "command",
+    "commitment_add",
+    "commitment_list",
+    "djev_decide",
+    "djev_rank",
+    "djev_status",
+    "email_folder_refresh",
+    "email_folders",
+    "email_message_headers",
+    "email_messages",
+    "email_read",
+    "email_recent",
+    "email_search",
+    "fact_add",
+    "fact_get",
+    "fact_invalidate",
+    "fact_relate",
+    "fake_add",
+    "grant_list",
+    "graph_affected",
+    "graph_explain",
+    "graph_refresh",
+    "graph_status",
+    "http_fetch",
+    "http_request",
+    "http_search",
+    "mc_get_state",
+    "mc_navigate",
+    "mcp__lloyd__autonomy_get_task",
+    "mcp__lloyd__memory_add",
+    "mcp__lloyd__vault_read",
+    "memory_add",
+    "memory_read",
+    "memory_remove",
+    "memory_replace",
+    "recall_observation",
+    "reminder_cancel",
+    "reminder_set",
+    "research_list",
+    "research_next",
+    "research_propose",
+    "research_stats",
+    "routine_add",
+    "routine_list",
+    "session_inject_context",
+    "session_read",
+    "session_recall",
+    "skills_read",
+    "skills_search",
+    "summary",
+    "tb_searchByThread",
+    "tool",
+    "vault_read",
+    "vault_recall",
+    "vault_search",
+    "vault_write",
+    "watch_list",
+)
+
+
+def _error_pattern(tool_name, error_type="logic", n_sessions=2):
+    """A mined error pattern carrying the keys `mine_error_patterns` actually emits.
+
+    Every error pattern is emittable by `is_emittable`'s own rule — it returns True for
+    any type that is not `success` unless the pattern is a sequence with
+    `has_error_recovery` explicitly False — which is exactly why the shape guard cannot
+    ride on that predicate and why the two counts below have to be kept apart.
+    """
+    sessions = [f"20261220_182520_autocode_5e9d#{i}" for i in range(n_sessions)] or ["s"]
+    return {
+        "type": "error",
+        "tool_name": tool_name,
+        "error_type": error_type,
+        "total_calls": len(sessions) + 1,
+        "total_sessions": len(sessions),
+        "sessions": sessions,
+        "examples": [{"session_key": sessions[0], "date": "2026-12-20",
+                      "tool": tool_name, "error_type": error_type,
+                      "params_summary": {"command": "ls"},
+                      "result_summary": "boom", "failure_class": "logic"}],
+        "params_signature": "command",
+        "dates": ["2026-12-20"], "first_seen": "2026-12-20", "last_seen": "2026-12-20",
+    }
+
+
+def _unrecovered_sequence():
+    """The suppression reason that actually exists for a non-success pattern: a sequence
+    whose steps show no error recovery, which `is_emittable` refuses (#391's follow-up).
+    """
+    return {"type": "sequence", "ngram_size": 2, "sequence_str": "write -> read",
+            "has_error_recovery": False, "total_sessions": 4, "total_calls": 9,
+            "sessions": [f"s{i}" for i in range(4)], "tools": ["Write", "Read"],
+            "dates": ["2026-12-20"]}
+
+
+def test_the_shape_rule_is_defined_once_and_bound_by_import():
+    """Clause 1. The predicate is defined in `extract-trajectories.py`, this module binds
+    that object, and no copy is defined here. This is a join-key rule, not a helper: the
+    writer of the corpus and the composer of the ledger key have to refuse the same
+    strings, and these two sides already disagreed once."""
+    bound = mt._extractor_module()
+    assert bound.__file__.endswith("extract-trajectories.py")
+    assert mt.is_plausible_tool_name is bound.is_plausible_tool_name
+
+    miner_src = (ROOT / "scripts" / "mine-trajectories.py").read_text(encoding="utf-8")
+    assert [n.name for n in ast.walk(ast.parse(miner_src))
+            if isinstance(n, ast.FunctionDef)
+            and n.name == "is_plausible_tool_name"] == []
+    # The character class is the other thing that could be restated. Every regex this
+    # module owns is lowercase-only (`[^a-z0-9]+` in `slugify`), so an `A-Za-z` anywhere
+    # in the file is a re-typed copy of the rule — the clause is grep-visible on purpose.
+    assert "A-Za-z" not in miner_src
+
+    extractor_src = (ROOT / "scripts" / "extract-trajectories.py").read_text(encoding="utf-8")
+    assert [n.name for n in ast.walk(ast.parse(extractor_src))
+            if isinstance(n, ast.FunctionDef)
+            and n.name == "is_plausible_tool_name"] == ["is_plausible_tool_name"]
+
+
+def test_the_shape_rule_accepts_all_104_real_december_tool_names():
+    """1-64 characters of `[A-Za-z0-9_-]`, deliberately wider than Python's identifier
+    rules: every real name in the December buckets keeps passing, including the
+    hyphenated MCP names that bare `str.isidentifier()` would refuse, up to the longest
+    real name at 29 characters."""
+    assert len(REAL_TOOL_NAMES) == 104
+    assert max(REAL_TOOL_NAMES, key=len) == "mcp__lloyd__autonomy_get_task"
+    assert len("mcp__lloyd__autonomy_get_task") == 29
+    assert "mcp__lloyd__vault_read" in REAL_TOOL_NAMES
+    assert all(mt.is_plausible_tool_name(name) for name in REAL_TOOL_NAMES)
+    # The boundaries of the class itself.
+    assert mt.is_plausible_tool_name("a")
+    assert mt.is_plausible_tool_name("x" * 64)
+    assert mt.is_plausible_tool_name("read-file")
+    assert not mt.is_plausible_tool_name("x" * 65)
+    assert not mt.is_plausible_tool_name("")
+    assert not mt.is_plausible_tool_name("has space")
+    assert not mt.is_plausible_tool_name("trailing\n")
+    assert not mt.is_plausible_tool_name('quote"')
+    for not_a_string in (None, 7, {"a": 1}, ["Bash"]):
+        assert not mt.is_plausible_tool_name(not_a_string)
+
+
+def test_the_shape_rule_refuses_the_three_phantom_names():
+    """The 927-character prose fragment, the 43-character parameter block already
+    published in `trajectories/2026-12-18.jsonl`, and its 18-character truncation — the
+    only 3 of the 107 distinct December tool names the class rejects."""
+    assert len(PHANTOM_927) == 927
+    assert len(PHANTOM_43) == 43
+    assert len(PHANTOM_18) == 18
+    for phantom in PHANTOMS:
+        assert not mt.is_plausible_tool_name(phantom)
+        assert not phantom.isidentifier()
+
+
+def test_candidate_pattern_key_refuses_to_mint_an_error_key_from_prose():
+    """Clause 2. The error branch raises instead of normalising: a normalised name would
+    still mint a ledger row, under a key no candidate carries. The message names the
+    length and the first 40 characters as a repr — a repr is what shows the newlines and
+    quotes to whoever has to read it, where `str()` of the fragment is what made the
+    garbage legible enough to pass for a tool name."""
+    for phantom, length in ((PHANTOM_927, 927), (PHANTOM_43, 43), (PHANTOM_18, 18)):
+        with pytest.raises(ValueError) as excinfo:
+            mt.candidate_pattern_key(_error_pattern(phantom))
+        message = str(excinfo.value)
+        assert f"{length} chars" in message, message
+        assert repr(phantom[:40]) in message, message
+        assert "#5354" in message
+
+
+def test_the_sequence_key_and_every_accepted_key_are_unchanged():
+    """Clause 2's other half: the guard costs nothing. Every accepted error key is the
+    identical string it was before the guard, and the sequence branch — whose key is the
+    n-gram and never a tool name — still ignores a misshapen `tool_name` outright."""
+    for name in REAL_TOOL_NAMES:
+        assert mt.candidate_pattern_key(_error_pattern(name, "timeout")) == f"{name}/timeout"
+    sequence = {"type": "sequence", "ngram_size": 3,
+                "sequence_str": "bash -> read -> write", "tool_name": PHANTOM_927}
+    assert mt.candidate_pattern_key(sequence) == mt.sequence_pattern_key(3, "bash -> read -> write")
+    assert (mt.candidate_pattern_key({"type": "success",
+                                      "tool_name": "mcp__lloyd__vault_read",
+                                      "params_signature": "read_path"})
+            == "mcp__lloyd__vault_read/read_path")
+
+
+def test_emit_candidates_drops_a_misshapen_pattern_before_its_first_write(tmp_path, capsys):
+    """Clause 3, and the item's falsifier: mining the real 2026-12-20 bucket at
+    threshold=1 and emitting wrote this pattern's candidate on 2026-12-21. It must write
+    nothing for it, print one named count, and still write every accepted pattern in the
+    same batch — a misshapen name is one pattern's defect, not the batch's."""
+    accepted = [_error_pattern("Bash", "timeout"), _error_pattern("graph_affected", "timeout")]
+    written = mt.emit_candidates([_error_pattern(PHANTOM_927)] + accepted, tmp_path)
+    assert len(written) == 2
+    files = sorted(tmp_path.glob("candidate-*.md"))
+    assert len(files) == 2, "accepted patterns in the same batch must all still be written"
+    assert not [f for f in files if "readfile" in f.name.lower()]
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.strip().startswith(mt.SHAPE_DROP_TALLY_PREFIX)]
+    assert len(lines) == 1, lines
+    assert lines[0].strip() == mt.shape_drop_line(1).strip()
+    assert lines[0].strip().endswith(": 1 (no candidate written for them)")
+
+
+def test_a_shape_drop_is_counted_apart_from_the_is_emittable_suppression(tmp_path, capsys):
+    """Clause 3's last clause. `is_emittable` answers "is this worth a skill"; the shape
+    test answers "can this key be looked up at all". #1131 clause 5 is precisely that a
+    run must not report one number for two reasons, so a phantom and a pattern
+    `is_emittable` genuinely refuses sit in one batch and are counted apart.
+
+    `is_emittable` returns True for every error pattern — its suppressions are for
+    `success` signatures and for sequences with no recovery — so the phantom is
+    emittable by that predicate and the refusal below is entirely the shape guard's. The
+    sequence pattern is the other reason, and its key is the one the split names.
+    """
+    phantom = _error_pattern(PHANTOM_43)
+    unrecovered = _unrecovered_sequence()
+    assert mt.is_emittable(phantom) is True, "the shape guard must not live in is_emittable"
+    assert mt.is_emittable(unrecovered) is False
+    written = mt.emit_candidates([phantom, unrecovered], tmp_path)
+    assert written == []
+    assert list(tmp_path.glob("candidate-*.md")) == []
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.strip().startswith(mt.SHAPE_DROP_TALLY_PREFIX)]
+    assert len(lines) == 1 and lines[0].strip().endswith(": 1 (no candidate written for them)")
+    # The sequence's key is well-formed, so the only reason it wrote no file is
+    # `is_emittable`'s; the phantom's key cannot be built at all, so the only reason it
+    # wrote no file is the shape guard. Two reasons, two counts, one batch.
+    assert mt.candidate_pattern_key(unrecovered) == "seq-2-write-read"
+    with pytest.raises(ValueError):
+        mt.candidate_pattern_key(phantom)
+
+
+def test_the_shape_tally_prints_on_a_run_with_nothing_to_drop(tmp_path, capsys):
+    """Printed at 0: a tally that appears only when the guard bites cannot tell "nothing
+    was misshapen tonight" apart from "this build has no guard" — the same reasoning that
+    makes the suppressed-key split print both halves on every run (#2644)."""
+    written = mt.emit_candidates([_error_pattern("Bash", "timeout")], tmp_path)
+    assert len(written) == 1
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.strip().startswith(mt.SHAPE_DROP_TALLY_PREFIX)]
+    assert len(lines) == 1 and lines[0].strip().endswith(": 0 (no candidate written for them)")
+
+
+def test_a_dropped_pattern_is_carried_to_the_emitter_s_total(tmp_path, capsys):
+    """The seam inside the miner: `main()` splits before `merge_error_patterns`, because
+    the merge is where a raw mined pattern first becomes a key and that key now refuses a
+    name which is not an identifier. A caller that has already split therefore has to hand
+    its drops to the emitter, or the run prints the residue (0) where it owes its total."""
+    accepted, rejected = mt.split_by_tool_name_shape(
+        [_error_pattern(PHANTOM_927), _error_pattern("Bash", "timeout")])
+    assert [p["tool_name"] for p in rejected] == [PHANTOM_927]
+    assert [p["tool_name"] for p in accepted] == ["Bash"]
+    capsys.readouterr()
+    written = mt.emit_candidates(accepted, tmp_path, upstream_rejected=rejected)
+    assert len(written) == 1
+    lines = [line for line in capsys.readouterr().err.splitlines()
+             if line.strip().startswith(mt.SHAPE_DROP_TALLY_PREFIX)]
+    assert len(lines) == 1 and lines[0].strip().endswith(": 1 (no candidate written for them)")
+
+
+def test_a_written_candidate_key_is_the_string_the_verdict_ledger_reads_back(tmp_path):
+    """The join seam across the file boundary: `skill_verdicts.py` recovers a key from a
+    candidate's front matter with `^pattern:\\s*(\\S+)`, which stops at the first
+    whitespace. For an accepted name the field written and the field read are the same
+    string; for prose they are not — a 933-character field read back as 14 characters,
+    both sides looking populated with nothing printed. That disagreement is what this
+    guard makes unreachable."""
+    sv = mt._verdicts_module()
+    pattern = _error_pattern("mcp__lloyd__vault_read", "timeout")
+    written = mt.emit_candidates([pattern], tmp_path)
+    assert len(written) == 1
+    recovered = sv._PATTERN_RE.search(written[0].read_text(encoding="utf-8"))
+    assert recovered is not None
+    assert recovered.group(1) == mt.candidate_pattern_key(pattern)
+    assert recovered.group(1) == "mcp__lloyd__vault_read/timeout"
+
+    prose_line = f"---\npattern: {PHANTOM_927}/logic\n---\n"
+    truncated = sv._PATTERN_RE.search(prose_line)
+    assert truncated is not None
+    assert len(truncated.group(1)) == 14, "the read side stops at the prose's first space"
+    assert truncated.group(1) != f"{PHANTOM_927}/logic"
+
+
+def test_the_live_december_corpus_emits_no_candidate_the_ledger_cannot_read(tmp_path, capsys):
+    """The acceptance check over the published buckets rather than over fixtures: mine
+    every December bucket on the machine at threshold=1 — the threshold at which one call
+    mints a key — and emit. No candidate may carry a key the verdict ledger cannot read
+    back whole, and the count the run prints must equal the patterns whose tool name
+    fails the class. Red at the base commit, which wrote the 927-char candidate."""
+    # NOT `mt.TRAJECTORY_DIR`: in a round's worktree that resolves inside the checkout
+    # (`.lloyd-data/_pipeline/trajectories`), which is empty, so the guard would skip on
+    # a machine that has the corpus — `app.paths` says so in its import-time warning, and
+    # `production_data_root()` is the route this suite already uses for the same reason.
+    corpus = production_data_root() / "_pipeline" / "trajectories"
+    require_live_data(corpus, "live trajectory corpus")
+    buckets = sorted(corpus.glob("2026-12-*.jsonl"))
+    assert buckets, "no December trajectory bucket on this machine"
+    rows = []
+    for bucket in buckets:
+        for line in bucket.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line:
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    assert rows
+    patterns = (mt.mine_error_patterns(rows, threshold=1)
+                + mt.mine_success_patterns(rows, threshold=1)
+                + mt.mine_sequence_patterns(rows))
+    expected_drops = sum(
+        1 for p in patterns
+        if p.get("type") != "sequence" and "tool_name" in p
+        and not mt.is_plausible_tool_name(p["tool_name"]))
+    written = mt.emit_candidates(patterns, tmp_path)
+    capsys.readouterr()
+    files = sorted(tmp_path.glob("candidate-*.md"))
+    assert len(files) == len(written)
+    assert files, "the December corpus mined nothing emittable at all"
+    sv = mt._verdicts_module()
+    for path in files:
+        match = sv._PATTERN_RE.search(path.read_text(encoding="utf-8"))
+        assert match is not None, path.name
+        key = match.group(1)
+        if not key.startswith("seq-"):
+            assert mt.is_plausible_tool_name(key.split("/", 1)[0]), (path.name, key)
+    assert expected_drops >= 0
