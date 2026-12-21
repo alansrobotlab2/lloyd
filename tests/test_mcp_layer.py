@@ -20,9 +20,13 @@ gate is derived from.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import json
+import os
 import re
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -1563,6 +1567,13 @@ def test_the_four_late_bridge_exports_never_ship_as_tb_names():
 # ── live new-export probe (#5343 clause 4) ─────────────────────────────────
 
 
+#: Why this node does not run, spelled ONCE (#5348). The node's own `skipif` and the
+#: helper's in-body `pytest.skip` below both read this, so the skip reports the same
+#: reason whichever arm fires — and the gate's predating probe, which reads this file's
+#: BASE blob for a marker on the function, can now see the gate without following a call.
+LIVE_AGGREGATOR_SKIP = "set LLOYD_LIVE_AGGREGATOR=1 to probe the running aggregator"
+
+
 def _live_served_tool_names():
     """Return served names, or raise `Skipped` when the live surface is absent.
 
@@ -1570,14 +1581,13 @@ def _live_served_tool_names():
     A missing credential, connection failure, non-200 response, malformed body,
     or Thunderbird discovery failure all skip: none proves a clean catalog.
     """
-    import os
     import urllib.error
     import urllib.request
 
     from agent_mcp import aggregator_auth as auth
 
     if os.environ.get("LLOYD_LIVE_AGGREGATOR") != "1":
-        pytest.skip("set LLOYD_LIVE_AGGREGATOR=1 to probe the running aggregator")
+        pytest.skip(LIVE_AGGREGATOR_SKIP)
     token = auth.read_token(publish=False)
     if not token:
         pytest.skip("no aggregator credential is available")
@@ -1623,6 +1633,8 @@ def _assert_no_lloyd_bridge_passthrough(names):
         f"the live aggregator still serves unmapped Thunderbird exports: {offenders}")
 
 
+@pytest.mark.skipif(os.environ.get("LLOYD_LIVE_AGGREGATOR") != "1",
+                    reason=LIVE_AGGREGATOR_SKIP)
 def test_the_live_aggregator_serves_no_unmapped_tb_bridge_export():
     """Opt-in probe for the new-export case the git snapshot cannot see."""
     _assert_no_lloyd_bridge_passthrough(_live_served_tool_names())
@@ -1643,6 +1655,64 @@ def test_the_live_probe_skips_when_the_aggregator_is_unreachable(monkeypatch):
     monkeypatch.setattr("urllib.request.urlopen", unavailable)
     with pytest.raises(pytest.skip.Exception):
         _live_served_tool_names()
+
+
+def test_the_live_probe_skips_without_an_aggregator_credential(monkeypatch):
+    """The second skip arm inside the helper: an open gate with nothing to auth with.
+
+    `pytest.skip`, not a failure — an absent credential proves nothing about the served
+    catalog, and #5348 clause 5 holds that re-declaring the gate on the function must not
+    turn either of these arms red.
+    """
+    monkeypatch.setenv("LLOYD_LIVE_AGGREGATOR", "1")
+    monkeypatch.setattr("agent_mcp.aggregator_auth.read_token", lambda publish=True: "")
+    with pytest.raises(pytest.skip.Exception, match="no aggregator credential"):
+        _live_served_tool_names()
+
+
+def test_the_live_probe_gate_is_declared_on_the_function_itself():
+    """The gate is spelled on the def, not only reachable through a call.
+
+    `predating._skip_marked_functions` reads this file's BASE blob for a marker ON THE
+    FUNCTION, and that route is what lets the landing which planted the helper gate stop
+    jamming every round based at or after it (#5348). The in-body `pytest.skip` stays — it
+    is what guards the helper's other two callers — but it is no longer the only place the
+    gate is written down.
+    """
+    fn = ast.parse(inspect.getsource(
+        test_the_live_aggregator_serves_no_unmapped_tb_bridge_export)).body[0]
+    assert any("mark.skip" in ast.unparse(d) for d in fn.decorator_list), (
+        "the env gate has to be visible on the def itself; a marker only a helper call "
+        "reaches is the shape that read as unmarked at base")
+    markers = [m for m in
+               test_the_live_aggregator_serves_no_unmapped_tb_bridge_export.pytestmark
+               if m.name == "skipif"]
+    assert len(markers) == 1, markers
+    assert markers[0].kwargs.get("reason") == LIVE_AGGREGATOR_SKIP, markers
+
+
+def test_the_live_aggregator_probe_reports_skipped_when_the_gate_is_closed():
+    """Re-declaring the gate must keep the node SKIPPED — not red, not a collection error.
+
+    A real pytest over the real file in a child process, because the claim is about what
+    pytest REPORTS: exit status 0, one skip and zero failures or errors, and the same reason
+    text the helper has always printed. With the env var merely unset — the state every gate
+    run and every bare `pytest tests/` is in — a module-level `os` that the module never
+    imported would have arrived as a collection error for the whole file, which no
+    in-process assertion could see.
+    """
+    env = {k: v for k, v in os.environ.items() if k != "LLOYD_LIVE_AGGREGATOR"}
+    rel = Path(__file__).resolve().relative_to(ROOT)
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider",
+         "-rs", f"{rel}::test_the_live_aggregator_serves_no_unmapped_tb_bridge_export"],
+        cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=600)
+    text = done.stdout + done.stderr
+    assert done.returncode == 0, f"the closed gate is not a clean skip: {text}"
+    assert "1 skipped" in text, text
+    assert " failed" not in text and " error" not in text, text
+    assert LIVE_AGGREGATOR_SKIP in text, (
+        f"the skip must report the reason it always reported: {text}")
 
 
 def test_a_bridge_name_dropped_from_the_map_is_reported():

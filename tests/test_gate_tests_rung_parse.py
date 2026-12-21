@@ -37,6 +37,7 @@ numbers were read out of is rewritten by the next gate run.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import subprocess
@@ -1774,6 +1775,173 @@ def test_the_probe_reads_a_real_base_blob_at_every_route_a_skip_marker_arrives_b
     assert out[UNPARSABLE_NODE] is False, out
     early = PR.skip_marks_at_base(root, base, [MARKED_EXPLICIT])
     assert early == {MARKED_EXPLICIT: False}, early
+
+
+# --- A SKIP WRITTEN IN A HELPER IN THE SAME FILE (#5348) ----------------------
+# `b65dc4b50` ("Map late Thunderbird exports and probe live names", 2026-12-20) ADDED
+# tests/test_mcp_layer.py::test_the_live_aggregator_serves_no_unmapped_tb_bridge_export and
+# put its `pytest.skip("set LLOYD_LIVE_AGGREGATOR=1 to probe the running aggregator")` in the
+# module-level helper `_live_served_tool_names` (tests/test_mcp_layer.py:1580); the test
+# function only calls that helper. The landing settled, which made the node PREDATING for
+# every successor, and the probe above walked only each test def's own subtree — so the base
+# blob read as carrying no marker at all (measured at that commit: 0 of 62 test defs
+# marked), `excused` held nothing for it, and the `tests` rung refused every round based at
+# it. Two of them, unrelated diffs, identical detail (SM_20261221_022547 at 19:09,
+# SM_20261221_042001 at 20:57, both read out of their own gate.json):
+#
+#   1 predating test node(s) did not run in test files this round did NOT change …
+#   tests/test_mcp_layer.py — newly forbidden node(s) (1):
+#   tests/test_mcp_layer.py::test_the_live_aggregator_serves_no_unmapped_tb_bridge_export
+#
+# A refusal writes no green row, so the floor never advances past the landing that planted
+# the mark and nothing on the box could forgive it. The fixture is that shape in miniature,
+# with the bounds that stop the hop from excusing a node a round really did darken.
+
+HELPER_FILE = "tests/test_helper_gated.py"
+#: The real node in miniature: no decorator on it, and the skip one call away in this file.
+HELPER_GATED = f"{HELPER_FILE}::test_the_live_aggregator_serves_no_unmapped_tb_bridge_export"
+#: A skipping helper is defined here; this node never calls it.
+HELPER_UNCALLED = f"{HELPER_FILE}::test_never_calls_the_gating_helper"
+#: The skip sits in a helper IMPORTED from another module — no def node in this tree.
+HELPER_IMPORTED = f"{HELPER_FILE}::test_calls_a_helper_it_imported"
+#: No marker by any route: the node skipped because something moved under it.
+HELPER_UNMARKED = f"{HELPER_FILE}::test_no_marker_at_all"
+#: #4685's exit through this rail: a name the base blob does not carry.
+HELPER_RENAMED = f"{HELPER_FILE}::test_the_gate_was_renamed_away"
+HELPER_SOURCE = (
+    "import os\n"
+    "import pytest\n"
+    "from other_module import skip_unless_ready\n"
+    "LIVE_SKIP = 'set LLOYD_LIVE_AGGREGATOR=1 to probe the running aggregator'\n"
+    "def _live_served_tool_names():\n"
+    "    if os.environ.get('LLOYD_LIVE_AGGREGATOR') != '1':\n"
+    "        pytest.skip(LIVE_SKIP)\n"
+    "    return []\n"
+    "def test_the_live_aggregator_serves_no_unmapped_tb_bridge_export():\n"
+    "    assert _live_served_tool_names() == []\n"
+    "def test_never_calls_the_gating_helper():\n"
+    "    assert 1\n"
+    "def test_calls_a_helper_it_imported():\n"
+    "    skip_unless_ready()\n"
+    "def test_no_marker_at_all():\n"
+    "    assert 1\n")
+
+
+def _repo_with_files(tmp_path, files: dict[str, str]):
+    """The lineage repo plus `files` COMMITTED at base; returns `(root, base_sha)`.
+
+    The commit is the point: `skip_marks_at_base` shells out to `git show <base>:<file>`, so
+    a fixture that only wrote the working tree would have the probe read the OLD base and
+    report False for reasons that have nothing to do with what it is being asked.
+    """
+    import subprocess
+
+    root, _early = _lineage_repo(tmp_path)
+    for rel, body in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(body, encoding="utf-8")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(root), capture_output=True,
+                              text=True, check=True)
+
+    git("add", "-A")
+    git("commit", "-qm", "add the helper-gated file")
+    return root, git("rev-parse", "HEAD").stdout.strip()
+
+
+def test_the_base_blob_probe_follows_a_skip_into_a_helper_in_the_same_file(tmp_path):
+    """Clause 1: the node whose skip is one call away is skip-marked AT BASE.
+
+    Read from a real blob through `git show`, not a stubbed parse: the claim is about what a
+    LATER ROUND sees when it shells out for the base commit's copy of a file it never
+    touched. `skip_marks_at_base` is the only arm of `excused` that can reach a mark a
+    landing planted, so a False here is the whole refusal.
+    """
+    root, base = _repo_with_files(tmp_path, {HELPER_FILE: HELPER_SOURCE})
+    assert PR._blob(root, base, HELPER_FILE) == HELPER_SOURCE, (
+        "the helper-gated file has to be AT this base, or a True below would be luck")
+    out = PR.skip_marks_at_base(root, base, [HELPER_GATED])
+    assert out == {HELPER_GATED: True}, out
+
+
+def test_the_helper_hop_stays_bounded_so_the_rail_still_bites(tmp_path):
+    """Clause 2: six arms the widened probe must still refuse, in one real read.
+
+    The hop is what #4685 would exploit if it went anywhere: an excuse the round wrote is
+    an unearned pass, so every route by which a mark is NOT this file's, is NOT this
+    function's, or CANNOT be read stays False and stays charged. Skip only in a helper
+    imported from a different module; skip in a function this node never calls (the hop
+    follows calls, not file proximity); no marker at all; a renamed node, absent from the
+    base blob by name; a file the base commit does not have; and a blob whose bytes spell a
+    decorator but which `ast.parse` rejects — a term that excused on a reading it did not
+    finish is how the rename rail comes back wearing a syntax error.
+    """
+    root, base = _repo_with_files(tmp_path, {HELPER_FILE: HELPER_SOURCE,
+                                             UNPARSABLE_FILE: UNPARSABLE_SOURCE})
+    assert PR._blob(root, base, UNPARSABLE_FILE) == UNPARSABLE_SOURCE, (
+        "the unparsable file must be AT this base, or its False proves only a missing blob")
+    assert PR._blob(root, base, NEVER_AT_BASE_FILE) is None, (
+        "the absent file must really be absent, or that arm proves nothing either")
+    out = PR.skip_marks_at_base(root, base, [
+        HELPER_UNCALLED, HELPER_IMPORTED, HELPER_UNMARKED, HELPER_RENAMED,
+        NEVER_AT_BASE, UNPARSABLE_NODE])
+    assert out == {HELPER_UNCALLED: False, HELPER_IMPORTED: False, HELPER_UNMARKED: False,
+                   HELPER_RENAMED: False, NEVER_AT_BASE: False, UNPARSABLE_NODE: False}, out
+    # And the hop cannot reach backwards: at a base that predates the file the node that IS
+    # helper-gated now reports False, which is what every round based BEFORE the landing got
+    # before #5348 — no excuse, unchanged.
+    early_root, early_base = _lineage_repo(tmp_path / "early")
+    assert PR.skip_marks_at_base(early_root, early_base, [HELPER_GATED]) == {
+        HELPER_GATED: False}
+
+
+def test_a_helper_gated_predating_node_is_booked_not_charged(tmp_path, monkeypatch):
+    """Clause 3: the rung passes on that node and NAMES it — booked, never dark.
+
+    The live refusal in miniature. The base blob carries the file with the skip in its
+    helper; this round's diff is `src/core.py`, so the node is predating by construction; the
+    floor is usable and empty and the ledger holds no baseline, so no other term can be what
+    forgives it. The residue has to be the exact zero the item asks the next head to publish
+    AND the node has to appear in `predating_base_inherited_skip_nodes`: a pass that dropped
+    the id would satisfy the rung and fail the audit, which is what #4711 clause 3 and
+    #4742 clause 5 both refused.
+    """
+    monkeypatch.setitem(BASE_TEST_FILES, HELPER_FILE, HELPER_SOURCE)
+    refusal, note, counts, gate = _base_ruling(
+        tmp_path, monkeypatch, unexercised=[HELPER_GATED])
+    assert refusal == "", f"a skip the base helper carries must not be charged: {refusal}"
+    assert counts["predating_new_unexercised"] == [], counts
+    assert counts["predating_new_unexercised_total"] == 0, counts
+    assert counts["predating_base_inherited_skips"] == 1, counts
+    assert counts["predating_base_inherited_skip_nodes"] == [HELPER_GATED], counts
+    assert HELPER_GATED in note, note
+    assert gate.base[:10] in note, f"the excuse has to name the commit that carries it: {note}"
+
+
+def test_the_live_aggregator_probe_carries_a_base_visible_marker_on_the_function():
+    """Clause 4: predating's own reading of the real file marks the node that jammed the loop.
+
+    This is the term that lets ONE landing clear its own trap. The ruling is applied by the
+    live checkout's code (`app/routers/workers.py` imports `scripts.automod.gate`; the runner
+    only runs pytest with `cwd=worktree`), so a round that only fixed the probe would be
+    refused by the unfixed rail during its own gate. Declaring the gate on the def instead
+    makes the base blob spell a mark the rail ALREADY understands, and the file is in that
+    round's diff, so its nodes are quarantined — which is why this test asserts the decorator
+    route specifically, not just the widened hop. A change that only needed the hop would
+    still leave every round based between `b65dc4b50` and this one refused.
+    """
+    src = Path(__file__).with_name("test_mcp_layer.py").read_text(encoding="utf-8")
+    node = "test_the_live_aggregator_serves_no_unmapped_tb_bridge_export"
+    marked = PR._skip_marked_functions(src)
+    assert marked is not None, "the real file has to parse, or the probe sees nothing"
+    assert marked.get(node) is True, (
+        f"predating must read the live-aggregator gate off {node}")
+    fn = next(n for n in ast.parse(src).body
+              if isinstance(n, ast.FunctionDef) and n.name == node)
+    assert any(PR._carries_skip(ast.unparse(d)) for d in fn.decorator_list), (
+        "the node's marker has to sit on the def: the hop alone would leave every round "
+        "based on the commit that planted the helper gated still refused")
 # --- A HOLE THE FLOOR LACKS BUT THE BASELINE PUBLISHED (#4728) ----------------
 # Clause: a predating hole that the newest green full row PUBLISHED in its own
 # `predating_unexercised_nodes` / `predating_absent_files`, and which the loss floor does not

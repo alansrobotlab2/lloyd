@@ -277,6 +277,26 @@ def _carries_skip(text: str) -> bool:
     return any(mark in text for mark in SKIP_CAUSING_MARKS)
 
 
+def _helpers_that_skip(tree: ast.Module) -> set[str]:
+    """Names of THIS module's module-level defs whose own body calls a `SKIP_CALLS` entry.
+
+    The one hop #5348 asks for, and its whole width: a `def` sitting at module level in this
+    one file, whose own subtree spells `pytest.skip(...)` (or an entry of `SKIP_CALLS`).
+    Three things keep the set from being a search: it never crosses into another module (an
+    imported helper has no def node in this tree, so it cannot appear), it never descends
+    into a nested def (a file keeps its gate at module level), and a helper that merely
+    CALLS a second helper is not in it — the set holds bodies that skip, not bodies that
+    might reach a body that skips.
+    """
+    out: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                isinstance(c, ast.Call) and _call_root(c) in SKIP_CALLS
+                for c in ast.walk(node)):
+            out.add(node.name)
+    return out
+
+
 def _skip_marked_functions(src: str) -> dict[str, bool] | None:
     """`{function_name: skip_marked}` for every `test*` def in `src`; None if unparsable.
 
@@ -289,13 +309,21 @@ def _skip_marked_functions(src: str) -> dict[str, bool] | None:
     `pytestmark`. A function with no mark but a body that calls `pytest.skip()` is marked
     too, by the same reading.
 
-    Deliberately narrow, because this function decides what a round is NOT charged for:
-    an alias IMPORTED from elsewhere is not in `aliases` and so reports unmarked, and a
-    marker assembled by a helper the file calls (`skip_unless(ARTIFACT)`) reports unmarked
-    unless the helper's own text is in this file. Every miss lands on the "still refused"
-    side, which is the side #4685 and #4711 were filed to keep the gate on. Where a name
-    is defined twice in one file the LAST definition wins, because that is the one Python
-    binds and the one whose marker decides whether the node runs.
+    One hop out of the function's own body is taken, and exactly one (#5348): a call to a
+    MODULE-LEVEL def in this same file whose own body skips marks the caller too. The hop
+    stops there on purpose, because this function decides what a round is NOT charged for,
+    and a hop that went further would excuse a node a round really did darken — the exact
+    direction #4685 was filed to keep the gate on. So it does not cross a module boundary (a
+    helper IMPORTED from elsewhere has no def node in this tree, so `skip_unless(ARTIFACT)`
+    arriving from a shared conftest still reports unmarked), it does not chase a second hop
+    (helper-calls-helper reports unmarked), it does not descend into a nested def, and it
+    never fires for a skipping helper the function does not call. An alias IMPORTED from
+    elsewhere is not in `aliases` either and so reports unmarked, and a marker ASSEMBLED by
+    such a helper reports unmarked unless the helper's own text is in this file. Every one of
+    those misses lands on the "still refused" side, which is the side #4685 and #4711 were
+    filed to keep the gate on. Where a name is defined twice in one file the LAST definition
+    wins, because that is the one Python binds and the one whose marker decides whether the
+    node runs.
     """
     try:
         tree = ast.parse(src)
@@ -317,6 +345,7 @@ def _skip_marked_functions(src: str) -> dict[str, bool] | None:
             grew = True
         if not grew:
             break
+    helpers = _helpers_that_skip(tree)
     marked: dict[str, bool] = {}
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
@@ -328,6 +357,17 @@ def _skip_marked_functions(src: str) -> dict[str, bool] | None:
         if not hit:
             hit = any(isinstance(c, ast.Call) and _call_root(c) in SKIP_CALLS
                       for c in ast.walk(node))
+        if not hit:
+            # The hop. Without it the probe is blind to the exact marker that jammed every
+            # round based at `b65dc4b50`: `tests/test_mcp_layer.py` puts `pytest.skip("set
+            # LLOYD_LIVE_AGGREGATOR=1 to probe the running aggregator")` inside the
+            # module-level helper `_live_served_tool_names`, and the node
+            # `test_the_live_aggregator_serves_no_unmapped_tb_bridge_export` only calls that
+            # helper. The base blob read as unmarked, no excuse arm reached the node, and the
+            # `tests` rung refused one round after another for a skip a LANDED commit had
+            # written (#5348, after #4783 closed the same shape one route earlier).
+            hit = any(_call_root(c) in helpers for c in ast.walk(node)
+                      if isinstance(c, ast.Call))
         marked[node.name] = hit
     return marked
 
