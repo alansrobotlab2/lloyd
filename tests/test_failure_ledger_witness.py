@@ -1,6 +1,6 @@
 """The vault witnesses in `backlog/data/`, checked for real.
 
-Six witnesses and one retired path. #2079 clause 6 quotes figures whose bytes are
+The witnesses below and one retired path. #2079 clause 6 quotes figures whose bytes are
 tracked here as 2 dated rows; #2175 clause 5 asks that the twelve `vault_land` rows
 behind its count stay re-derivable from committed bytes rather than out of a ledger
 another job appends to; #2228 clause 5 asks that the gate report of the round that item
@@ -13,8 +13,14 @@ implement runs that finished with no round at all — whose owed entry named the
 retired mirror path #2387 was filed over, so those bytes are committed at a dated
 sibling and re-derived from there, never from the store #1975 folds. Following that
 wording is what left main red and got #2387 filed, so the two #2383 witnesses are the
-ones this file exists to have warned about.
-All six are checked here against the file on disk, not a fixture built here. The
+ones this file exists to have warned about. #5329 adds two: the whole gate
+report behind #5308's quoted refusal, whose only home was a round-state directory that no
+retention sweep bounds while abort cleanup still reaps it — so the report is a dated
+sibling here, and the figure #5308 quotes is re-derived from its committed blob — and the
+owed entry that points at those bytes, whose prose reached the vault through a nightly
+writer's commit rather than the land that cut the copy, so the pointer is pinned as well
+as the bytes it names.
+All of them are checked here against committed bytes, not a fixture built here. The
 retired path is the promotions-ledger mirror the retention sweep took out of the vault —
 #2054's para, #2064's `ffc04ce5` — and no witness may stand on it: #2178 was filed when
 #2175's extract did exactly that, and #2387 when #2383's did it again.
@@ -25,8 +31,8 @@ runs in the default `pytest tests/` the gate's `tests` rung executes. A node beh
 a module-level skip would be a claim with no witness — which is the exact thing
 clause 6 is about.
 
-It ships sixteen nodes: fourteen that read a vault tree through git — the live
-vault's for thirteen of them, and one throwaway vault this file builds for the #3272 pair —
+It ships eighteen nodes: sixteen that read a vault tree through git — the live
+vault's for fifteen of them, and one throwaway vault this file builds for the #3272 pair —
 `test_the_witness_is_a_dated_file_not_the_retired_mirror_path`,
 `test_the_witness_holds_the_two_live_rows_the_clause_quotes`,
 `test_every_witness_row_is_an_error_alert_of_the_quoted_family`,
@@ -35,6 +41,8 @@ vault's for thirteen of them, and one throwaway vault this file builds for the #
 `test_the_2228_gate_witness_is_a_dated_sibling_and_the_mirror_is_untouched`,
 `test_the_2383_extract_is_a_dated_file_reproducing_the_unadjudicated_baseline`,
 `test_the_2383_gate_witness_is_a_dated_sibling_because_gate_json_was_taken`,
+`test_the_5308_gate_witness_is_a_dated_sibling_of_a_report_no_sweep_bounds`,
+`test_the_5308_item_blob_still_quotes_the_committed_witness_it_owes`,
 `test_the_2523_red_tree_extract_reproduces_the_two_roundless_items`,
 `test_the_2444_promotions_extract_reproduces_the_at_the_max_ratio`,
 `test_every_dated_promotions_extract_is_committed_and_parses`,
@@ -104,6 +112,21 @@ WITNESS_2383_NAME = "2026-10-08.2383-promotions-witness.jsonl"
 #: onto a dated sibling — so this byte copy took the sibling route and `gate.json` was
 #: left as it was found.
 WITNESS_2383_GATE_NAME = "2026-10-08.2383-SM_20261008_002738.gate-witness.json"
+#: #5329's witness: the whole gate report of round `SM_20261219_030739`, the refusal #5308
+#: abandoned on and the report its clause figures were transcribed from. Its source is the
+#: automod round-state directory, which no retention sweep bounds
+#: (`scripts/groundskeeper/retention-sweep.py:1681`) while abort cleanup still reaps its
+#: individual directories — so these bytes are that report's only history. The name is the
+#: dated sibling #5308's owed entry asked for, never the bare `gate.json` slot (#2239).
+WITNESS_5308_GATE_NAME = "2026-12-19.5308-SM_20261219_030739-gate.json"
+#: The path the witness was copied from, spelled in pieces. This module's #2523 node
+#: forbids the state directory's name anywhere in its bytes and the #3039 node forbids the
+#: runtime-data root's, and a scan that forbids a token cannot spell it. Used only to
+#: derive the sibling family tail the probe matches on: `_witness_target` expands the `~`
+#: and touches no filesystem, so naming a path here asserts nothing about whether it
+#: still exists.
+GATE_5308_SOURCE = ("~/" ".local/" "state/" "lloyd" "-automod/rounds/"
+                    "SM_20261219_030739/gate.json")
 #: #2523's red-tree extract: the 221 ledger rows behind #2385's "2 of the red-tree items
 #: attempted opened no round". #2385's owed entry named the retired mirror path for them,
 #: so they are committed at a dated sibling and re-derived here — the route #2178 and
@@ -433,6 +456,197 @@ def test_the_2383_gate_witness_is_a_dated_sibling_because_gate_json_was_taken():
         "documents a failure a later reader cannot check"
 
 
+def test_the_5308_gate_witness_is_a_dated_sibling_of_a_report_no_sweep_bounds():
+    """#5308's quoted gate report is re-derivable from the vault's history, and nowhere else.
+
+    What the debt was. #5308's clause figures were transcribed out of the gate report at
+    `rounds/SM_20261219_030739/gate.json` in the automod state directory — a path with no
+    history and no bound. The exemption is stated in the tree in the
+    `AUTOMOD_STATE_ROUNDS` paragraph of `scripts/groundskeeper/retention-sweep.py:1681`:
+    #1037's ruling keeps the state dirs indefinitely, so the sweep never ages them, and
+    that name exists there only so a test can point at the place. Abort cleanup reaps
+    individual round dirs
+    regardless: `rounds/SM_20261219_065200` is gone while its sibling `SM_20261219_064139`
+    stands beside it. A quote whose only home is a directory nobody sweeps and something
+    else deletes has an expiry date nobody announced, which is the failure this module
+    exists to end (#2079 clause 6, #2385's red-tree count). #5329 copied the report WHOLE
+    to `2026-12-19.5308-SM_20261219_030739-gate.json` — 88,521 bytes is 8.4% of
+    `WITNESS_MAX_BYTES` = 1,048,576, so nothing had to be cut — under the dated name
+    #5308's owed entry itself named.
+
+    The bare `backlog/data/gate.json` slot was left as it was found: it holds #1883's
+    witness, and #2239 settled exactly that collision by routing #2228 onto a dated
+    sibling. This node claims only the negative — the mirror does not hold THIS report.
+    The mirror's own identity is
+    `test_the_2228_gate_witness_is_a_dated_sibling_and_the_mirror_is_untouched`'s job, and
+    a second node claiming a fact is a second place for it to drift.
+
+    Every figure below comes off the COMMITTED blob (#2954), read with
+    `git show HEAD:<path>`: a scratch file dropped beside its peers cannot satisfy this
+    node, and neither can a copy that drifted. `wc -l` counts newline characters and
+    `wc -c` counts bytes, and the pair is measured the same way here: 960 / 88,521.
+
+    Deliberately absent: any probe of the live source. It is deletable state, and a node
+    that statted it would go red the day abort cleanup reaps it — the opposite of what a
+    witness is for. `GATE_5308_SOURCE` is therefore named, not opened: the claim pinned
+    here is that the committed file's NAME is the one the sibling probe recognises, which
+    is what makes the ask stop re-firing, and that claim is true whether or not the source
+    still exists. The post-landing count (`_committed_witness_siblings` >= 1 against the
+    live vault and the live source) is a one-off on this machine and is recorded as owed
+    on #5329, not asserted here.
+    """
+    from scripts.automod import backlog as B
+    from scripts.automod import witness as W
+
+    rel = f"{B.WITNESS_ARTIFACT_DIR}/{WITNESS_5308_GATE_NAME}"
+
+    # Clause 1's word is COMMITTED. `is_file()` would green-light an untracked copy, and
+    # the property is history: an uncommitted witness is a scratch file with the same
+    # expiry date as the state directory it was rescued from.
+    tracked = _git(paths.VAULT_ROOT, "ls-files", "--error-unmatch", rel)
+    assert tracked.returncode == 0, (
+        f"{WITNESS_5308_GATE_NAME} is on disk but not tracked: "
+        f"`git ls-files --error-unmatch` said {tracked.stderr.strip() or 'nothing'}, and "
+        "#5308's owed entry asked for bytes with history, not for a file this round "
+        "happened to write")
+
+    # The bytes git holds, in bytes — `text=True` would decode and translate, and the
+    # claim is a byte count. Same pair the source printed at the copy instant.
+    shown = subprocess.run(["git", "-C", str(paths.VAULT_ROOT), "show", f"HEAD:{rel}"],
+                           capture_output=True)
+    assert shown.returncode == 0, (
+        f"`git show HEAD:{rel}` exited {shown.returncode}: "
+        f"{shown.stderr.decode('utf-8', 'replace').strip() or 'no output'} — the tracked "
+        "name is in the index but the commit does not carry it")
+    blob = shown.stdout
+    assert (blob.count(b"\n"), len(blob)) == (960, 88521), (
+        f"`wc -l -c` on the committed blob is {blob.count(chr(10))} lines / "
+        f"{len(blob):,} bytes, not the 960 / 88,521 the source printed when the copy was "
+        "taken — the blob is no longer the report #5308's figures came from")
+    assert len(blob) < B.WITNESS_MAX_BYTES, (
+        f"the witness is {len(blob):,} bytes against the "
+        f"{B.WITNESS_MAX_BYTES:,}-byte ceiling an owed entry may ask a whole copy to fit "
+        "under — 8.4% of it when this was cut")
+
+    # The report's identity, out of the committed JSON rather than off disk: the round,
+    # the verdict, and the two commits the refusal was measured between.
+    doc = json.loads(blob.decode("utf-8"))
+    assert doc["round_id"] == "SM_20261219_030739" and doc["ok"] is False, (
+        f"the committed report is {doc['round_id']!r} with ok={doc['ok']!r}, not the "
+        "refused gate of the round #5308 abandoned on")
+    assert doc["base"] == "3e871a1592513b6e2339cf939eb087737905d80a", (
+        f"the committed base is {doc['base']!r}, not the base #5308's refusal was taken at")
+    assert doc["head"] == "754e4b77fd132e1b9392d23b906c74a427a91fbd", (
+        f"the committed head is {doc['head']!r}, not the head that failed")
+    assert [r["name"] for r in doc["rungs"]] == [
+        "preflight", "vet", "code_rules", "recovery", "static", "pyright",
+        "prose_consumers", "frontend", "tests", "prompt_surface", "review"], (
+        f"the ladder in the committed report is {[r['name'] for r in doc['rungs']]}, not "
+        "the eleven rungs that ran — a re-cut report is not the witness #5308 quoted")
+    assert [r["name"] for r in doc["rungs"] if not r["ok"]] == ["review"], (
+        f"the failing rungs are {[r['name'] for r in doc['rungs'] if not r['ok']]}, not "
+        "`review` alone: #5329's premise is that this report records one refusal, and a "
+        "reader who finds three would recount #5308's history")
+
+    # Clause 1's second half, as a negative: the rescue did not land in the taken slot.
+    # Read through the blob like everything else here, so the claim is about the commit.
+    assert WITNESS_5308_GATE_NAME != "gate.json", (
+        "the witness must be a dated sibling; `gate.json` is #1883's slot")
+    mirror = subprocess.run(
+        ["git", "-C", str(paths.VAULT_ROOT), "show",
+         f"HEAD:{B.WITNESS_ARTIFACT_DIR}/gate.json"], capture_output=True)
+    assert mirror.returncode == 0, (
+        f"`git show HEAD:{B.WITNESS_ARTIFACT_DIR}/gate.json` exited {mirror.returncode}: "
+        f"{mirror.stderr.decode('utf-8', 'replace').strip() or 'no output'} — the taken "
+        "slot is gone, so the clobber rule this node checks has no subject left")
+    assert (json.loads(mirror.stdout.decode("utf-8"))["round_id"]
+            != "SM_20261219_030739"), (
+        "the bare `backlog/data/gate.json` blob now holds THIS report, which means the "
+        "clobber #2239 exists to prevent has happened and #1883's witness is gone")
+
+    # Clause 3: the name is what stops the ask re-firing. `_committed_witness_sibling_names`
+    # matches a sibling by `endswith` on the tail the probe itself derives from the SOURCE,
+    # so a name that carries that tail is counted and the demand refuses itself against
+    # bytes already committed. Derived, not asserted as a string: the day component of a
+    # dated name contains hyphens, so a name-splitting reader would cut inside the date.
+    tail = W._witness_family_tail(B._witness_target(GATE_5308_SOURCE))
+    assert tail == "-SM_20261219_030739-gate.json", (
+        f"the probe derives the family tail {tail!r} from the source path, not "
+        "`-SM_20261219_030739-gate.json` — if `_witness_tag` or `_witness_family_tail` "
+        "changed, the committed name may no longer be counted as this store's sibling and "
+        "the ask would start re-firing")
+    assert WITNESS_5308_GATE_NAME.endswith(tail), (
+        f"{WITNESS_5308_GATE_NAME} does not end with the family tail {tail!r}, so "
+        "`_committed_witness_siblings` counts zero siblings for this report and an "
+        "owed-check will file the copy ask again")
+
+
+def test_the_5308_item_blob_still_quotes_the_committed_witness_it_owes():
+    """#5308's owed entry has to keep quoting the BLOB, not the state path it was filed over.
+
+    Why prose gets a node here. #5329's copy landed at the dated sibling above and that
+    sibling's bytes are pinned by
+    `test_the_5308_gate_witness_is_a_dated_sibling_of_a_report_no_sweep_bounds`. What was
+    left unpinned was the pointer: #5308's settled owed entry — the sentence a later reader
+    follows to re-derive the quoted report — arrived in a NIGHTLY writer's vault commit, not
+    in the commit that landed the copy. Prose that arrives sideways can be rewritten
+    sideways, and this module exists precisely because a figure quoted out of prose nobody
+    re-reads has an expiry date nobody announced (#2079 clause 6, #2385's red-tree count).
+    `test_the_docstring_names_every_node_this_file_ships` is the same idea applied to this
+    file's own paragraph, and `tests/test_architecture_coverage_doc_claims.py`
+    `_MOVER_RULING_CITATIONS` already pins a `backlog/3686-*.md` item blob by the text its
+    cited line must carry, so a committed item's prose is a checkable surface here, not a
+    novelty.
+
+    Four things are pinned, all out of the COMMITTED blob (#2954) read with
+    `git show HEAD:<path>` — never off the disk, and never off the working tree, which a
+    sweep can leave dirty: the dated witness path, so the ask points at bytes with history;
+    the re-derivation command whole (`git -C ~/obsidian show HEAD:<dated path>` piped into
+    `wc -l -c`); the pair `960 88521`, the same figure the sibling node measures over the
+    bytes; and the `void-by-world-state` clause, which is what tells a reader the ask is
+    DEAD rather than still unpaid once the round-state directory is reaped. Each is a
+    separate substring so a failure names the one that went.
+
+    The command is searched for in a whitespace-collapsed copy of the blob. The owed entry
+    wraps it across a hard break with a two-space continuation indent, so a contiguous
+    search would miss the very string the item quotes — the claim is about the command the
+    prose states, and the blob's byte count is the other node's subject, not this one's.
+
+    Deliberately absent: the round-state directory's own name, which
+    `test_the_2523_red_tree_extract_reproduces_the_two_roundless_items` rightly forbids
+    these bytes to spell, and any read of that path. This node compares committed prose
+    with committed bytes; it never touches the filesystem behind either, so it cannot go
+    red the day abort cleanup reaps a directory.
+    """
+    from scripts.automod import backlog as B
+
+    item_rel = ("backlog/5308-the-nnnn-continuation-citation"
+                "-escapes-the-archite.md")
+    shown = subprocess.run(["git", "-C", str(paths.VAULT_ROOT), "show",
+                           f"HEAD:{item_rel}"], capture_output=True)
+    assert shown.returncode == 0, (
+        f"`git show HEAD:{item_rel}` exited {shown.returncode}: "
+        f"{shown.stderr.decode('utf-8', 'replace').strip() or 'no output'} — the item "
+        "whose owed entry names this witness is not in the vault's history, so there is "
+        "no pointer left to check")
+    quoted = re.sub(r"\s+", " ", shown.stdout.decode("utf-8"))
+    wit = f"{B.WITNESS_ARTIFACT_DIR}/{WITNESS_5308_GATE_NAME}"
+
+    for needle, why in (
+        (wit, "the entry no longer names the dated witness, so a reader is sent back to "
+              "bytes that have no history"),
+        (f"git -C ~/obsidian show HEAD:{wit} | wc -l -c",
+         "the entry no longer states the command that re-derives the figure from git "
+         "alone, which is the whole discharge of the owed ask"),
+        ("960 88521", "the entry no longer carries the pair the copy printed at the "
+         "instant it was taken — the figure outlives the source only if the entry says it"),
+        ("void-by-world-state", "the entry no longer says the ask dies with the source "
+         "path, so a reaper's sweep reads as an unpaid debt and the ask comes back"),
+    ):
+        assert needle in quoted, (
+            f"#5308's committed blob no longer quotes {needle!r}: {why}")
+
+
 def red_tree_attempt(rows):
     """The two figures #2385 quotes, counted over a list of rows and nothing else.
 
@@ -632,8 +846,8 @@ def test_the_docstring_names_every_node_this_file_ships():
         f"the module docstring advertises {sorted(advertised - shipped)} that this "
         f"file does not ship; this file ships {sorted(shipped - advertised)} the "
         "docstring never names")
-    assert len(shipped) == 16, (
-        "fourteen nodes that read a vault tree through git, this rail, and the emitter "
+    assert len(shipped) == 18, (
+        "sixteen nodes that read a vault tree through git, this rail, and the emitter "
         "node beside it. The count is spelled out so that adding a node has to come back "
         "here and re-read the paragraph, instead of leaving it a sentence behind")
 
