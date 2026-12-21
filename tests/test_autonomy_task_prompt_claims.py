@@ -17,21 +17,23 @@ files is dead text — is owned by `~/obsidian/backlog/951-*.md`. What this file
 pins is the #47 instance and the seam's delivery property, so that neither can
 quietly come back.
 
-Seven of the nineteen tests read the live `~/obsidian` and carry `@live_vault`, which
-the gate deselects (`pytest.ini:6-13`). The record, measured 2026-09-13: EVERY
+Eight of the twenty-three tests read the live `~/obsidian` and carry `@live_vault`,
+which the gate deselects (`pytest.ini:6-13`). The record, measured 2026-09-13: EVERY
 automated pytest invocation in the tree passes `-m "not live_vault"`
 (`gate.py:290`, `gate.py:918`, and the review rung's sandbox command at
-`review.py:573`), so no automated run executes those six — they fire for a person,
+`review.py:573`), so no automated run executes those eight — they fire for a person,
 or for a review that writes its own command. That gap is not this item's to fix and
 is already owned, with a measured case list, by **backlog #979**
 (`~/obsidian/backlog/979-live-vault-tests-run-on-no-automated-rung-so-a-pin.md`);
 until it closes, read the seven live nodes as pins a human or a review executes, and
-read the twelve vault-free nodes below as the part the loop enforces by itself: the
+read the fifteen vault-free nodes below as the part the loop enforces by itself: the
 extractor self-check, the `_build_task_prompt` mechanism test, the end-to-end
 `run_task` delivery test, the two #1633 long-skill delivery nodes, the `CLAUSE_NODES`
-self-check, the mark-scope self-check, and the five #4622 cap-notice nodes at the foot
-of the file (capped shape, uncapped shapes, the two content clauses, and the capped
-`run_task` delivery seam). (The round branch also
+self-check, the mark-scope self-check, the five #4622 cap-notice nodes (capped shape,
+uncapped shapes, the two content clauses, and the capped `run_task` delivery seam), and
+the three #5356 skill-directory nodes at the foot of the file (the directory line before
+the body, the fixture roots behind both spellings of a skill reference, and the shapes
+that get no line at all). (The round branch also
 carried a clause-5 diff test and its surface-filter self-check; both read the
 round's own `git diff` and were dropped when the file was landed by hand, #1413.
 `fact_check` was retired from the tool catalog on 2026-09-23, so the fixtures below
@@ -1006,6 +1008,12 @@ ENFORCED_NODES = frozenset({
     "test_the_cap_notice_names_every_call_that_counts_against_the_cap",
     "test_the_cap_notice_sends_a_long_command_at_timeout_not_background",
     "test_the_runner_delivers_the_cap_notice_to_the_engine",
+    # The three #5356 nodes: a fixture folder-skill written into two fixture roots and a
+    # hand-built task dict, no vault read — the loader itself is pointed at the fixture,
+    # which is what makes the middle node able to falsify a convention-root answer.
+    "test_a_folder_skill_prompt_names_the_directory_its_sibling_lives_in",
+    "test_the_directory_named_is_the_one_the_loader_read_not_a_convention_root",
+    "test_a_task_with_no_loadable_skill_gets_no_directory_and_never_an_empty_one",
 })
 
 
@@ -1343,3 +1351,217 @@ def test_the_mining_job_is_actually_told_to_write_the_file_its_note_declares():
     assert "mining-" in prompt and declared.startswith("/home/"), (
         f"prompt-side file and declared path diverge: prompt writes `mining-<run-day>.md`, "
         f"the note declares {declared!r}")
+
+
+# ── #5356: a folder-skill run is told where its skill's files are ─────────────
+#
+# A folder-skill's `SKILL.md` is a map and its siblings are the procedure, so the body
+# says "**Read the sibling before you run the step it belongs to**" and lists the
+# siblings by bare filename. `_load_skill_content` returns the text and drops the path
+# it read it from, and `_build_task_prompt` splices that text with no directory in it,
+# so the prompt carrying that sentence never says where skills live and obeying it means
+# finding out first. Measured through this tree's loader and builder on the live `#24`
+# task file on 2026-12-21, before the fix: a 12,049-character prompt with
+# `Read the sibling` in it once and `obsidian/skills`, `skills/autonomy-data-pipeline`
+# and `loaded from` in it zero times.
+#
+# That search is what `run_scheduled-task_20261221_015543_d6eddf` (task 24,
+# 2026-12-21T01:55:43Z) spent its run on: 6 tool calls against the 50-76 of every other
+# traced task-24 run, zero pipeline steps executed, `status: success` recorded, and the
+# `memory/vault-maintenance/<date>.md` log unwritten where 40 of its 41 traced sibling
+# runs wrote it — the one deviation shape `scripts/step_conformance.py replay` escalates.
+# Its trace globbed the CODE repo for the skill folder (no matches: skills live in the
+# vault), escalated to a Glob rooted at the home directory, and was refused there twice
+# by the credential-read deny — correctly, since a pattern whose `**` runs past a root
+# names what is inside it and the home holds the SSH private keys. The guard is not the
+# defect and is untouched here; these nodes pin the fact whose absence sent the search.
+#
+# Vault-free and enforced, for the same reason the #4622 nodes above are: every input is
+# a hand-built dict, a fixture string, and a tmp_path. `CLAUSE_NODES` stays #463's map —
+# its keys are #463's clause numbers and `test_the_map_covers_every_clause_the_item_numbers`
+# re-reads that item — so each node names the #5356 clause it pins in its own docstring.
+
+#: One folder-skill in EACH of two fixture roots, both under the same slug. The twin is
+#: what gives the fixture-root node teeth: an answer produced by convention rather than
+#: by the loader's own walk returns the first root for both spellings, and the
+#: `skill_path` task would then be pointed at a directory holding a SKILL.md that is not
+#: the text spliced beneath it. `content-marker` says which copy a directory holds.
+#:
+#: The body names its sibling by bare filename, as `autonomy-data-pipeline`'s does, and
+#: that file sits beside the SKILL.md — which is the property clause 1 asserts of the
+#: directory the prompt names.
+_PROBE_SLUG = "probe-folder-skill"
+_PROBE_SIBLING = "step0-first.md"
+_PROBE_BODY = (
+    f"# {_PROBE_SLUG}\n\n"
+    "**Read the sibling before you run the step it belongs to** — "
+    f"{_PROBE_SIBLING} is the procedure.\n"
+)
+
+#: The header's last characters, and therefore the seam the directory line has to sit in:
+#: `parts` is joined with `"\n"`, so an untouched prompt reads `…below.]\n\n<skill body>`
+#: and a prompt with the line in it reads `…below.]\n\n<line>\n\n<skill body>`.
+_HEADER_END = "Follow the skill instructions below.]"
+
+
+def _folder_skill(root: Path, marker: str) -> Path:
+    """Write one folder-skill — `SKILL.md` plus the sibling it names — into `root`."""
+    directory = root / _PROBE_SLUG
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(
+        f"{_PROBE_BODY}\ncontent-marker: {marker}\n", encoding="utf-8")
+    (directory / _PROBE_SIBLING).write_text(
+        f"# step 1\n\nthe {marker} procedure\n", encoding="utf-8")
+    return directory
+
+
+def _point_roots_at(monkeypatch, *roots: Path) -> None:
+    """Point the skill loader, and so the directory line, at `roots` and nothing else.
+
+    Both reads resolve at call time from module attributes — `agent_mcp.skills.SKILLS_DIRS`
+    and `app.autonomy.vault_root` — which is exactly the pair `_load_skill_content`
+    composes into its own `roots=` argument. Patching the two together is what turns
+    "the directory the loader actually read" from a hope about where skills conventionally
+    live into a claim a fixture can falsify.
+    """
+    import agent_mcp.skills as skills_module
+    monkeypatch.setattr(skills_module, "SKILLS_DIRS", list(roots))
+    monkeypatch.setattr(autonomy, "vault_root", lambda: roots[0] / "no-vault-here")
+
+
+def _probe_prompt(task: dict, skill_content: str) -> str:
+    return autonomy._build_task_prompt(task, skill_content)
+
+
+def _directory_line(prompt: str) -> str:
+    """The one directory line, or fail: it is either there once or it is not a line."""
+    lines = [ln for ln in prompt.splitlines()
+             if ln.startswith("[SYSTEM: This skill's SKILL.md was loaded from")]
+    assert len(lines) <= 1, f"the directory line reaches the prompt {len(lines)} times"
+    assert lines, "the prompt carries no directory line at all"
+    return lines[0]
+
+
+def test_a_folder_skill_prompt_names_the_directory_its_sibling_lives_in(tmp_path, monkeypatch):
+    """#5356 clause 1: the line names a directory, before the body, holding the sibling.
+
+    Three separate assertions because the clause has three ways to be false that a
+    substring test cannot tell apart: no line at all; a line that sits after the skill
+    body, which the run reads only after it has already met an instruction it cannot
+    obey; and a line naming a directory that does not hold the file the body names by
+    bare filename — a plausible-looking path that sends the run searching again, which
+    is the failure this item was filed over. The last one opens the file rather than
+    only stat-ing it, because "openable" is the property the run needs.
+    """
+    root = tmp_path / "vault-a"
+    directory = _folder_skill(root, "A")
+    _point_roots_at(monkeypatch, root)
+
+    content = autonomy._load_skill_content(_PROBE_SLUG)
+    assert content and "content-marker: A" in content, "the fixture skill did not load"
+    prompt = _probe_prompt({"id": 5356, "name": "folder-skill probe",
+                            "skill_name": _PROBE_SLUG}, content)
+
+    line = _directory_line(prompt)
+    assert str(directory) in line, (
+        f"the directory line names something other than the fixture skill's own "
+        f"directory {directory}: {line}")
+    assert prompt.index(_HEADER_END) < prompt.index(str(directory)) < prompt.index(content), (
+        "the directory is not named between the header and the spliced skill body, so it "
+        "is not the text the run reads before the body tells it to open the sibling")
+    assert prompt.endswith(f"{_HEADER_END}\n\n{line}\n\n{content}"), (
+        "the directory line is not set off on its own between the header and the body: "
+        "the seam this file pins for a prompt with no line to name is `below.]\\n\\n<body>`")
+    assert (directory / _PROBE_SIBLING).read_text(encoding="utf-8").strip(), (
+        f"the body names {_PROBE_SIBLING} by bare filename but the named directory does "
+        "not hold it openable, so the line sends the run searching again")
+
+
+def test_the_directory_named_is_the_one_the_loader_read_not_a_convention_root(tmp_path, monkeypatch):
+    """#5356 clause 2, positive half: fixture roots, and both spellings get their own.
+
+    `skill_name` (the shape every live task file uses) and a legacy `skill_path` naming
+    a `SKILL.md` (the shape `_load_skill_content`'s shape guard exists for, #3074) are
+    each asserted to name the directory of the content actually spliced into their own
+    prompt — and NOT the other root's copy of the same slug. Roots are patched to the
+    fixture pair, so a resolver that fell back to a convention root, or that read a
+    `skill_path` as a slug after its file missed, returns root A's directory for the
+    second task and goes red here rather than sending a worker to a directory holding a
+    different SKILL.md than the one it was told to follow.
+    """
+    root_a, root_b = tmp_path / "root-a", tmp_path / "root-b"
+    dir_a, dir_b = _folder_skill(root_a, "A"), _folder_skill(root_b, "B")
+    _point_roots_at(monkeypatch, root_a, root_b)
+
+    cases = [
+        ({"id": 5356, "name": "slug probe", "skill_name": _PROBE_SLUG}, dir_a, "A"),
+        ({"id": 5356, "name": "legacy probe",
+          "skill_path": str(dir_b / "SKILL.md")}, dir_b, "B"),
+    ]
+    for task, want, marker in cases:
+        reference = task.get("skill_name") or task["skill_path"]
+        content = autonomy._load_skill_content(reference)
+        assert content and f"content-marker: {marker}" in content, (
+            f"{task['name']}: the loader served the other root's copy; the fixture is "
+            "measuring nothing")
+        prompt = _probe_prompt(task, content)
+        line = _directory_line(prompt)
+        assert str(want) in line, (
+            f"{task['name']}: the prompt names no such directory — it should name the "
+            f"one its own content came from, {want}. {line}")
+        other = dir_b if want is dir_a else dir_a
+        assert str(other) not in prompt, (
+            f"{task['name']}: the prompt names {other}, the other root's copy of the "
+            "same slug — the convention-root answer, and not where the SKILL.md spliced "
+            "below the line was read from")
+
+
+def test_a_task_with_no_loadable_skill_gets_no_directory_and_never_an_empty_one(tmp_path, monkeypatch):
+    """#5356 clause 2, negative half: no directory to name is silence, not a blank path.
+
+    Six shapes, because the empty answer has to hold for all of them and each fails in
+    its own way if the guard is written somewhere other than the resolver: a task with no
+    skill keys (most bench tasks), one with `skill_name: ""`, the literal strings
+    `_load_skill_content` already treats as absent, a slug no root holds, a legacy
+    `skill_path` whose file is missing while the same slug DOES exist in the patched
+    roots (a fallback here would name a directory the content never came from), and a
+    `skill_path` naming a directory, which `_load_skill_content` cannot read at all.
+
+    The three assertions are the three ways an author gets this wrong: naming some
+    directory anyway, naming an empty one — `` — and leaving the line in but blank,
+    which changes the header-to-body seam every other node in this file pins.
+    """
+    root = tmp_path / "root"
+    directory = _folder_skill(root, "A")
+    _point_roots_at(monkeypatch, root)
+    content = autonomy._load_skill_content(_PROBE_SLUG)
+    assert "`" not in content, "the fixture body must not use backticks: see the `` check"
+
+    shapes = {
+        "no skill keys at all": {},
+        "skill_name empty": {"skill_name": ""},
+        "skill_path empty": {"skill_path": ""},
+        "the literal null the loader already refuses": {"skill_name": "null"},
+        "a slug no patched root holds": {"skill_name": "no-such-skill-anywhere"},
+        "a legacy path with no file behind it, beside a slug that does exist":
+            {"skill_path": str(directory / "MISSING.md")},
+        "a legacy path naming a directory, which cannot be read as content":
+            {"skill_path": str(directory)},
+    }
+    for label, extra in shapes.items():
+        assert autonomy._skill_directory(
+            str(extra.get("skill_name") or extra.get("skill_path") or "")) is None, (
+            f"{label}: the resolver invented a directory, so the prompt assertions below "
+            "are testing an empty string rather than the shape")
+        prompt = _probe_prompt({"id": 5356, "name": "probe", **extra}, content)
+        assert "loaded from" not in prompt, (
+            f"{label}: a task with nothing to name was given a directory line")
+        assert str(directory) not in prompt, (
+            f"{label}: the prompt names {directory} anyway — a fallback, or a resolver "
+            "reading a miss as the slug that does exist")
+        assert "``" not in prompt, (
+            f"{label}: an empty path reached the prompt, telling the run to open a file "
+            "named nothing")
+        assert prompt.endswith(f"{_HEADER_END}\n\n{content}"), (
+            f"{label}: a task with no directory to name no longer gets the exact prompt "
+            "this file pinned before #5356")

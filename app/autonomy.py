@@ -3880,7 +3880,7 @@ def _build_task_prompt(task: dict, skill_content: str) -> str:
         silent_hint,
         f'[SYSTEM: You are executing autonomy task #{task.get("id")}: "{skill_name}". '
         f"Follow the skill instructions below.]",
-        "",
+        _skill_dir_notice(task),
         skill_content,
     ]
     description = str(task.get("description", "")).strip()
@@ -7558,3 +7558,78 @@ def _run_record_fm(path):
             _RUN_RECORD_MEMO.clear()
         _RUN_RECORD_MEMO[key] = (sig, fm)
     return fm
+
+
+# ── Where a skill's own files live, named in the prompt that names them ───────
+#
+# A folder-skill's body is a map, not the procedure. `autonomy-data-pipeline`'s
+# SKILL.md says "**Read the sibling before you run the step it belongs to**" and lists
+# its siblings by bare filename, but `_load_skill_content` above returns text and drops
+# the path it read it from, and `_build_task_prompt` splices that text with no directory
+# anywhere in it — so a run told to open `step0-kg-health-snapshot.md` has to guess
+# where skills live before it can obey. Measured through the real loader and builder on
+# the live task-24 file: a 12,049-character prompt saying `Read the sibling` once and
+# naming no directory at all. That guess is what a run spent its budget on:
+# `run_scheduled-task_20261221_015543_d6eddf` globbed the code repo for the skill folder
+# (no matches), escalated to a Glob rooted at the home directory, was refused there by
+# the credential-read deny — correctly, since a pattern that runs past a root names what
+# is inside it and the home holds the SSH private keys — and gave up, recording `success`
+# with zero pipeline steps run and the `memory/vault-maintenance/<date>.md` log unwritten
+# where 40 of its 41 traced sibling runs wrote it. The guard is right and stays exactly
+# as it is; the prompt was the thing that was missing.
+#
+# Placed at the bottom of the module, and the call site inside `_build_task_prompt`
+# replaced a line instead of adding one: `architecture/` and the doc-claim tests cite
+# this module by line number, and any line inserted below those numbers moves every
+# number beneath it out from under the prose that cites it.
+
+
+def _skill_directory(reference: str) -> Optional[str]:
+    """The absolute directory `reference` names a skill at, or None.
+
+    The same shape rule and the same misses as `_load_skill_content`, one line above
+    each of that function's own reads, so the answer is always the directory its content
+    came from: a slash or a `.md` suffix is a path and nothing else, and its parent is
+    returned only when the file is really there — a path miss is terminal, never
+    reconciled against a slug's convention root, which would name a directory the
+    content never came from. A slug goes through `find_active_skill` over the roots that
+    loader passes — read late from the module, so a caller that points the roots at a
+    fixture tree moves the content and this answer together. None is an answer, not a
+    fallback, and `run_task` already refuses a run whose skill will not load, so a None
+    here is reachable only from a caller that has content in hand.
+    """
+    ref = str(reference or "").strip()
+    if not ref or ref.lower() in ("null", "none"):
+        return None
+    if "/" in ref or ref.endswith(".md"):
+        expanded = Path(ref.replace("~", str(Path.home())))
+        return str(expanded.parent) if expanded.is_file() else None
+    from agent_mcp.skills import SKILLS_DIRS, find_active_skill
+    active = find_active_skill(ref, roots=[*SKILLS_DIRS, vault_root() / "skills"])
+    return str(active.skill_file.parent) if active else None
+
+
+def _skill_dir_notice(task: dict) -> str:
+    """The line telling a run where its skill's sibling files are, or "" for none.
+
+    `skill_name` first and `skill_path` only when that is empty, which is the order
+    `run_task` loads a skill in. An empty string is the whole answer for a task with no
+    skill and for a reference that resolves nowhere: the prompt then keeps the exact
+    bytes it has today, because a line reading `` would tell a run to open a file named
+    nothing. When it does speak, the text it returns is wrapped in newlines so the
+    header above and the skill body below each keep their own blank line.
+    """
+    reference = str(task.get("skill_name") or "").strip()
+    if not reference:
+        reference = str(task.get("skill_path") or "").strip()
+    directory = _skill_directory(reference)
+    if not directory:
+        return ""
+    return (
+        f"\n[SYSTEM: This skill's SKILL.md was loaded from `{directory}`. When the body "
+        "below names a file by bare filename — a sibling procedure or step file — that "
+        f"file is in this same directory: open it at `{directory}/<filename>` with the "
+        "Read tool. Do not go looking for it: a Glob rooted at the home directory is "
+        "refused there by the credential-read deny, and the search spends a tool call "
+        "this task may not have to spare.]\n"
+    )
