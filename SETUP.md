@@ -1479,9 +1479,12 @@ fallen below half of the damage floor in
 the sweep it guards — an ordinary apply never revises it, only the named
 `--record-damage-floor` action does, which records the restore event and its date beside
 the count — so the number the backup is compared with is never simply the count of the
-last run that succeeded. A snapshot
-taken after a wipe is worse than none: it rotates the last good one out of the
-window and records the damage as normal.
+last run that succeeded. This is the implemented **coarse 50% backstop**, not the
+future Phase-I control band: `scripts/maintenance/phase_i_window.json` is frozen
+evidence, and the band is **not implemented**. A missing or invalid window emits
+`PHASE_I_WINDOW_ABSENT` and suppresses any in-control claim in the sweep and health
+report; it does not change this backup refusal. A snapshot taken after a wipe is worse
+than none: it rotates the last good one out of the window and records the damage as normal.
 
 ### The persistence-arm window
 

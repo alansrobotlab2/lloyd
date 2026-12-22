@@ -81,6 +81,9 @@ from app.fact_ids import dedupe_ids
 from app.frontmatter import split_frontmatter   # #2138: one anchored closing-fence rule
 from app.kg_store import KGStore
 from app.atomic_io import atomic_write_text
+from scripts.maintenance.phase_i_window import (
+    PHASE_I_WINDOW_ABSENT, phase_i_window_marker,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _invocation import invocation_ledger  # noqa: E402
@@ -1825,6 +1828,16 @@ def degraded_reason(active: int, baseline: int, fraction: float = DEGRADED_FRACT
     return None
 
 
+def phase_i_window_absence() -> bool:
+    """Whether the frozen Phase-I window is missing or structurally invalid.
+
+    This is deliberately a presence/validity probe, not an in-control verdict.  The
+    future band still has to be implemented; an absent window must never be rendered
+    as a clean control result.
+    """
+    return phase_i_window_marker() == PHASE_I_WINDOW_ABSENT
+
+
 def safety_record(no_gate: bool, allow_degraded: bool, gate, plan: dict,
                   degraded: str | None, *, active_edges: int | None = None,
                   measured: bool = True) -> dict:
@@ -1876,11 +1889,18 @@ def safety_record(no_gate: bool, allow_degraded: bool, gate, plan: dict,
         degraded_note = ("unmeasured: no graph baseline was on disk before this run, so the "
                          "degraded-graph guard had no floor to compare against — the count "
                          "below is the store's own, not a verdict about it")
+    elif phase_i_window_absence():
+        # A readable floor is not a control-band verdict.  The manifest is evidence
+        # for a band that has not been implemented, so absence must not become a clean
+        # label.  The coarse floor decision above is deliberately left untouched.
+        degraded_note = f"{PHASE_I_WINDOW_ABSENT}: no control-band verdict"
     else:
         degraded_note = "not degraded"
+    window_absent = phase_i_window_absence()
     return {"no_gate": bool(no_gate), "allow_degraded": bool(allow_degraded),
             "gate_verdict": verdict, "degraded_graph": degraded_note,
-            "active_edges": active_edges, "baseline_measured": bool(measured)}
+            "active_edges": active_edges, "baseline_measured": bool(measured),
+            "phase_i_window": PHASE_I_WINDOW_ABSENT if window_absent else "present"}
 
 
 def _resume_apply(args, st, facts_root: Path) -> int:
@@ -2198,6 +2218,10 @@ def main() -> int:
     plan = build_plan(active_edges, existing_dirs, gate=gate,
                       allowed_tiers=allowed_tiers, hold_rulings=hold_rulings)
     plan["tiers_allowed"] = sorted(allowed_tiers)
+
+    if phase_i_window_absence():
+        print(f"  {PHASE_I_WINDOW_ABSENT}: frozen Phase-I window missing or invalid; "
+              "no control-band claim")
 
     baseline_path = out_dir / "graph-baseline.json"   # lives with the plans/reports it guards
     # Whether the guard has a floor is only knowable BEFORE `update_baseline` runs:

@@ -764,10 +764,12 @@ see *Tools*.
    percentage of a frozen count at all and has to be a band on the nightly CHANGE, with
    its limit quoted as ±k sigma of the measured change and its ARL measured on the window
    rather than assumed (a centred ±3σ band fires 3 times on these 85 changes: observed
-   ARL ≈ 28 nights, not the textbook 371). It is owed on #5344, its frozen Phase-I window
-   must live outside the retention sweep, and until it exists a run prints nothing about
-   control state, so a missing window has to read `PHASE_I_WINDOW_ABSENT` and never
-   "in control". What self-heals a refused backup within one nightly sweep is emphatically
+   ARL ≈ 28 nights, not the textbook 371). The band is owed on #5344 and is **not
+   implemented**. Its frozen Phase-I window must live outside the retention sweep. The
+   sweep and health report now emit `PHASE_I_WINDOW_ABSENT` when that window is missing or
+   invalid and suppress any in-control claim; the implemented **coarse 50% backup
+   backstop** (`THRESHOLD=$(( BASE / 2 ))`) remains unchanged. What self-heals a refused
+   backup within one nightly sweep is emphatically
    not max-only: a backup refuses on an *absent* reference, which only a bootstrap can
    answer, and the bootstrap that answers it is the **#48 dry-run's** — the job's skill
    runs the dry-run half before the apply every night, so the absent file is re-seeded
@@ -1148,8 +1150,9 @@ overlap heuristic firing on two facts phrased alike. Both tools now take
   nightly CHANGE of the count, its limit must be quoted as ±k sigma of the measured change
   with the ARL measured on the same window — a centred ±3σ band fires 3 times on these 85
   changes, an observed ARL ≈ 28 nights against the textbook 371 — its frozen Phase-I window
-  must live where the retention sweep cannot reach it, and a missing window must print
-  `PHASE_I_WINDOW_ABSENT` rather than read as "in control".
+  must live where the retention sweep cannot reach it. The band remains **not implemented**;
+  the sweep and health report emit `PHASE_I_WINDOW_ABSENT` for a missing or invalid window,
+  while the backup guard keeps its separate coarse 50% backstop.
 
 - **2026-10-24 — #3221 fixed: rule 3's floor had stopped moving.** (Historical entry;
   #5344 superseded its "apply path now ratchets" sentence on 2026-12-21.) The rule said a

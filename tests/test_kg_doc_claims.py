@@ -554,6 +554,21 @@ def _check_entry_form(entry: str, tag: str) -> set[str]:
     return cited
 
 
+def test_backup_guard_distinguishes_coarse_backstop_from_unimplemented_band():
+    """Clauses 4-5: docs name the coarse backstop and the still-owed band separately."""
+    setup = (ROOT / "SETUP.md").read_text()
+    architecture = DOC.read_text()
+
+    for text in (setup, architecture):
+        flat = " ".join(text.lower().split())
+        assert "coarse" in flat and "50%" in flat
+        assert "phase-i" in flat and "band" in flat
+        assert "not implemented" in flat or "owed" in flat
+    assert "half of the damage floor" in setup
+    assert "PHASE_I_WINDOW_ABSENT" in architecture
+    assert "THRESHOLD=$(( BASE / 2 ))" in architecture
+
+
 def test_review_log_names_5344_and_the_frozen_floor():
     """The #5344 entry has to record the supersession as a measurement, not as a diff.
 

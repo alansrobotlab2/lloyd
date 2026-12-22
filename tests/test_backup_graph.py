@@ -104,6 +104,15 @@ def _guard_line(result: subprocess.CompletedProcess) -> str:
     return next(line for line in result.stdout.splitlines() if "active edges" in line)
 
 
+def test_coarse_backstop_and_active_edges_baseline_are_unchanged():
+    """Clause 3: the future Phase-I band must not alter this coarse guard."""
+    source = SCRIPT.read_text()
+    assert "active = s.edges.count(active_only=True)" in source
+    assert 'value = int(ref["active_edges"])' in source
+    assert "THRESHOLD=$(( BASE / 2 ))" in source
+    assert 'if [[ "$ACTIVE" -lt "$THRESHOLD" ]]' in source
+
+
 def test_refuses_below_half_baseline_and_keeps_previous_tarball(tmp_path):
     home = _fake_home(tmp_path, active=100, baseline=3894)
     dest = home / "lloyd-data" / "_pipeline" / "backups" / "daily"

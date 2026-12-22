@@ -53,6 +53,14 @@ from scripts.reflection_archive import (EXPECTED_MTIME_WITNESSES,
                                         pattern_staleness as _pattern_staleness,
                                         pointer_mtime_lag as _pointer_mtime_lag,
                                         reports_in as _reports_in)
+from scripts.maintenance.phase_i_window import (
+    PHASE_I_WINDOW_ABSENT, phase_i_window_marker,
+)
+
+
+def phase_i_window_absence() -> bool:
+    """Report the frozen window's absence without inventing a control verdict."""
+    return phase_i_window_marker() == PHASE_I_WINDOW_ABSENT
 
 DEFAULT_OUTPUT_DIR = PIPELINE_DIR / "reflection"
 
@@ -2883,6 +2891,11 @@ def _alarms(store_stats: dict | None, hygiene: dict, duplicate_id_files: int,
     that is the point of the mark, not an omission.
     """
     out = []
+    # The frozen Phase-I manifest is evidence for a future band, not a control verdict.
+    # Emit its absence as an informational alarm without changing any floor comparison.
+    if phase_i_window_absence():
+        out.append(f"{PHASE_I_WINDOW_ABSENT}: frozen Phase-I window missing or invalid; "
+                   "no control-band claim")
     if store_stats is None:
         out.append("the knowledge-graph store could not be read")
         # Marked on this exit as well as the last one. This is the clause that fires when
@@ -3194,6 +3207,10 @@ def main():
     # alarm below, so an absent, unparseable or non-positive floor costs the run its
     # clean exit code instead of its silence (#3222). One spelling of the path with the
     # alarm's own text, so the two cannot drift apart.
+    if phase_i_window_absence():
+        print(f"  {PHASE_I_WINDOW_ABSENT}: frozen Phase-I window missing or invalid; "
+              "no control-band claim")
+
     baseline = 0
     try:
         baseline = int(json.loads(

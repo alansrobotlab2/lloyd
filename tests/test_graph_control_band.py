@@ -1,20 +1,53 @@
 """Frozen Phase-I evidence for the future graph control band (#5376).
 
-This is deliberately a source-manifest test, not an implementation of the band.
-The sweep, health report, backup guard, calibration and ARL belong to #5344/#5375.
-The manifest is the durable, self-contained extract: its tests never read the
-mutable nightly artifacts under ``~/lloyd-data/eval/baselines/``.
+The manifest is the durable, self-contained extract; its tests never read the
+mutable nightly artifacts under ``~/lloyd-data/eval/baselines/``.  The absence
+marker is now wired into the sweep and health report, but the control band itself,
+calibration and ARL remain owed on #5344/#5375.
 """
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import re
+import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 MANIFEST_PATH = ROOT / "scripts" / "maintenance" / "phase_i_window.json"
+SWEEP_PATH = ROOT / "scripts" / "memory" / "entity-resolution-sweep.py"
+HEALTH_PATH = ROOT / "scripts" / "memory" / "knowledge-health-report.py"
+
+
+def _load_script(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def sweep_module():
+    return _load_script("ers_phase_i_test", SWEEP_PATH)
+
+
+@pytest.fixture(scope="module")
+def health_module():
+    return _load_script("khr_phase_i_test", HEALTH_PATH)
+
+
+def _clean_hygiene() -> dict:
+    return {
+        "contaminated": [], "contaminated_dirs": 0, "foreign_facts": 0,
+        "near_dup_clusters": 0, "near_dup_dirs": 0, "near_dup_tiers": {},
+        "regrown": [], "new_dirs": 0, "regrowth_days": 7, "provenance": {},
+    }
 
 
 def _manifest() -> dict:
@@ -46,7 +79,7 @@ def _window_rows(manifest: dict) -> list[dict]:
 
 
 def test_phase_i_manifest_freezes_86_rows_and_85_nightly_changes():
-    """Clause 1: the exact declared window has 86 rows and 85 adjacent changes."""
+    """Prerequisite: the exact declared window has 86 rows and 85 adjacent changes."""
     manifest = _manifest()
     rows = _window_rows(manifest)
     assert rows[0]["ran_at"] == "2026-09-23T14:39:52.321957+00:00"
@@ -61,7 +94,7 @@ def test_phase_i_manifest_freezes_86_rows_and_85_nightly_changes():
 
 
 def test_phase_i_manifest_embeds_filename_hash_and_corpus_values_for_every_row():
-    """Clause 2: all provenance and measured values needed for validation are frozen."""
+    """Prerequisite: all provenance and measured values needed for validation are frozen."""
     rows = _window_rows(_manifest())
     filenames = [row["source_filename"] for row in rows]
     hashes = [row["sha256"] for row in rows]
@@ -104,3 +137,79 @@ def test_phase_i_validation_does_not_read_mutable_runtime_sources(monkeypatch):
     rows = _window_rows(manifest)
     assert len(rows) == 86
     assert manifest["window"]["nightly_change_count"] == 85
+
+
+@pytest.mark.parametrize("contents", [None, "{not json", "{\"window\": {}}"])
+def test_missing_or_invalid_window_emits_marker_in_sweep_without_in_control_claim(
+        monkeypatch, contents, sweep_module, tmp_path):
+    """Clause 1: absence is explicit and never becomes an in-control claim."""
+    import scripts.maintenance.phase_i_window as window
+
+    if contents is None:
+        target = tmp_path / "missing-phase-i-window.json"
+    else:
+        target = tmp_path / "invalid-phase-i-window.json"
+        target.write_text(contents)
+    monkeypatch.setattr(window, "PHASE_I_WINDOW_PATH", target)
+    monkeypatch.setattr(sweep_module, "phase_i_window_marker", window.phase_i_window_marker)
+
+    record = sweep_module.safety_record(False, False, None, {}, None,
+                                        active_edges=100, measured=True)
+    assert record["phase_i_window"] == "PHASE_I_WINDOW_ABSENT"
+    assert "PHASE_I_WINDOW_ABSENT" in record["degraded_graph"]
+    assert "in control" not in record["degraded_graph"].lower()
+    assert "not degraded" not in record["degraded_graph"]
+
+
+def test_valid_window_does_not_emit_absence_or_change_floor_sweep(
+        sweep_module, monkeypatch):
+    """The existing coarse floor decisions remain unchanged with a valid window."""
+    import scripts.maintenance.phase_i_window as window
+
+    monkeypatch.setattr(window, "PHASE_I_WINDOW_PATH", MANIFEST_PATH)
+    monkeypatch.setattr(sweep_module, "phase_i_window_marker", window.phase_i_window_marker)
+    record = sweep_module.safety_record(False, False, None, {}, None,
+                                        active_edges=100, measured=True)
+    assert record["phase_i_window"] == "present"
+    assert record["degraded_graph"] == "not degraded"
+    assert sweep_module.degraded_reason(49, 100) is not None
+    assert sweep_module.degraded_reason(100, 100) is None
+
+
+@pytest.mark.parametrize("contents", [None, "{not json", "{\"window\": {}}"])
+def test_missing_or_invalid_window_emits_health_alarm_without_changing_floor(
+        monkeypatch, contents, health_module, tmp_path):
+    """Clause 2: the health alarm carries the marker and preserves floor decisions."""
+    import scripts.maintenance.phase_i_window as window
+
+    if contents is None:
+        target = tmp_path / "missing-phase-i-window.json"
+    else:
+        target = tmp_path / "invalid-phase-i-window.json"
+        target.write_text(contents)
+    monkeypatch.setattr(window, "PHASE_I_WINDOW_PATH", target)
+    monkeypatch.setattr(health_module, "phase_i_window_marker", window.phase_i_window_marker)
+
+    clean = health_module._alarms({"edges_active": 100}, _clean_hygiene(), 0, 100)
+    assert len(clean) == 1
+    assert "PHASE_I_WINDOW_ABSENT" in clean[0]
+    assert "in control" not in clean[0].lower()
+
+    below_half = health_module._alarms({"edges_active": 49}, _clean_hygiene(), 0, 100)
+    assert any("below 50%" in line for line in below_half)
+    no_floor = health_module._alarms({"edges_active": 100}, _clean_hygiene(), 0, 0)
+    assert any("no usable floor" in line for line in no_floor)
+
+
+def test_valid_window_keeps_health_alarm_signature_and_existing_decisions(
+        health_module, monkeypatch):
+    """Clause 2 preservation: valid manifest does not add a Phase-I alarm."""
+    import scripts.maintenance.phase_i_window as window
+
+    monkeypatch.setattr(window, "PHASE_I_WINDOW_PATH", MANIFEST_PATH)
+    monkeypatch.setattr(health_module, "phase_i_window_marker", window.phase_i_window_marker)
+    assert health_module._alarms({"edges_active": 100}, _clean_hygiene(), 0, 100) == []
+    below_half = health_module._alarms({"edges_active": 49}, _clean_hygiene(), 0, 100)
+    assert any("below 50%" in line for line in below_half)
+    no_floor = health_module._alarms({"edges_active": 100}, _clean_hygiene(), 0, 0)
+    assert any("no usable floor" in line for line in no_floor)
