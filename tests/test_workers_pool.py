@@ -1636,7 +1636,7 @@ async def test_the_boot_announcement_takes_the_workers_route_and_adds_no_key(q, 
 
 
 async def _starving_alerts(q, monkeypatch, tmp_path):
-    """One real scheduler-loop pass over `q`; returns the alerts it posted.
+    """One real scheduler-loop pass over `q`; returns the stall alerts it posted.
 
     The pass is the loop's own order — `fleet_watchdog.tick` (the alarms, seated on
     the loop itself by #1682) and then `enqueue_if_due` (the dispatch half) — because
@@ -1648,6 +1648,12 @@ async def _starving_alerts(q, monkeypatch, tmp_path):
     only be the starving clause: with no task files neither `overdue` nor the
     `next_run` scan has anything to name. That isolation is load-bearing here —
     the alternative is a tick that scans and re-arms the LIVE board.
+
+    The engine-build arm is replaced for this helper only. A fresh queue has no
+    recorded build, so its first tick can report the live engine's current DRIFT
+    and add an unrelated alert to an assertion about the stall clause. The arm's
+    own tests call the real `_check_engine_build` directly; replacing it here
+    isolates this helper without disabling DRIFT detection in production.
 
     "Fresh process" has meant both halves of the due-ness instant since #2662. The
     `_state` patch below clears the in-process one, but the instant's cooldown now also
@@ -1678,7 +1684,11 @@ async def _starving_alerts(q, monkeypatch, tmp_path):
     async def _capture(msg):
         alerts.append(msg)
 
+    async def _isolated_engine_build(*_args, **_kwargs):
+        return None
+
     monkeypatch.setattr(fw, "_alert", _capture)
+    monkeypatch.setattr(fw, "_check_engine_build", _isolated_engine_build)
     await fw.tick(q)
     await st.enqueue_if_due(q, {"max_duration_seconds": 1800})
     return alerts
@@ -1705,6 +1715,8 @@ async def test_a_pool_built_fresh_on_a_paused_database_alerts_by_the_pause(
         f"status() does not report the persisted pause instant: {fresh.status()}")
 
     alerts = await _starving_alerts(q, monkeypatch, tmp_path)
+    assert all("Engine build drift" not in alert for alert in alerts), (
+        f"an unrelated engine-drift alert contaminated the stall assertion: {alerts}")
     assert len(alerts) == 1, alerts
     msg = alerts[0]
     assert "operator" in msg, f"the alert does not name the pause: {msg}"
