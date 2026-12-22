@@ -1,0 +1,705 @@
+{
+  "schema_version": 1,
+  "phase": "Phase-I",
+  "window": {
+    "start_date": "2026-09-23",
+    "end_date": "2026-12-20",
+    "source_row_count": 86,
+    "nightly_change_count": 85
+  },
+  "source_selection": {
+    "filename_glob": "nightly-*.json",
+    "ran_at_date_range": "2026-09-23..2026-12-20",
+    "description": "Frozen extract of authoritative nightly corpus rows; validation uses embedded values and hashes only."
+  },
+  "rows": [
+    {
+      "source_filename": "nightly-20260923-20260923-073952.json",
+      "ran_at": "2026-09-23T14:39:52.321957+00:00",
+      "sha256": "baf06a7be2ae9d384d8a9c7655ee2b90da2273b4f0022df33ee92d0461c6598e",
+      "edges_active": 32808,
+      "entities": 11561,
+      "facts": 98168
+    },
+    {
+      "source_filename": "nightly-20260924-20260924-065033.json",
+      "ran_at": "2026-09-24T13:50:33.497410+00:00",
+      "sha256": "30e0e9130ef3a4aec65f021b2551e54be3edbde8786be4d2f99ae52768966e85",
+      "edges_active": 33967,
+      "entities": 11681,
+      "facts": 103092
+    },
+    {
+      "source_filename": "nightly-20260925-20260925-122130.json",
+      "ran_at": "2026-09-25T19:21:30.226661+00:00",
+      "sha256": "19a09a134dd4e07270efb34b23c6c60817e87e049f59b32d5b8937ee75d53430",
+      "edges_active": 35582,
+      "entities": 11934,
+      "facts": 109061
+    },
+    {
+      "source_filename": "nightly-20260926-20260926-060300.json",
+      "ran_at": "2026-09-26T13:03:00.162989+00:00",
+      "sha256": "49e96c5de35d9d0165947784bf7aa790ae82baca11e4a4e1c23e3ebae11eea1d",
+      "edges_active": 36230,
+      "entities": 12096,
+      "facts": 112535
+    },
+    {
+      "source_filename": "nightly-20260927-20260927-060304.json",
+      "ran_at": "2026-09-27T13:03:04.432705+00:00",
+      "sha256": "1c0e0dd65f36c36b2f823b35c2c767619c43aced42ce309769aadf533e9304a7",
+      "edges_active": 36959,
+      "entities": 12309,
+      "facts": 114937
+    },
+    {
+      "source_filename": "nightly-20260928-20260928-060334.json",
+      "ran_at": "2026-09-28T13:03:34.272218+00:00",
+      "sha256": "c3f951cab3f69d45b808144a42979a7b066bc936c841821328db675d9ebc34dc",
+      "edges_active": 37778,
+      "entities": 12502,
+      "facts": 117994
+    },
+    {
+      "source_filename": "nightly-20260929-20260929-060355.json",
+      "ran_at": "2026-09-29T13:03:55.646296+00:00",
+      "sha256": "3d6c9325a44f21ba12bb74ec2a15982e3d9be7556af4a1227a57a7d05a2b0ef8",
+      "edges_active": 38111,
+      "entities": 12593,
+      "facts": 119438
+    },
+    {
+      "source_filename": "nightly-20260930-20260930-060339.json",
+      "ran_at": "2026-09-30T13:03:39.377014+00:00",
+      "sha256": "b037d9751b243c4b9df75b8882ad1615f624b7eeca1d4d9d34226e0d616982ca",
+      "edges_active": 38376,
+      "entities": 12647,
+      "facts": 120312
+    },
+    {
+      "source_filename": "nightly-20261001-20261001-060359.json",
+      "ran_at": "2026-10-01T13:03:59.076569+00:00",
+      "sha256": "2a93d1dcda10fd50f86e2cfac2c6eb3c1611d019bd6cbb83a459e8ebbda55117",
+      "edges_active": 38981,
+      "entities": 12758,
+      "facts": 123006
+    },
+    {
+      "source_filename": "nightly-20261002-20261002-060315.json",
+      "ran_at": "2026-10-02T13:03:15.910431+00:00",
+      "sha256": "b6558881850239db08ea588749f2fb4e2a450db71e7cbf92a414ca049d3193b7",
+      "edges_active": 39493,
+      "entities": 12824,
+      "facts": 125107
+    },
+    {
+      "source_filename": "nightly-20261003-20261003-060313.json",
+      "ran_at": "2026-10-03T13:03:13.002064+00:00",
+      "sha256": "363f5e3ddd8a5992f831f95672dda983a0a997972457c6c8186dded7abd7e08c",
+      "edges_active": 40248,
+      "entities": 12966,
+      "facts": 128107
+    },
+    {
+      "source_filename": "nightly-20261004-20261004-060352.json",
+      "ran_at": "2026-10-04T13:03:52.534268+00:00",
+      "sha256": "43b8164669370e32c1ed3db5e7d384992d3ff9e21ca585b7ea1f2fae8137579f",
+      "edges_active": 40855,
+      "entities": 13093,
+      "facts": 130569
+    },
+    {
+      "source_filename": "nightly-20261005-20261005-060306.json",
+      "ran_at": "2026-10-05T13:03:06.939929+00:00",
+      "sha256": "5ef582a2707e27dae2383ce65951be05b1bf9d27f8212df376e5614551e45684",
+      "edges_active": 41459,
+      "entities": 13264,
+      "facts": 132865
+    },
+    {
+      "source_filename": "nightly-20261006-20261006-060353.json",
+      "ran_at": "2026-10-06T13:03:53.330639+00:00",
+      "sha256": "9a94567a2875135ef3db6ff247b44688e94906c70c36bdc0f1fa25ef534c3bc8",
+      "edges_active": 42363,
+      "entities": 13413,
+      "facts": 135555
+    },
+    {
+      "source_filename": "nightly-20261007-20261007-060333.json",
+      "ran_at": "2026-10-07T13:03:33.733166+00:00",
+      "sha256": "42ec44b4dbe6b11abd9dfa60bd81fb8ee87e66ed7c7e43138cfd05ed29ad5321",
+      "edges_active": 43045,
+      "entities": 13561,
+      "facts": 138237
+    },
+    {
+      "source_filename": "nightly-20261008-20261008-060344.json",
+      "ran_at": "2026-10-08T13:03:44.540286+00:00",
+      "sha256": "a73e3f6c3d309b671bf8190744da90302ce90c0f462a3471d6ae118853d83caf",
+      "edges_active": 43531,
+      "entities": 13684,
+      "facts": 139995
+    },
+    {
+      "source_filename": "nightly-20261009-20261009-060422.json",
+      "ran_at": "2026-10-09T13:04:22.835855+00:00",
+      "sha256": "84ff4d11f34c4aa7e04b0d9606473c01e1c2aae2c59088a15755967a19304d1e",
+      "edges_active": 44316,
+      "entities": 13850,
+      "facts": 142824
+    },
+    {
+      "source_filename": "nightly-20261010-20261010-083025.json",
+      "ran_at": "2026-10-10T15:30:25.747905+00:00",
+      "sha256": "27833b71041672eea7b648a0008d231a2785afc4eaf00303ee29dbba2289845e",
+      "edges_active": 44449,
+      "entities": 13866,
+      "facts": 143217
+    },
+    {
+      "source_filename": "nightly-20261011-20261011-060320.json",
+      "ran_at": "2026-10-11T13:03:20.898574+00:00",
+      "sha256": "291bd0c6273a4f9c517054a83e81f7a7e1a5bdc9b5663eb99fe9b08727beae23",
+      "edges_active": 46325,
+      "entities": 14234,
+      "facts": 148146
+    },
+    {
+      "source_filename": "nightly-20261012-20261012-060351.json",
+      "ran_at": "2026-10-12T13:03:51.479782+00:00",
+      "sha256": "b6373087e0c3014e94c2b6ae5c924a273a057045235c3fa21bd490704bf20c6e",
+      "edges_active": 47654,
+      "entities": 14519,
+      "facts": 151106
+    },
+    {
+      "source_filename": "nightly-20261013-20261013-060346.json",
+      "ran_at": "2026-10-13T13:03:46.942754+00:00",
+      "sha256": "5f41c68722e32ac17878c61e92fb5284866eb08cab988f4af5de178fd59d9631",
+      "edges_active": 48220,
+      "entities": 14638,
+      "facts": 152527
+    },
+    {
+      "source_filename": "nightly-20261014-20261014-060331.json",
+      "ran_at": "2026-10-14T13:03:31.002560+00:00",
+      "sha256": "5e3ef090068c5b1800ce816d4fc7912a96c72cd27d4036311020c7a04dd79088",
+      "edges_active": 48745,
+      "entities": 14765,
+      "facts": 154875
+    },
+    {
+      "source_filename": "nightly-20261015-20261015-060405.json",
+      "ran_at": "2026-10-15T13:04:05.533744+00:00",
+      "sha256": "925200d2405b117d642cf8a8e3628a167e9e71fc1a619b865416b30e3c6c9708",
+      "edges_active": 49363,
+      "entities": 14893,
+      "facts": 157021
+    },
+    {
+      "source_filename": "nightly-20261016-20261016-060347.json",
+      "ran_at": "2026-10-16T13:03:47.178220+00:00",
+      "sha256": "ffff61a7f7dfa4e753bc1f945c7bff2164443b133f589847de63dca3a24fc25c",
+      "edges_active": 49740,
+      "entities": 15009,
+      "facts": 158474
+    },
+    {
+      "source_filename": "nightly-20261017-20261017-060330.json",
+      "ran_at": "2026-10-17T13:03:30.020868+00:00",
+      "sha256": "6a338849e127113ebd20e963c14c1f0fef93d86dc0736ac3fe5d206ac1a8efad",
+      "edges_active": 50152,
+      "entities": 15094,
+      "facts": 159918
+    },
+    {
+      "source_filename": "nightly-20261018-20261018-060352.json",
+      "ran_at": "2026-10-18T13:03:52.759146+00:00",
+      "sha256": "97f2154a7c6040489cff11675e8f3429619b89d9ef5daa0844e2ef899d619531",
+      "edges_active": 50558,
+      "entities": 15200,
+      "facts": 161168
+    },
+    {
+      "source_filename": "nightly-20261019-20261019-060310.json",
+      "ran_at": "2026-10-19T13:03:10.242642+00:00",
+      "sha256": "b70afc94e6b392fee04294d5ef08083dcff14b5cfb05ab6103ad1a9ba0042be0",
+      "edges_active": 51109,
+      "entities": 15285,
+      "facts": 162858
+    },
+    {
+      "source_filename": "nightly-20261020-20261020-060645.json",
+      "ran_at": "2026-10-20T13:06:45.898170+00:00",
+      "sha256": "1b94f106ab873cb9ca191b64b12cff04c6696f73481d7e893bc43fc8950dd4d1",
+      "edges_active": 51623,
+      "entities": 15386,
+      "facts": 164691
+    },
+    {
+      "source_filename": "nightly-20261021-20261021-103029.json",
+      "ran_at": "2026-10-21T17:30:29.699760+00:00",
+      "sha256": "3b30e2f4ee8720e86a37a60769bf8207812e2808dfc3f30f842efafa0088def7",
+      "edges_active": 51965,
+      "entities": 15483,
+      "facts": 165971
+    },
+    {
+      "source_filename": "nightly-20261022-20261022-073014.json",
+      "ran_at": "2026-10-22T14:30:14.435150+00:00",
+      "sha256": "2ce2c57640a92d30990bc3b6bb9512821483016d69843976a79352a9656c0e49",
+      "edges_active": 52393,
+      "entities": 15612,
+      "facts": 167567
+    },
+    {
+      "source_filename": "nightly-20261023-20261023-060345.json",
+      "ran_at": "2026-10-23T13:03:45.023106+00:00",
+      "sha256": "d6cba41edb524fe2076313a6afb7ff1e24c30d06f41c80de1145c5640697d531",
+      "edges_active": 52808,
+      "entities": 15688,
+      "facts": 169213
+    },
+    {
+      "source_filename": "nightly-20261024-20261024-060355.json",
+      "ran_at": "2026-10-24T13:03:55.744165+00:00",
+      "sha256": "f2d327e4527bf3271e0d704dd6b950e7104b9fac8046f1e473e7d60ee83e000c",
+      "edges_active": 53324,
+      "entities": 15804,
+      "facts": 171286
+    },
+    {
+      "source_filename": "nightly-20261025-20261025-060433.json",
+      "ran_at": "2026-10-25T13:04:33.232581+00:00",
+      "sha256": "de972d0f5b6b5a029d1396b049fd8786bd63760ab28f888dc48ffc34d8a08210",
+      "edges_active": 53673,
+      "entities": 15861,
+      "facts": 172575
+    },
+    {
+      "source_filename": "nightly-20261026-20261026-060320.json",
+      "ran_at": "2026-10-26T13:03:20.588959+00:00",
+      "sha256": "14103037ee15a9f9ae62f024ed927c0b74b3cecc5add828a209082351f91f927",
+      "edges_active": 53929,
+      "entities": 15897,
+      "facts": 173745
+    },
+    {
+      "source_filename": "nightly-20261027-20261027-060324.json",
+      "ran_at": "2026-10-27T13:03:24.452514+00:00",
+      "sha256": "6655de32e3b616861689e20cf386035521837f6e33d32f8ffe82d7e827104f9a",
+      "edges_active": 54290,
+      "entities": 15949,
+      "facts": 175210
+    },
+    {
+      "source_filename": "nightly-20261028-20261028-060342.json",
+      "ran_at": "2026-10-28T13:03:42.526676+00:00",
+      "sha256": "152740e0d2ac210fea2d6bc278ec7be3695ab53caec325b2a6163c1ae4275443",
+      "edges_active": 54684,
+      "entities": 16004,
+      "facts": 176516
+    },
+    {
+      "source_filename": "nightly-20261029-20261029-060333.json",
+      "ran_at": "2026-10-29T13:03:33.114436+00:00",
+      "sha256": "abc7646d807173779eaed491b6e69eb4c55e5ea2fb0e26f9d2483efb3c080c94",
+      "edges_active": 55123,
+      "entities": 16098,
+      "facts": 177944
+    },
+    {
+      "source_filename": "nightly-20261030-20261030-060334.json",
+      "ran_at": "2026-10-30T13:03:34.736164+00:00",
+      "sha256": "1904b77e7b9794c6fdaf73119a3a57da2b72e32285c3eb253cb0ac9a633bcad2",
+      "edges_active": 55453,
+      "entities": 16180,
+      "facts": 179142
+    },
+    {
+      "source_filename": "nightly-20261031-20261031-060323.json",
+      "ran_at": "2026-10-31T13:03:23.506287+00:00",
+      "sha256": "72fb347728a056ddbf887172c8364a30c95568a27b198eff122690cda96c8b63",
+      "edges_active": 55771,
+      "entities": 16228,
+      "facts": 180560
+    },
+    {
+      "source_filename": "nightly-20261101-20261101-060628.json",
+      "ran_at": "2026-11-01T14:06:28.151028+00:00",
+      "sha256": "e53f2cf21ed15ab18d89135cb6cfb672953e4f7bed296460db038c46d81e0cad",
+      "edges_active": 56235,
+      "entities": 16320,
+      "facts": 183218
+    },
+    {
+      "source_filename": "nightly-20261102-20261102-060417.json",
+      "ran_at": "2026-11-02T14:04:17.165951+00:00",
+      "sha256": "7e1405ca64d71a34575e967c494bfd8cb51136009ca92ec3801ad84f30402a96",
+      "edges_active": 56643,
+      "entities": 16377,
+      "facts": 185164
+    },
+    {
+      "source_filename": "nightly-20261103-20261103-060343.json",
+      "ran_at": "2026-11-03T14:03:43.662018+00:00",
+      "sha256": "f32f0c699a5bf94eba49aa96eb21d6262fff5a09912543a458324e8867dc0c09",
+      "edges_active": 57080,
+      "entities": 16477,
+      "facts": 187032
+    },
+    {
+      "source_filename": "nightly-20261104-20261104-060309.json",
+      "ran_at": "2026-11-04T14:03:09.907593+00:00",
+      "sha256": "8adaa3e0621cd0685064d44674d2950c68b7121f62cccbda1d91784eaa0e256d",
+      "edges_active": 57380,
+      "entities": 16531,
+      "facts": 188234
+    },
+    {
+      "source_filename": "nightly-20261105-20261105-060400.json",
+      "ran_at": "2026-11-05T14:04:00.094332+00:00",
+      "sha256": "bfd7e4357148cb7f2d4ec049dea9538d765a1ebfd076e4d0af2a8dd1ec15e302",
+      "edges_active": 57950,
+      "entities": 16627,
+      "facts": 190019
+    },
+    {
+      "source_filename": "nightly-20261106-20261106-060358.json",
+      "ran_at": "2026-11-06T14:03:58.821554+00:00",
+      "sha256": "feb00f528ef72a69de2efe53f38867cd617735b658b341f2533662b27e6f197e",
+      "edges_active": 58268,
+      "entities": 16695,
+      "facts": 191433
+    },
+    {
+      "source_filename": "nightly-20261107-20261107-060417.json",
+      "ran_at": "2026-11-07T14:04:17.029513+00:00",
+      "sha256": "25c1a4410111c95937427792f166225161e748b2c4b7f4d402b0072e0fe8c529",
+      "edges_active": 58836,
+      "entities": 16783,
+      "facts": 193278
+    },
+    {
+      "source_filename": "nightly-20261108-20261108-060446.json",
+      "ran_at": "2026-11-08T14:04:46.365022+00:00",
+      "sha256": "1cdf98bbda506243a767d53a1e901c9110669fe4a3b1b9e799c58b4892d9e2ed",
+      "edges_active": 59212,
+      "entities": 16895,
+      "facts": 194679
+    },
+    {
+      "source_filename": "nightly-20261109-20261109-060435.json",
+      "ran_at": "2026-11-09T14:04:35.312503+00:00",
+      "sha256": "0c1667f472b93d5b06d2d8cd05fe69bd7a666735d8407ba89667f94e4617def6",
+      "edges_active": 59762,
+      "entities": 16957,
+      "facts": 196720
+    },
+    {
+      "source_filename": "nightly-20261110-20261111-000327.json",
+      "ran_at": "2026-11-11T08:03:27.342449+00:00",
+      "sha256": "6cff203f6cc133281733ce94c2011639c8d663155145d0f12ebc19fb23eba574",
+      "edges_active": 60623,
+      "entities": 17099,
+      "facts": 198886
+    },
+    {
+      "source_filename": "nightly-20261112-20261112-133029.json",
+      "ran_at": "2026-11-12T21:30:29.544195+00:00",
+      "sha256": "fc9a89fd7bc3737f91b85b070dd52c682bfa13888cddea09cf86b462a921603f",
+      "edges_active": 61206,
+      "entities": 17211,
+      "facts": 200602
+    },
+    {
+      "source_filename": "nightly-20261114-20261114-205716.json",
+      "ran_at": "2026-11-15T04:57:16.747339+00:00",
+      "sha256": "cf7fe6993af84e9f682a8ebdb542a2af6db6651853a4e9322a8c26afcd617df6",
+      "edges_active": 61370,
+      "entities": 17248,
+      "facts": 201116
+    },
+    {
+      "source_filename": "nightly-20261116-20261116-060957.json",
+      "ran_at": "2026-11-16T14:09:57.170952+00:00",
+      "sha256": "e0a8007c09bbd10824d8730fcdf08e94d140cecc9e1f4d74232c6334a03fe5ad",
+      "edges_active": 62126,
+      "entities": 17428,
+      "facts": 203620
+    },
+    {
+      "source_filename": "nightly-20261117-20261117-060426.json",
+      "ran_at": "2026-11-17T14:04:26.376005+00:00",
+      "sha256": "83a2fb35993c9c4c76473ee3b7b1b6b621b5a62e091669d2059165b11d21b5e8",
+      "edges_active": 62514,
+      "entities": 17485,
+      "facts": 204814
+    },
+    {
+      "source_filename": "nightly-20261118-20261118-181634.json",
+      "ran_at": "2026-11-19T02:16:33.988336+00:00",
+      "sha256": "86fb30f613719c91583ebfb5146037795ea22c43a0fe14bc296d46669245eb90",
+      "edges_active": 62959,
+      "entities": 17542,
+      "facts": 206312
+    },
+    {
+      "source_filename": "nightly-20261119-20261119-062315.json",
+      "ran_at": "2026-11-19T14:23:14.992205+00:00",
+      "sha256": "153d3ca72cd23829cc1b003fc4ee721f04e388c767e99ed2fc7547bcbd094874",
+      "edges_active": 63343,
+      "entities": 17583,
+      "facts": 207789
+    },
+    {
+      "source_filename": "nightly-20261120-20261120-060404.json",
+      "ran_at": "2026-11-20T14:04:04.877829+00:00",
+      "sha256": "80bdef89f4a474afbf50653b59de482e383ed33c57b98779efcacd515ef38837",
+      "edges_active": 63867,
+      "entities": 17682,
+      "facts": 209478
+    },
+    {
+      "source_filename": "nightly-20261121-20261121-060531.json",
+      "ran_at": "2026-11-21T14:04:35.805642+00:00",
+      "sha256": "066e4ed80874788e0e845ce57b5c0c4ec2c1c39fc24faf10f61d051f94cc396b",
+      "edges_active": 64102,
+      "entities": 17733,
+      "facts": 210357
+    },
+    {
+      "source_filename": "nightly-20261122-20261122-060449.json",
+      "ran_at": "2026-11-22T14:04:12.468049+00:00",
+      "sha256": "7cc8f9d5114d537fd6186957f37e069b8aa5cd09b2f57ffe6e271f8ff1163aab",
+      "edges_active": 64590,
+      "entities": 17789,
+      "facts": 212110
+    },
+    {
+      "source_filename": "nightly-20261123-20261123-174015.json",
+      "ran_at": "2026-11-24T01:39:32.442738+00:00",
+      "sha256": "28412cca6d6e1856a9968cf153ffd4c6b8b45246406b9ee40bbbda97c25c11ec",
+      "edges_active": 64736,
+      "entities": 17807,
+      "facts": 212687
+    },
+    {
+      "source_filename": "nightly-20261124-20261124-060512.json",
+      "ran_at": "2026-11-24T14:04:37.917778+00:00",
+      "sha256": "9a770bb52aacbcac4425440909e26141d79e8e702f4e06966bafb079a2d7adc6",
+      "edges_active": 64903,
+      "entities": 17843,
+      "facts": 213209
+    },
+    {
+      "source_filename": "nightly-20261125-20261125-060423.json",
+      "ran_at": "2026-11-25T14:03:47.312245+00:00",
+      "sha256": "42fb149768b8d6e923c7756f3ca8b9f5082f166331408b5c7b6e2c20c3cae8a5",
+      "edges_active": 65673,
+      "entities": 18040,
+      "facts": 215641
+    },
+    {
+      "source_filename": "nightly-20261126-20261126-060546.json",
+      "ran_at": "2026-11-26T14:04:49.341782+00:00",
+      "sha256": "f8d5163d5760ae33e325306e3945e11127d92143b4305a3c02dc9a33508044b3",
+      "edges_active": 66078,
+      "entities": 18138,
+      "facts": 217073
+    },
+    {
+      "source_filename": "nightly-20261127-20261127-060527.json",
+      "ran_at": "2026-11-27T14:04:23.153080+00:00",
+      "sha256": "39888dbb58977a69c3c1a7da84459ee01f7985e1893a60871b5464f639d2ec93",
+      "edges_active": 66697,
+      "entities": 18230,
+      "facts": 219116
+    },
+    {
+      "source_filename": "nightly-20261128-20261128-060507.json",
+      "ran_at": "2026-11-28T14:04:13.617649+00:00",
+      "sha256": "cffc3a0b12adac299fb45f897dbd8d2616adfa7de3010db74dc1122c9052fc5e",
+      "edges_active": 67118,
+      "entities": 18291,
+      "facts": 220411
+    },
+    {
+      "source_filename": "nightly-20261129-20261129-060548.json",
+      "ran_at": "2026-11-29T14:04:50.897108+00:00",
+      "sha256": "abdce653fd3ab05916a46dd21cb9311c4eff6555ecaec6a4863238eba7f2c6eb",
+      "edges_active": 67340,
+      "entities": 18326,
+      "facts": 221391
+    },
+    {
+      "source_filename": "nightly-20261130-20261130-060730.json",
+      "ran_at": "2026-11-30T14:06:42.584502+00:00",
+      "sha256": "7ac3b83a0cd25ce78057f7339c410da5a27e0a3ad65c0d101d1ca2f151e66127",
+      "edges_active": 67626,
+      "entities": 18435,
+      "facts": 222820
+    },
+    {
+      "source_filename": "nightly-20261201-20261201-060507.json",
+      "ran_at": "2026-12-01T14:04:11.647271+00:00",
+      "sha256": "a7090f126561dc18259479f8d576c7c0bf3a8f1c728f071874c6812d9d92293a",
+      "edges_active": 68080,
+      "entities": 18480,
+      "facts": 224412
+    },
+    {
+      "source_filename": "nightly-20261202-20261202-060606.json",
+      "ran_at": "2026-12-02T14:05:04.791273+00:00",
+      "sha256": "1fa9239d8a15077d15c054a4c5adfb2c6534dba42ede5dc1d999b5e5d1a5a9e4",
+      "edges_active": 68579,
+      "entities": 18587,
+      "facts": 225862
+    },
+    {
+      "source_filename": "nightly-20261203-20261203-060642.json",
+      "ran_at": "2026-12-03T14:05:48.592821+00:00",
+      "sha256": "82ad15916feae938ff394bae8cead73123fad1b928904ed8f9dd233343d7faa4",
+      "edges_active": 68934,
+      "entities": 18702,
+      "facts": 227015
+    },
+    {
+      "source_filename": "nightly-20261204-20261204-060508.json",
+      "ran_at": "2026-12-04T14:04:19.168706+00:00",
+      "sha256": "344d5a69e19e31ffc28d8e08cd2a364f642df2dc863c8f18e235a21cf2bec13f",
+      "edges_active": 69351,
+      "entities": 18781,
+      "facts": 228753
+    },
+    {
+      "source_filename": "nightly-20261205-20261205-060605.json",
+      "ran_at": "2026-12-05T14:05:15.680018+00:00",
+      "sha256": "5b420ec043cc74e61944af752b48da0b142e7763c2e46781faa3faa158bc90b9",
+      "edges_active": 69821,
+      "entities": 18887,
+      "facts": 230320
+    },
+    {
+      "source_filename": "nightly-20261206-20261206-060619.json",
+      "ran_at": "2026-12-06T14:05:18.943537+00:00",
+      "sha256": "019b9193e24780a365e737fc504fc0e45a5b9948f484286f207f35bdd1caba1e",
+      "edges_active": 70047,
+      "entities": 18942,
+      "facts": 231315
+    },
+    {
+      "source_filename": "nightly-20261207-20261207-060524.json",
+      "ran_at": "2026-12-07T14:04:31.918404+00:00",
+      "sha256": "aa929980a4c9ac8317d06a14f5e380559a78afbe9d9f4e593018198cebb4ed40",
+      "edges_active": 70478,
+      "entities": 19008,
+      "facts": 232569
+    },
+    {
+      "source_filename": "nightly-20261208-20261208-060456.json",
+      "ran_at": "2026-12-08T14:04:05.078286+00:00",
+      "sha256": "f2dadd72600a998f5c3513ceb322765902a9990c28cdd77f896300639b4a8ad1",
+      "edges_active": 71121,
+      "entities": 19133,
+      "facts": 234617
+    },
+    {
+      "source_filename": "nightly-20261209-20261209-123530.json",
+      "ran_at": "2026-12-09T20:34:15.352412+00:00",
+      "sha256": "b4923ef1c0debc59414587be6968ada1143b8d11ba039492a350c6a071fd8f04",
+      "edges_active": 71394,
+      "entities": 19169,
+      "facts": 235471
+    },
+    {
+      "source_filename": "nightly-20261210-20261210-060628.json",
+      "ran_at": "2026-12-10T14:05:16.795107+00:00",
+      "sha256": "b2a9184fd8715ace5d8f16c042d247ad3929a1a6fcc9684551d43e8bcfdfe92a",
+      "edges_active": 71690,
+      "entities": 19267,
+      "facts": 236616
+    },
+    {
+      "source_filename": "nightly-20261211-20261211-060607.json",
+      "ran_at": "2026-12-11T14:05:14.567033+00:00",
+      "sha256": "bef6b9257cfa836e54886260763c23912cdfcbcc2a893348119633911ef03fa6",
+      "edges_active": 72183,
+      "entities": 19418,
+      "facts": 238323
+    },
+    {
+      "source_filename": "nightly-20261212-20261212-060527.json",
+      "ran_at": "2026-12-12T14:04:35.499354+00:00",
+      "sha256": "61cc25bec06b0f436378803576ba5dfd887dd074075bb7d47ed61eaaa4e87258",
+      "edges_active": 72547,
+      "entities": 19494,
+      "facts": 239905
+    },
+    {
+      "source_filename": "nightly-20261213-20261213-060548.json",
+      "ran_at": "2026-12-13T14:04:58.005269+00:00",
+      "sha256": "541a2ebab2f73c7327e2bfb65e98d813f309a4e319615d21b570288ddc1dfb67",
+      "edges_active": 73009,
+      "entities": 19596,
+      "facts": 241348
+    },
+    {
+      "source_filename": "nightly-20261214-20261214-060505.json",
+      "ran_at": "2026-12-14T14:04:15.624287+00:00",
+      "sha256": "e82202b6ad056642e2b5d0e744ced644c3387faabfea21d343e814a45ad71470",
+      "edges_active": 73597,
+      "entities": 19721,
+      "facts": 242857
+    },
+    {
+      "source_filename": "nightly-20261215-20261215-060505.json",
+      "ran_at": "2026-12-15T14:04:10.606778+00:00",
+      "sha256": "6c9ba0cbd58a66b83b2b0a807d0208d739148cfde7493d3e682cf2f1fc47b2bc",
+      "edges_active": 74132,
+      "entities": 19797,
+      "facts": 244569
+    },
+    {
+      "source_filename": "nightly-20261216-20261216-060522.json",
+      "ran_at": "2026-12-16T14:04:27.544076+00:00",
+      "sha256": "d87c3c68345b54ac479be85ebe8ba881e3376c33296a63ccf6aa495d43422049",
+      "edges_active": 74578,
+      "entities": 19888,
+      "facts": 246079
+    },
+    {
+      "source_filename": "nightly-20261217-20261217-060437.json",
+      "ran_at": "2026-12-17T14:03:49.820158+00:00",
+      "sha256": "dce30848bea8e5c0a81dcbafb50af6c2257afb37a34b5a5588ad953cc107ee8a",
+      "edges_active": 74988,
+      "entities": 19977,
+      "facts": 247316
+    },
+    {
+      "source_filename": "nightly-20261218-20261218-060526.json",
+      "ran_at": "2026-12-18T14:04:40.086689+00:00",
+      "sha256": "ddf314365ddc03ce3da23eeaadf7929ef33dd01256a35b5d916a4b05dbe9080c",
+      "edges_active": 75498,
+      "entities": 20093,
+      "facts": 249031
+    },
+    {
+      "source_filename": "nightly-20261219-20261219-060607.json",
+      "ran_at": "2026-12-19T14:05:15.049681+00:00",
+      "sha256": "665d875f0ea3c9201b21e6edf105d246e9413af9761e54fa04d798b873e09591",
+      "edges_active": 75682,
+      "entities": 20125,
+      "facts": 250049
+    },
+    {
+      "source_filename": "nightly-20261220-20261220-062307.json",
+      "ran_at": "2026-12-20T14:20:06.030920+00:00",
+      "sha256": "2187373fb7456ca958b3943febff625aafa68288d6a6848a5b289896c8fb5cc2",
+      "edges_active": 76039,
+      "entities": 20195,
+      "facts": 251269
+    }
+  ]
+}
