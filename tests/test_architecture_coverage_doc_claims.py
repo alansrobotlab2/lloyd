@@ -4970,7 +4970,7 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     # so the seed moves with the doc's number, onto the assignment that picks the label.
     seeded = seeded.replace(
         # the `label = f"item{…}" …` assignment inside `Gate.rung_prompt_surface`
-        "scripts/automod/gate.py:4007",
+        "scripts/automod/gate.py:4011",
         "scripts/automod/gate.py:1590",  # the seed's bogus target: a `Gate` probe docstring
     )
     assert seeded != text, "the seed found nothing to replace — the doc was re-typed"
@@ -5624,7 +5624,7 @@ def test_the_ceiling_s_own_comment_gives_advice_and_names_what_forces_a_shrink()
 #: until #4678's predating wiring landed the `predating as PR` import, the published caps,
 #: `_predating_baseline`, `_predating_ledger_tail` and `_predating_floor` above `run` and
 #: moved it down 180 — the number `architecture/automod.md` and the B11 row cite now.
-GATE_LADDER_SPAN = "scripts/automod/gate.py:3056"  # the `GateReport` ladder: def run(self)
+GATE_LADDER_SPAN = "scripts/automod/gate.py:3059"  # the `GateReport` ladder: def run(self)
 GATE_LADDER_SYMBOL = "run"
 
 
@@ -5697,7 +5697,7 @@ THREAT_AUTOMOD_ANCHORS = (
     # 5225 and left THIS line on 5202, which is what the next round's suite caught.
     ("scripts/automod/spec.py:766", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5582", "rung_review"),    # the second reader: `rung_review`
+    ("scripts/automod/gate.py:5595", "rung_review"),    # the second reader: `rung_review`
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.

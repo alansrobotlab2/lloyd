@@ -67,8 +67,10 @@ without the prose being renumbered.
   7 frontend       ~5s    CONDITIONAL rung: the tsc delta and a vite
                           build over the round's `web/` paths, recorded
                           as SKIPPED when no `web/` path changed.
-  8 tests         ~70s    full pytest on `automod.gate.test_workers` xdist
-                          workers (~600 s serial) + a collected-count floor.
+  8 tests         full pytest on `automod.gate.test_workers` xdist workers;
+                          the 2026-12-22 ledger replay measured median tests
+                          rung time 2463.5 s over the last 20 full gates.
+                          A collected-count floor follows.
                           A failure under load is re-run serially before it
                           is believed; a real one re-probes the failing files
                           at the round's base to say whose breakage it is, and
@@ -2555,6 +2557,7 @@ class Gate:
         # which is a measurement of nothing.
         self.pyright = self.live / ".venvs" / "lloyd" / "bin" / "pyright"
         self.home_isolation = "not requested"
+        self._tests_lock: S.Lock | None = None
         self.report = GateReport(round_id=round_id, base=base,
                                  head=W.head(self.worktree) or "")
 
@@ -3185,6 +3188,7 @@ class Gate:
                 waited = time.time()
                 with_lock = S.Lock(S.GATE_TESTS_LOCK_PATH, owner=f"gate-{self.round_id}")
                 with_lock.acquire_wait(self.SERIAL_MAX_WAIT)
+                self._tests_lock = with_lock
                 waited = time.time() - waited
                 try:
                     ok, detail, data = fn()
@@ -4413,6 +4417,15 @@ class Gate:
         # `prompt_surface.check_contract` before committing.
         only = only if only is not None else self._tests_delta_only()
         r, text, counts = self._run_suite(only)
+        if r.returncode == 0:
+            # A green suite has no failure-attribution pytest still to run. Release
+            # the machine lock before verdict and red-tree bookkeeping so those
+            # phases no longer hold it; a red run keeps the existing serialization
+            # because `_tests_failed` probes at base and reconfirms nodes with pytest.
+            lock = getattr(self, "_tests_lock", None)
+            if lock is not None:
+                lock.release()
+                self._tests_lock = None
         # The refusal is a VERDICT, not a measurement, so it must not ride into
         # `counts`: `_tests_verdict` interpolates that dict into the rung's detail
         # prose, and a dict holding a 41-entry file list is exactly the bulk that
