@@ -706,10 +706,12 @@ def test_every_collection_the_memory_route_names_is_declared_by_the_template(mon
     set, a scope naming one undeclared thing, and a scope naming a path inside a
     real collection.
 
-    One name is allowed to be undeclared and it is named in `AWAITING_INDEX` below,
-    not waived in prose: #4276 put `plans` in `VAULT_SEGMENTS` on 2026-11-24 and this
-    copy cannot follow until the daemon's own file does, because the re-sync runs
-    live -> template. Everything else keeps #3160's rule exactly.
+    `AWAITING_INDEX` below is the only allowance this node makes, and it makes
+    none today: the one name the set ever held, `plans`, went into the daemon's
+    file and was re-synced into this template on 2026-11-26 (#4276), so as of that
+    date every name the fan-out sends is declared here. The set stays as the
+    mechanism, because the re-sync runs live -> template and a future name can be
+    pending again; until one is, nothing is waived.
     """
     colls = yaml.safe_load(TEMPLATE.read_text())["collections"]
     for scope in ("", "agents", "knowledge/youtube", "agents,notes"):
