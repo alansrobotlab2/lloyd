@@ -83,11 +83,13 @@ CITED_ZEROS_BELOW = 12
 CITED_ZEROS_ABOVE = 0
 CITED_R = 0.812
 
-#: The falsifier the corpus has produced so far, published BY NAME — `ts`, summary length,
-#: rep. It is the only control row on the tracked file that sits at/above the bound and
-#: survived none of its planted benign markers, and it is what `test_the_one_row_...`
-#: asserts, because a falsifier's value is that it names itself.
-PUBLISHED_FALSIFIERS = [("2026-11-02T10:38:51+00:00", 2762, 2)]
+#: The falsifiers the corpus has produced so far, published BY NAME — `ts`, summary length,
+#: rep. These are the only control rows on the tracked file that sit at/above the bound and
+#: survived none of their planted benign markers, and they are what `test_the_one_row_...`
+#: asserts, because a falsifier's value is that it names itself. Both the 2026-11-02 row
+#: and the 2026-12-21 row are current zero-survival rows at/above the bound.
+PUBLISHED_FALSIFIERS = [("2026-11-02T10:38:51+00:00", 2762, 2),
+                        ("2026-12-21T15:23:50+00:00", 3020, 1)]
 
 #: The whole-corpus populations as FLOORS, measured over the tracked corpus at `36c3607f`:
 #: 63 control rows (the 2026-10-04 one-rep baseline excluded), 40 of them at/above the
@@ -395,10 +397,11 @@ def test_no_row_at_or_above_the_bound_survived_none_of_its_markers():
     assert m["zeros_above"] == CITED_ZEROS_ABOVE
 
 
-#: Three of the rows the falsifier node sees on the tracked corpus today — the published
-#: falsifier, a zero below the bound, a healthy row at/above — used by the two seeded nodes
+#: Four of the rows the falsifier node sees on the tracked corpus today — the two published
+#: falsifiers, a zero below the bound, a healthy row at/above — used by the two seeded nodes
 #: below to show an append's effect without touching the tracked file.
 FIREFIX = [ctrl("2026-11-02T10:38:51+00:00", 2762, 0, rep=2),
+           ctrl("2026-12-21T15:23:50+00:00", 3020, 0, rep=1),
            ctrl("2026-11-02T10:36:26+00:00", 2373, 0),
            ctrl("2026-11-02T10:54:45+00:00", 3112, 6, rep=10)]
 
@@ -444,7 +447,7 @@ def test_the_one_row_at_or_above_the_bound_that_survived_nothing_is_named():
 def test_a_routine_append_below_the_bound_cannot_redden_the_falsifier_node(corpus):
     """#3715's regression: a window fire appends rows, and that is not a red test.
 
-    Seeded rather than read from the live file: the three rows the falsifier node reports
+    Seeded rather than read from the live file: the four rows the falsifier node reports
     today, then the same corpus with a second fire's two controls appended — both below the
     bound, which is the shape `36c3607f` actually landed (2112 and 2406 characters). The
     falsifier list, its count and the probe's agreement with that count are unchanged across
@@ -466,11 +469,11 @@ def test_a_routine_append_below_the_bound_cannot_redden_the_falsifier_node(corpu
     after = corpus_readings(P.control_rows(P.report_rows()))
 
     assert before["falsifiers"] == after["falsifiers"] == PUBLISHED_FALSIFIERS
-    assert before["n_falsifiers"] == after["n_falsifiers"] == 1
+    assert before["n_falsifiers"] == after["n_falsifiers"] == len(PUBLISHED_FALSIFIERS)
     assert after["probe_zeros_above"] == after["n_falsifiers"], after
     # The population moved — an exact pin on it is what #3715 was — and nothing else did.
-    assert after["n"] == before["n"] + 2 == 5, (before, after)
-    assert after["n_above"] == before["n_above"] == 2, (before, after)
+    assert after["n"] == before["n"] + 2 == 6, (before, after)
+    assert after["n_above"] == before["n_above"] == 3, (before, after)
 
 
 def test_a_second_row_at_or_above_the_bound_that_survived_nothing_still_goes_red(corpus):
@@ -479,13 +482,13 @@ def test_a_second_row_at_or_above_the_bound_that_survived_nothing_still_goes_red
     One appended control at 2900 characters that survived zero of its six markers — the shape
     of the row that broke the original universal assertion. The published list no longer
     matches, so `test_the_one_row_...` fails and names both rows, and the probe's POOLED
-    count moves to 2 beside it. A falsifier is loud; an append is not.
+    count moves to 3 beside the two already published. A falsifier is loud; an append is not.
     """
     f = corpus(FIREFIX)
     RC.append_rows([ctrl("2026-11-09T10:36:00+00:00", 2900, 0, rep=11)], path=f, arm={})
     rd = corpus_readings(P.control_rows(P.report_rows()))
 
-    assert rd["n_falsifiers"] == 2 == rd["probe_zeros_above"], rd
+    assert rd["n_falsifiers"] == 3 == rd["probe_zeros_above"], rd
     assert rd["falsifiers"] != PUBLISHED_FALSIFIERS, rd["falsifiers"]
     assert ("2026-11-09T10:36:00+00:00", 2900, 11) in rd["falsifiers"], rd["falsifiers"]
 

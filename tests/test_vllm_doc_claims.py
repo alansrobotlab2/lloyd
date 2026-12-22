@@ -1557,23 +1557,31 @@ NO_BOOT_POOL = {"2026-10-15": 844969, "2026-10-23": 844969, "2026-10-25": 844969
                 # a byte count rather than a pool. Its window and its 3,600 s lookback hold no boot
                 # line and its extract ships `pool_tokens: []`, so `_with_pool` would raise and
                 # `_qualifying` — which walks EVERY tracked extract through `_gap_events` — could not
-                # reach the day at all. The single covering rotation is `agent-llm-primary.log.1`,
-                # whose retained bytes run from 2026-12-17 02:01:35 to 2026-12-18 18:13:03
-                # engine-local and print NO `GPU KV cache size` line at all (`grep -c` is 0, measured
-                # 2026-12-19), which puts the whole day AND its lookback inside one frozen file: the
-                # first sample (2026-12-17 15:01:28 local) is 13 h after that file's first byte and
-                # the last (2026-12-18 16:00:02 local) is 2 h 13 m before its last, so — unlike
-                # 2026-12-16 and 2026-12-17 — no part of this window runs into the live log and the
-                # denominator cannot grow between two runs of this file. The value below is THAT
-                # FILE'S OWN BYTE COUNT at measure, named for the same reason #5155 names its own: the
-                # free-pool churn walk and the escalation-ratio node divide by it, and the file's rule
-                # is that the denominator is NAMED or the node fails. `NO_BOOT_POOL_ROTATION_12_18`
-                # carries the walk, and §10's 2026-12-18 bullet states NO pool, free-block or churn
-                # figure. The one boot line the retained set holds for the engine that served the day
-                # is `agent-llm-primary.log.3`'s 2026-12-14 09:12:16 local (840,330 tokens, pid 6469),
-                # 69 h 48 m before the lookback opens — out of range, which is what makes the empty
-                # `pool_tokens` a reading rather than a gap in the tape. A reader who takes the number
-                # below for a token count is the failure this comment exists to prevent.
+                # reach the day at all. When the day was registered, its single covering rotation
+                # was `agent-llm-primary.log.2`, whose retained bytes ran from 2026-12-17 02:01:35
+                # to 2026-12-18 18:13:03 engine-local and printed NO `GPU KV cache size` line at all
+                # (`grep -c` is 0, measured 2026-12-19), which put the whole day AND its lookback
+                # inside one frozen file: the first sample (2026-12-17 15:01:28 local) was 13 h after
+                # that file's first byte and the last (2026-12-18 16:00:02 local) was 2 h 13 m before
+                # its last, so — unlike 2026-12-16 and 2026-12-17 — no part of this window ran into
+                # the live log and the denominator could not grow between two runs of this file. The
+                # value below is THAT FILE'S OWN BYTE COUNT at measure, named for the same reason
+                # #5155 names its own: the free-pool churn walk and the escalation-ratio node divide
+                # by it, and the file's rule is that the denominator is NAMED or the node fails.
+                # `NO_BOOT_POOL_ROTATION_12_18` carries the walk, and §10's 2026-12-18 bullet states
+                # NO pool, free-block or churn figure. The one boot line the retained set held for
+                # the engine that served the day was `agent-llm-primary.log.4`'s 2026-12-14 09:12:16
+                # local (840,330 tokens, pid 6469), 69 h 48 m before the lookback opens — out of
+                # range, which was what made the empty `pool_tokens` a reading rather than a gap in
+                # the tape. A reader who takes the number below for a token count is the failure this
+                # comment exists to prevent.
+                # Re-measured 2026-12-22 for #5368: the retained rotation names have moved since the
+                # day was registered. `agent-llm-primary.log.2` is now 10,485,761 bytes and still
+                # spans 2026-12-17 02:01:35 through 2026-12-18 18:13:03 with no pool line, so it is
+                # the covering rotation whose measured byte count prices this day. `agent-llm-primary.log.1`
+                # is now 10,485,868 bytes, begins at 2026-12-18 18:13:13 and contains pool lines; it
+                # is the window-tail file, not the covering rotation. The quoted boot line is now in
+                # `agent-llm-primary.log.4`, not `.3`.
                 "2026-12-18": 10_485_761}
 
 #: The sentinel a no-boot day is named with when its covering rotation cannot price it at all:
@@ -1717,18 +1725,20 @@ NO_BOOT_POOL_ROTATION_12_17 = {
 
 #: 2026-12-18 (#5323) — the same walk for the third no-boot day priced off a rotation. The shape
 #: differs from the two above in one way that matters: this window does NOT run into the live log.
-#: `agent-llm-primary.log.1` took over at 2026-12-17 02:01:35 local and stopped at 2026-12-18
-#: 18:13:03 local, and the day's own samples run 2026-12-17 15:01:28 → 2026-12-18 16:00:02 local,
-#: so lookback, window and tail are all inside one frozen file. That is why its byte count can be a
-#: denominator at all on a day registered two days after it closed — #5307's objection was a live
-#: file's size, and this one has both an mtime and a last byte.
+#: Re-measured 2026-12-22 for #5368, the covering rotation is `agent-llm-primary.log.2`: it took
+#: over at 2026-12-17 02:01:35 local and stopped at 2026-12-18 18:13:03 local, and the day's own
+#: samples run 2026-12-17 15:01:28 → 2026-12-18 16:00:02 local, so lookback and window are all
+#: inside one frozen file. `agent-llm-primary.log.1` now begins at the day's 18:13:13 tail and is
+#: the window-tail file, not the denominator. That is why its byte count can be a denominator at
+#: all on a day registered two days after it closed — #5307's objection was a live file's size,
+#: and this one has both an mtime and a last byte.
 NO_BOOT_POOL_ROTATION_12_18 = {
     "day": "2026-12-18",
-    "covering_file": "agent-llm-primary.log.1",
+    "covering_file": "agent-llm-primary.log.2",
     "bytes": 10_485_761,
     "covering_first_byte_local": "2026-12-17 02:01:35",
     "last_byte_local": "2026-12-18 18:13:03",
-    "predecessor": "agent-llm-primary.log.2",
+    "predecessor": "agent-llm-primary.log.3",
     "predecessor_last_byte_local": "2026-12-17 02:01:25",
     # The file that took over at the rotation, named so a reader can find the status line AFTER
     # this day's covering file ends. The day's own tail is NOT in it: the covering file outlasts the
@@ -1736,7 +1746,7 @@ NO_BOOT_POOL_ROTATION_12_18 = {
     "window_tail_file": "agent-llm-primary.log",
     "window_tail_first_line_local": "2026-12-18 18:13:13",
     "boot_line_local": "2026-12-14 09:12:16",
-    "boot_line_file": "agent-llm-primary.log.3",
+    "boot_line_file": "agent-llm-primary.log.4",
     "lookback_opens_local": "2026-12-17 15:00:00",
     "first_sample_local": "2026-12-17 15:01:28",
     "last_sample_local": "2026-12-18 16:00:02",
