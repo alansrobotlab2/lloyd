@@ -945,6 +945,12 @@ def _cleared_fire_line(unit: str, entry: dict | None, why: str) -> str:
             f"  - {unit}: no next fire read, and no reason was recorded for it")
 
 
+#: The no-fire-read arm's own sentence, printed verbatim and asserted whole by the suite. It
+#: replaces the verification clause there and nothing else: the lead sentence keeps naming the
+#: hold's store, so the retraction still says which hold it speaks for (#5353).
+NO_FIRE_READ_SENTENCE = "No fire read was taken for this release."
+
+
 def prefire_clear_body(pf: dict) -> dict | str:
     """The retraction sentence for the pre-fire notice, measured the same way (#1536).
 
@@ -952,17 +958,28 @@ def prefire_clear_body(pf: dict) -> dict | str:
     to carry the reading that cleared, which for this notice is the hold's own identity plus
     the fires it no longer covers.
 
-    What it does NOT do is imply a fire was read when none was: `prefire_state` answers a
-    lifted hold with `fires={}` and no `systemctl` call at all, so the block says so both in
-    its heading and on every unit's line (#5222).
+    What it does NOT do is imply a fire was read when none was. `bool(fires)` is the arm
+    predicate and the only one — `next_fires()` seeds one entry per unit BEFORE it spawns
+    anything (`:677-678`), so a non-empty `fires` means a read was ATTEMPTED even when
+    `systemctl` then failed, and `prefire_state` answers `fires={}` only where no read was
+    attempted at all: the lifted hold (`:905-908`) and a tree tracking no window unit
+    (`:900-903`, which returns before `live_hold()` and so takes neither read). The lead
+    sentence therefore names both sources and claims the verification only on the arm that
+    read, and says `NO_FIRE_READ_SENTENCE` on the arm that did not. The heading and every
+    unit's line already keyed off this same value (#5222); before #5353 the preamble keyed off
+    nothing and denied its own heading two lines below.
     """
     units = pf.get("units") or []
     fires = pf.get("fires") or {}
-    lines = [
-        f"The dispatch hold on `{pf.get('db') or '?'}` no longer covers an upcoming "
-        "measurement window slot, by the same two reads this alarm was raised from "
-        f"(`{PAUSE_WM_SOURCE}|{PAUSE_WM_KEY}` and `systemctl --user show -p "
-        f"{NEXT_ELAPSE_PROP}`), so the readout above is stale."]
+    lead = (f"The dispatch hold on `{pf.get('db') or '?'}` no longer covers an upcoming "
+            "measurement window slot, ")
+    if fires:
+        lead += ("by the same two reads this alarm was raised from "
+                 f"(`{PAUSE_WM_SOURCE}|{PAUSE_WM_KEY}` and `systemctl --user show -p "
+                 f"{NEXT_ELAPSE_PROP}`), so the readout above is stale.")
+    else:
+        lead += f"so the readout above is stale. {NO_FIRE_READ_SENTENCE}"
+    lines = [lead]
     why = (pf.get("detail") or "").strip()
     named = [_cleared_fire_line(u, fires.get(u), why) for u in units]
     if named:

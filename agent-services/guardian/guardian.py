@@ -2173,8 +2173,11 @@ class Guardian:
             if not was_open:
                 log(f"window slot about to be consumed by a hold: {pf['evidence']}")
         elif getattr(self, "_window_prefire_open", False):
-            # Cleared — the hold lifted, or its declared release lands before the slot. Same
-            # two reads as the alarm (#1536), and the OTHER latch is left exactly as it was.
+            # Cleared — the hold lifted, or its declared release lands before the slot. Which
+            # of those the body may claim is `pf["fires"]`'s business, not this branch's:
+            # `prefire_clear_body` prints the two-read verification (#1536) only where
+            # `next_fires()` actually ran and says so plainly where it did not (#5353). The
+            # OTHER latch is left exactly as it was.
             self._window_prefire_open = False
             self._notify("resolve", windowwatch.PREFIRE_ALERT_TITLE,
                          windowwatch.prefire_clear_body(pf))

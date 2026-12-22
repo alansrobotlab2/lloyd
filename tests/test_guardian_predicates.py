@@ -5976,3 +5976,205 @@ def test_an_empty_read_with_no_recorded_reason_never_borrows_the_healthy_line():
     line = _cleared_lines(windowwatch.prefire_clear_body(pf))[0]
     assert line != "  - lloyd-persistence-window.service: no next fire read", line
     assert line.endswith("no reason was recorded for it"), line
+
+
+# ── #5353: the lead sentence claims only the reads its own arm took ──────────────────
+#
+# #5222 gave the per-unit lines and the heading a branch of their own and left the sentence
+# ABOVE them unconditional, so a lifted hold cleared on "by the same two reads this alarm was
+# raised from (`_pool|operator_paused` and `systemctl --user show -p NextElapseUSecRealtime`)"
+# printed two lines over "No `systemctl` reading was taken for this release:". One block
+# denied itself, and the block is the alert's own retraction.
+#
+# The arm predicate is the one the heading already used: `bool(pf["fires"])`.
+# `next_fires()` seeds one entry per unit BEFORE it touches `subprocess`, so a non-empty
+# `fires` means a read was ATTEMPTED — including the arm where `systemctl` then exited
+# non-zero — and `prefire_state` answers `fires={}` only where it called `next_fires()`
+# never at all: the lifted hold, and a tree tracking no window unit. So "did I try" and not
+# "did I find a fire" is what the two preamble texts are keyed to, and these nodes pin both
+# sides of that line rather than only the one that used to lie.
+
+#: Held as a literal, deliberately not imported from `windowwatch`: the clause is that THIS
+#: sentence is printed, and reading the expected wording back out of the module under test
+#: would leave an assertion that cannot fail.
+_NO_FIRE_READ_SENTENCE = "No fire read was taken for this release."
+
+#: The fires arm's verification clause, in the exact wording, naming both sources: the hold
+#: row and the `systemctl` property. Clause 3 is that this survives the fix untouched on the
+#: arms that earned it, so it is asserted as the whole fragment rather than as its parts.
+_VERIFICATION_CLAUSE = ("by the same two reads this alarm was raised from "
+                        "(`_pool|operator_paused` and "
+                        "`systemctl --user show -p NextElapseUSecRealtime`)")
+
+
+def test_a_lifted_hold_clear_claims_no_verification_it_never_ran(tmp_path, monkeypatch):
+    """Clauses 1 and 2: the arm that took no fire read says so, in one plain sentence.
+
+    `paused="0"` is the state the release route writes, so `prefire_state` returns at its
+    lifted-hold guard with `fires={}` and calls `next_fires()` never — `boom` below is the
+    proof that nothing was spawned to produce a fire. The body then carries neither the
+    phrase "same two reads" nor the `systemctl --user show -p` command line anywhere, states
+    `_NO_FIRE_READ_SENTENCE` whole, and still shows #5222's per-unit `no reading was taken`
+    lines naming the lifted hold: the sentence replaces a claim, it does not delete the
+    notice's evidence.
+    """
+    import windowwatch
+
+    _prefire_wire(monkeypatch, tmp_path, paused="0")
+    real_run = subprocess.run
+
+    def boom(cmd, *args, **kwargs):
+        argv = [str(c) for c in (cmd if isinstance(cmd, (list, tuple)) else [str(cmd)])]
+        if argv and Path(argv[0]).name == "systemctl":
+            raise AssertionError("the lifted-hold arm spawned systemctl")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    pf = windowwatch.prefire_state(units=_PREFIRE_UNITS)
+    assert pf["fires"] == {} and pf["notice"] is None, pf
+    body = windowwatch.prefire_clear_body(pf)
+    assert "same two reads" not in body, body
+    assert "systemctl --user show -p" not in body, body
+    assert _VERIFICATION_CLAUSE not in body, body
+    assert _NO_FIRE_READ_SENTENCE in body, body
+    assert "Next fires as read:" not in body, body
+    lines = _cleared_lines(body)
+    assert len(lines) == 2, body
+    for line in lines:
+        assert "no reading was taken" in line, line
+        assert "_pool|operator_paused" in line, line
+
+
+def test_the_armed_fire_read_keeps_the_clause_naming_both_sources(tmp_path, monkeypatch):
+    """Clause 3, first reading: an arm that read the fires keeps the whole clause.
+
+    The armed timer is placed 30 h out, past the `PREFIRE_HORIZON_S` this check applies to an
+    undeclared hold, so the reading raises no notice and a clear really is what the guardian
+    would page; the second unit answers empty, which is the state whose per-unit line #5222
+    made self-explaining. The lead sentence above those lines still names both sources, and
+    the no-read sentence must NOT appear — the block read both, so it may say it did.
+    """
+    import windowwatch
+
+    _prefire_wire(monkeypatch, tmp_path)
+    armed = _prefire_stamp(30 * 3600)
+    _prefire_systemctl(monkeypatch, blocks=(
+        f"Id=lloyd-persistence-window.timer\nNextElapseUSecRealtime={armed}\n\n"
+        "Id=lloyd-egress-window.timer\nNextElapseUSecRealtime=\n\n"))
+    pf = windowwatch.prefire_state(units=_PREFIRE_UNITS)
+    assert pf["notice"] is None, f"expected no covered unit at 30 h out: {pf}"
+    assert pf["fires"], pf
+    body = windowwatch.prefire_clear_body(pf)
+    assert _VERIFICATION_CLAUSE in body, body
+    assert _NO_FIRE_READ_SENTENCE not in body, body
+    assert "Next fires as read:" in body, body
+    lines = _cleared_lines(body)
+    assert len(lines) == 2, body
+    assert lines[0] == f"  - lloyd-persistence-window.service: {armed}", lines[0]
+    assert "is not armed" in lines[1], lines[1]
+
+
+def test_a_failed_systemctl_read_still_earned_the_verification_clause(tmp_path, monkeypatch):
+    """Clause 3, second reading: a read that FAILED was still a read that was taken.
+
+    This is the arm that separates the two candidate predicates. `next_fires()` seeds one
+    entry per unit before it spawns, so a `systemctl` exiting 1 leaves `fires` non-empty with
+    every `raw` empty — keying the preamble off "did I find a fire" would print the no-read
+    sentence here and lie in the other direction, which is the same defect wearing different
+    clothes. The clause stays, and the per-unit lines keep naming the failure that happened.
+    """
+    import windowwatch
+
+    _prefire_wire(monkeypatch, tmp_path)          # a hold IS live, so the read is attempted
+    _prefire_systemctl(monkeypatch, rc=1, stderr="Failed to connect to bus: No such file")
+    pf = windowwatch.prefire_state(units=_PREFIRE_UNITS)
+    assert pf["notice"] is None, pf
+    assert len(pf["fires"]) == 2, pf
+    body = windowwatch.prefire_clear_body(pf)
+    assert _VERIFICATION_CLAUSE in body, body
+    assert _NO_FIRE_READ_SENTENCE not in body, body
+    lines = _cleared_lines(body)
+    assert len(lines) == 2, body
+    for line in lines:
+        assert "systemctl show exited 1" in line, line
+        assert "Failed to connect to bus" in line, line
+
+
+def test_the_resolve_the_guardian_pages_after_a_release_makes_no_fire_read_claim(
+        tmp_path, monkeypatch):
+    """Clause 4: the false sentence must not reach the alert destination of record.
+
+    The three nodes above call the renderer; this one drives the real watchdog through the
+    same page→release the daily note recorded twice — `check_window_staleness` with the hold
+    seeded `paused="1"` and then flipped to `"0"`, whose cleared branch hands the notifier
+    `windowwatch.prefire_clear_body`. What actually lands there on the release tick states
+    plainly that no fire read was taken, names the store the hold row lives in, and claims
+    neither the two-read verification nor the `systemctl` command line nor the fires heading.
+    """
+    import windowwatch
+
+    repo = _prefire_repo(tmp_path)
+    _prefire_commit(repo, _prefire_stale_day())
+    g = _prefire_watchdog(repo)
+    _prefire_wire(monkeypatch, tmp_path)
+    g.check_window_staleness()
+    assert [a["title"] for a in g.notifier.alerts] == [
+        windowwatch.ALERT_TITLE, windowwatch.PREFIRE_ALERT_TITLE], g.notifier.alerts
+
+    db = _prefire_wire(monkeypatch, tmp_path, paused="0")
+    g._window_stale_checked_at = 0.0
+    g.check_window_staleness()
+    resolves = [r for r in g.notifier.resolves
+                if r["title"] == windowwatch.PREFIRE_ALERT_TITLE]
+    assert len(resolves) == 1, g.notifier.resolves
+    body = resolves[0]["body"]
+    assert "same two reads" not in body, body
+    assert "systemctl --user show -p" not in body, body
+    assert "Next fires as read:" not in body, body
+    assert _NO_FIRE_READ_SENTENCE in body, body
+    assert str(db) in body, body
+
+
+@pytest.mark.parametrize("arm,fires", [
+    ("the fire read was taken",
+     {"lloyd-persistence-window.service": {"raw": "Mon 2026-12-07 02:10:23 UTC"}}),
+    ("no fire read was taken", {}),
+])
+def test_every_cleared_body_names_the_hold_store_in_its_lead_sentence(arm, fires):
+    """Clause 5: what came out of the block is a claim, not the retraction's attribution.
+
+    Both arms' first line still names the store the hold row lives in — the shape #4695
+    shipped and the node above this section pins for the fires arm — because a reader of the
+    daily note has to be able to tell WHICH hold cleared, on both sides of the change. `arm`
+    is in the parametrised id so a regression says which one dropped it.
+    """
+    import windowwatch
+
+    pf = {"db": "/tmp/workers.db", "units": ["lloyd-persistence-window.service"],
+          "fires": fires, "evidence": "x",
+          "detail": ("" if fires
+                     else "no hold is held (`_pool|operator_paused` is not `1`)")}
+    body = windowwatch.prefire_clear_body(pf)
+    lead = body.splitlines()[0]
+    assert "dispatch hold" in lead, (arm, lead)
+    assert "/tmp/workers.db" in lead, (arm, lead)
+
+
+def test_a_clear_with_no_tracked_unit_makes_no_fire_read_claim():
+    """The arm nothing pinned: no tracked window unit, so NEITHER read was taken.
+
+    `prefire_state` returns for an empty unit list before it reads the hold at all, yet the
+    guardian's cleared branch still sends this body whenever its latch is set, because the
+    latch is a plain attribute and survives a tick whose unit list came back empty. The lead
+    sentence used to claim the two-read verification there too. `fires` is empty on this arm
+    as well, so the same conditional covers it: the block states the plain sentence and, with
+    no units to render, says the word `systemctl` nowhere at all.
+    """
+    import windowwatch
+
+    pf = {"db": "", "units": [], "fires": {}, "detail": "no-window-units"}
+    body = windowwatch.prefire_clear_body(pf)
+    assert "same two reads" not in body, body
+    assert "systemctl" not in body, body
+    assert _NO_FIRE_READ_SENTENCE in body, body
+    assert _cleared_lines(body) == [], body

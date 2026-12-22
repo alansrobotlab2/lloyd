@@ -4679,8 +4679,11 @@ def test_the_span_rule_stops_short_of_a_wrong_anchor_that_lands_on_a_definition(
     # those two hunks and nothing else, and
     # `grep -n '^    def evaluate_liveness\|^def main' agent-services/guardian/guardian.py`
     # prints 1044 with 4164 below it.
-    assert heads[guardian]["main"] == 4164, (
-        f"`main` moved off :4164 ({heads[guardian]['main']}) — if it is gone "
+    # 4164 -> 4167 is #5353: the over-claiming comment in `guardian.py`'s cleared branch
+    # (`:2177`) was rewritten arm-aware, +3 net lines above `def main`. `evaluate_liveness`
+    # at :1044 is unchanged; the T-26 cell cites that head and does not move.
+    assert heads[guardian]["main"] == 4167, (
+        f"`main` moved off :4167 ({heads[guardian]['main']}) — if it is gone "
         "altogether, this boundary may no longer be the one worth pinning")
     assert heads[guardian]["evaluate_liveness"] == 1044, (
         f"`evaluate_liveness` moved off :1044 "
