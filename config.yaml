@@ -1132,7 +1132,7 @@ models:
     # for the rest of the run. A rejection with the latch already down (a
     # caller-supplied image the strip cannot reach) still ends the turn.
     supports_vision: true
-    image_token_estimate: 1300   # 1456x819 frame on this ViT (32x32 px per token); measured 640x360 = 220
+    image_token_estimate: 1600   # 1456x819 frame = 1,590 on NemoChonk, 640x360 = 312 (measured 2026-12-21); 1300 and 220 on Qwen's ViT
     context_length: 262144
     display_name: Primary (Local)
     # Case-insensitive substring matched against what the engine reports
@@ -1142,13 +1142,13 @@ models:
     # changes, otherwise the check just cries wolf.
     expect_model: NemoChonk-Nano
     # KV-cache regression check, same sweep, read from the engine's own
-    # vllm:cache_config_info and logged at ERROR on a miss. NemoChonk sets no
-    # KV dtype, so only the pool is pinned: 3,758,610 tokens on three boots
-    # (2026-12-20/21), and a boot that lands with less of GPU 1 serves while
-    # holding fewer cached prefixes. For Qwen3.8-Flash-Next (the revert target)
-    # these were `fp8` and 600000 — the FP8 cutover of 2026-09-10 fixed the
-    # 09-09 stall, and flash-next-bootfacts.sh asserts both on its boot log.
-    expect_kv_cache_dtype: ''
+    # vllm:cache_config_info and logged at ERROR on a miss. NemoChonk reports
+    # `fp8_ds_mla` (the check matches a prefix) and a pool of 3,758,610 tokens,
+    # the same on four boots (2026-12-20/21); a boot that lands with less of
+    # GPU 1 serves while holding fewer cached prefixes. For Qwen3.8-Flash-Next
+    # (the revert target) the floor was 600000 — the FP8 cutover of 2026-09-10
+    # fixed the 09-09 stall, and flash-next-bootfacts.sh asserts both on its log.
+    expect_kv_cache_dtype: fp8
     expect_kv_pool_tokens_min: 3000000
     env:
       ANTHROPIC_API_KEY: no-key-required

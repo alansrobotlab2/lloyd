@@ -472,7 +472,9 @@ def test_the_identity_check_names_the_model_the_launcher_serves():
         f"models.primary.expect_model={expect!r} is not in the model directory {model_dir!r}: "
         "vLLM reports that path as /v1/models `root`, which is what the check reads")
     assert _primary()["expect_kv_pool_tokens_min"] <= 3_758_610, (
-        "the pool measured on three boots would fail its own floor")
+        "the pool measured on four boots would fail its own floor")
+    assert "fp8_ds_mla".startswith(_primary()["expect_kv_cache_dtype"]), (
+        "the engine reports cache_dtype=fp8_ds_mla; the check matches a prefix of it")
 
 
 def test_the_rollback_lines_are_kept_and_name_a_launcher_still_in_the_tree():

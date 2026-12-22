@@ -2561,8 +2561,9 @@ testing is also where its one regression came from.
 
 ### 12.3 What does not carry over from §3–§6
 
-- **The FP8 KV pin.** This engine sets no KV dtype, so `expect_kv_cache_dtype` is
-  empty and only the pool is pinned (`expect_kv_pool_tokens_min: 3000000`).
+- **The FP8 KV pin as a launcher setting.** Nothing passes a KV dtype; the engine
+  picks `fp8_ds_mla` itself. The identity check still pins it by prefix
+  (`expect_kv_cache_dtype: fp8`) with the pool (`expect_kv_pool_tokens_min: 3000000`).
 - **The chunk budget and the long-prefill threshold.** Neither is passed; the engine
   runs its defaults. Its cold prefill is about twice as fast, so the cost a spoken
   turn pays behind one is smaller, but it has not been measured on this engine.
@@ -2586,7 +2587,9 @@ not serving.
 
 ### 12.5 Still open
 
-- Spoken-turn latency on this engine is unmeasured.
+- Spoken-turn latency is measured only at the engine: six short no-think turns
+  through the proxy reached their first content token in 158–287 ms (2026-12-21,
+  right after the switch, pool paused). The voice path end to end is not measured.
 - The model is a preview released 2026-12-17, served by a fork plus third-party
   patches, all pinned by commit in `agent-services/setup/setup-vllm-nemochonk.sh`.
 - One turn on 2026-12-20 streamed 191,052 tokens into a single tool call. It was not
