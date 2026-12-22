@@ -48,7 +48,7 @@ the group prefix (`lloyd-mc:lloyd-backend`, not `lloyd-backend`).
 
 | Program | Port | Command | GPU | Autostart |
 |---|---|---|---|---|
-| `agent-llm-primary` | 8096 | `bin/start-qwen38-flash-next.sh` | 1 | yes |
+| `agent-llm-primary` | 8096 | `bin/start-nemochonk-primary.sh` | 1 | yes |
 | `agent-llm-secondary` | 8091 | `bin/start-secondary.sh` (`MODEL=glimmer`, Muse Glimmer 1.5 30B on vLLM) | 4 | **no** — `server.py`'s boot reconcile starts it when `secondary_enabled` or `secondary_standby` |
 | `agent-djev` | 8010, 8011 | `bin/start-djev.sh` | 2 | **no** — `server.py`'s boot reconcile starts it when `djev.enabled` |
 | `lloyd-mc:lloyd-backend` | 8080 | `.venvs/lloyd/bin/python server.py` | — | yes |
@@ -124,8 +124,9 @@ GPU-using services must set `CUDA_DEVICE_ORDER=PCI_BUS_ID` before
 
 `bin/` holds a start script per model. Only one LLM occupies the `:8096`
 "primary slot" at a time; `agent-llm-primary.conf`'s `command=` names which one is
-live — currently `start-qwen38-flash-next.sh`. `start-qwen3.8-27b-nvfp4.sh` is that
-conf's named revert target, not the occupant.
+live — currently `start-nemochonk-primary.sh` (NemoChonk Nano on `:8098` behind its
+compat proxy, since 2026-12-21). `start-qwen38-flash-next.sh` is that conf's named
+revert target, not the occupant.
 
 Each script carries a long header comment covering that model's quantization,
 speculative-decode setup, sampling defaults, and known traps. Read it before
@@ -142,7 +143,8 @@ rebuild changes one.
 
 | Venv | vLLM | Serves |
 |---|---|---|
-| `.venvs/vllm-flash-next-main-1202` | vLLM main + PDL patch (pinned in `SETUP.md`) | **live primary** since 2026-12-02 via `start-qwen38-flash-next.sh`; the conf pins it in `environment=`, so a dropped variable is the only way a script default is reached |
+| `.venvs/vllm-flash-next-main-1202` | vLLM main + PDL patch (pinned in `SETUP.md`) | the revert target's venv: the live primary from 2026-12-02 to 12-21 via `start-qwen38-flash-next.sh`; the conf keeps it in the rollback `environment=` line, so a dropped variable is the only way a script default is reached |
+| `.venvs/vllm-nemochonk-1219` | Mistral's vLLM fork + the sojufx recipe's patches (`setup/setup-vllm-nemochonk.sh`) | **live primary** since 2026-12-21: NemoChonk Nano via `start-nemochonk-primary.sh`, which runs `start-nemochonk.sh` (the launcher's own default venv) |
 | `.venvs/vllm-qwen3.8` | nightly | Qwen3.8-27B-NVFP4 — **not installed** on this box; still `start-qwen3.8-27b-nvfp4.sh`'s default, whose guard prints `setup/setup-vllm-qwen3.8.sh` |
 | `.venvs/vllm-qwen38-flash-next` | 0.28.1rc1.dev188 + patches | Qwen3.8-Flash-Next-NVFP4 — **not installed** on this box; still `start-secondary.sh`'s vLLM-arm default, whose guard prints `setup/setup-vllm-qwen38-flash-next.sh` |
 | `.venvs/vllm-experimental` | 0.23.1rc1.dev1218 | Qwen3.5/3.6, 35B, 122B — **not installed** on this box; nothing on the slot serves them today |

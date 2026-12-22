@@ -547,11 +547,13 @@ queue state because it is also the promoter's idle gate — no disk reads there.
 - `models.<alias>` is only the endpoint; the supervisord conf decides what
   answers. **Update `models.<alias>.expect_model` whenever a slot's occupant
   changes**, or the identity check is inert.
-- Primary `:8096` = Qwen3.8-Flash-Next (vLLM, GPU 1). Its load-bearing values
-  (`VLLM_VENV`, `KV_CACHE_DTYPE=fp8`, `MAX_NUM_BATCHED_TOKENS=4096`) live in
-  `agent-llm-primary.conf`'s `environment=`, asserted at boot; the chunk budget
-  stays 4096. `LONG_PREFILL_TOKEN_THRESHOLD=2048` there keeps a spoken turn from
-  waiting behind a running cold prefill (`architecture/vllm.md` §5.2).
+- Primary `:8096` = NemoChonk Nano since 2026-12-21 (GPU 1): one program runs
+  the vLLM engine on `:8098` and `nemochonk-compat-proxy.py` on `:8096`, and
+  every caller talks to the proxy (`architecture/vllm.md` §12). **Rollback to
+  Qwen3.8-Flash-Next is the two lines kept at the end of
+  `agent-llm-primary.conf`** plus `models.primary`; its pins (`VLLM_VENV`,
+  `KV_CACHE_DTYPE=fp8`, `MAX_NUM_BATCHED_TOKENS=4096`,
+  `LONG_PREFILL_TOKEN_THRESHOLD=2048`, §5.2) live in that rollback line.
 - The secondary (`:8091`, Qwen4-35B-A3B on vLLM, GPU 4) runs on standby:
   `secondary_standby` boots it, `secondary_enabled: false` keeps every job on
   the primary (`architecture/vllm.md` §1.2). **GPU 2 runs djev**: never gate on

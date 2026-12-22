@@ -403,9 +403,9 @@ engine at the end of the instructions (#3136):
 |---|---|---|
 | `vllm-experimental` | 0.23.1rc1.dev1218 | Qwen3.5/3.6 family, 35B, 122B — **not installed**: nothing on either slot serves them today; `setup-vllm-experimental.sh` would rebuild it |
 | `vllm-laguna` | 0.25.1 | Laguna S 2.1 + DFlash draft — **not installed**, and no `setup/` script builds it: `bin/start-laguna-s-2.1-nvfp4-dflash.sh` prints the bare `uv venv … vllm==0.25.1` command that would |
-| `vllm-qwen3.8` | nightly | Qwen3.8-27B-NVFP4 — **not installed**: still the default in `bin/start-qwen3.8-27b-nvfp4.sh` (`setup-vllm-qwen3.8.sh` rebuilds it) and the 27B weights are off-box too, so that arm needs a build *and* a download; the live primary is `vllm-flash-next-main-1202` below |
+| `vllm-qwen3.8` | nightly | Qwen3.8-27B-NVFP4 — **not installed**: still the default in `bin/start-qwen3.8-27b-nvfp4.sh` (`setup-vllm-qwen3.8.sh` rebuilds it) and the 27B weights are off-box too, so that arm needs a build *and* a download; the live primary is `vllm-nemochonk-1219` (Part 12b) |
 | `vllm-qwen38-flash-next` | 0.28.1rc1.dev188 + patches | Qwen3.8-Flash-Next-NVFP4 (125B MoE, PLE offload worker) — **not installed**: deleted, and still the default `VLLM_VENV` in `flash-next-gdn-sm12x-patch.py` and in `start-secondary.sh`; rebuild with `setup-vllm-qwen38-flash-next.sh` before pointing anything at it |
-| `vllm-flash-next-main-1202` | main @ `44693d5111df` + PDL patch | **live primary** since 2026-12-02: the same checkpoint on vLLM main, UVA PLE offload, FP8 KV cache, FP8 lm_head (`LM_HEAD_FP8=1`), torch 2.14 cu132, FlashInfer 0.7.6 with prebuilt cubins + the cu130 JIT cache |
+| `vllm-flash-next-main-1202` | main @ `44693d5111df` + PDL patch | served 2026-12-02 → 12-21 and **the primary's revert target** (the live primary since 2026-12-21 is `vllm-nemochonk-1219`, NemoChonk Nano, Part 12b): the same checkpoint on vLLM main, UVA PLE offload, FP8 KV cache, FP8 lm_head (`LM_HEAD_FP8=1`), torch 2.14 cu132, FlashInfer 0.7.6 with prebuilt cubins + the cu130 JIT cache |
 | `vllm-flash-next-main-1110` | main @ `8f2ba935a5cb` + PDL patch | served 2026-11-10 → 12-02; **first revert target** (drop `LM_HEAD_FP8` with it) |
 | `vllm-flash-next-main-1012` | main @ `a98247ab4db6` + PDL patch | served 2026-10-12 → 11-10; older revert target |
 | `vllm-flash-next-main` | main @ `dff1bde84dd6` + PDL patch | the 09-17 build, served 2026-09-17 → 10-12; older revert target, the launcher's fallback default |
@@ -1645,6 +1645,25 @@ internally. `https://…:8080` and `http://…:5173` both fail by design, so
 reaching for either is the usual cause of "I can only connect over HTTP".
 
 ---
+
+## Part 12b — The primary's engine since 2026-12-21: NemoChonk Nano
+
+```bash
+bash agent-services/setup/setup-vllm-nemochonk.sh   # builds .venvs/vllm-nemochonk-1219 and downloads the 62 GiB model
+```
+
+Re-runnable: each step skips when its result is in place. It is a venv port of the
+sojufx DGX Spark recipe — Mistral's precompiled vLLM wheel, their fork's Python sources
+and the recipe's two diffs, FlashInfer built for sm_120a — with every commit pinned in
+the script's header. The first boot after a build spends about 970 s in JIT; later
+boots take 55–65 s.
+
+`agent-llm-primary` starts it through `agent-services/bin/start-nemochonk-primary.sh`,
+which runs the engine on port 8098 and `agent-services/bin/nemochonk-compat-proxy.py` on
+8096 (the proxy uses the `lloyd` venv). Nothing else needs building for it.
+`architecture/vllm.md` §12 has what was measured and how to roll back to the
+`vllm-flash-next-main-1202` build in Part 4, which is why that venv and the 170 GB
+Qwen3.8-Flash-Next weights stay on the box.
 
 ## Part 13 — Recovering a destroyed tree (machine intact)
 

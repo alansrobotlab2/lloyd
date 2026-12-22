@@ -11,10 +11,10 @@ date: 2026-12-21
 # The primary engine: vLLM setup, tuning, throughput
 
 `agent-llm-primary` is the only fast model on this box, and everything the
-agent does goes through it. This page is what it is configured as, what the
-card underneath it can survive, what has been measured, and what keeps it
-from degrading. [[infrastructure]] § Model slots covers the slots as a set and
-their identity checks; this is the primary's own engine.
+agent does goes through it. **Since 2026-12-21 the slot serves NemoChonk Nano
+(§12). §1–§11 describe Qwen3.8-Flash-Next, the previous occupant and the revert
+target**: what it is configured as, what the card can survive, what was measured.
+[[infrastructure]] § Model slots covers the slots as a set and their identity checks.
 
 The throughput half of this page began as the plan that came out of the
 2026-09-09 stall investigation. That investigation is closed — §6 keeps it as
@@ -2485,6 +2485,113 @@ has still not been run as of 2026-09-11.
   sourced and deleted before the `DRY_RUN` exit, so a test or a human checking
   the command line during a sweep would have eaten the arm. `ARM_ENV`
   overrides the path.
+
+## 12. NemoChonk Nano on the primary slot (2026-12-21)
+
+Since 2026-12-21 `agent-llm-primary` serves NemoChonk Nano (Mistral 5 Nano,
+`NemoChonk-Nano-95B-A7B-Preview`, the sojufx NVFP4 repack) instead of
+Qwen3.8-Flash-Next. Everything above this section describes the Qwen engine, which
+stays on the box as the revert target. This section is what runs now, what was
+measured before the switch, and what does not carry over.
+
+### 12.1 What runs
+
+One supervisord program, two processes, started by
+`agent-services/bin/start-nemochonk-primary.sh`:
+
+| Port | Process | Launched by |
+|---|---|---|
+| 8096 | `agent-services/bin/nemochonk-compat-proxy.py` — what every caller talks to | the pair launcher, with the main venv's python |
+| 8098 | the vLLM engine (Mistral's fork plus the recipe's patches, venv `.venvs/vllm-nemochonk-1219`) | `agent-services/bin/start-nemochonk.sh` |
+
+The engine's serving shape is the launcher's own defaults, each one measured on this
+card (the launcher's header has the arms): FP8 trunk with all ten experts, the FP8
+head with its 2-bit screen, MTP depth 2 with the 32K drafter vocabulary, eight
+sequences, a 262,144-token window, 0.90 of GPU 1, priority scheduling, and the model
+card's sampling (temperature 1.0, top_p 1.0, min_p 0.005) as the server default.
+The Mistral tokenizer path serves it: `--tokenizer-mode mistral`, the `mistral`
+reasoning and tool-call parsers.
+
+The proxy exists because Lloyd's callers were written against Qwen-on-vLLM. Through
+the Mistral path the engine answers 400 to `chat_template_kwargs`, accepts
+`reasoning_effort` only as low, high or max, renders replayed reasoning back into the
+prompt, and wants nine-character tool-call ids. The proxy rewrites those on
+`POST /v1/chat/completions` and passes every other path through, so `/health`,
+`/v1/models` and `/metrics` on port 8096 are the engine's own. Its header lists every
+rewrite and the incident each one came from; `tests/test_nemochonk_primary.py` drives
+it against a fake engine.
+
+Why the pair is one program and not two is in the launcher's header and in
+[[infrastructure]] § "The primary is a pair".
+
+### 12.2 What was measured before the switch
+
+Speed, on this card with Lloyd stopped (2026-12-19):
+
+| Measure | Qwen3.8-Flash-Next | NemoChonk Nano |
+|---|---|---|
+| Decode, one stream | 224 tok/s | 247 tok/s |
+| Decode, four streams (aggregate) | 623 tok/s | 601 tok/s |
+| Cold prefill, 37k and 110k tokens | about 9.5k tok/s | 21.1k and 18.3k tok/s |
+| KV pool at a 262,144 window | 840,330 tokens | 3,758,610 tokens |
+| Host RAM held beside the weights | a 95.37 GiB n-gram table | none |
+| Warm boot | 240–265 s | 55–65 s |
+
+Behaviour, through the proxy, two passes per arm of the five engine benches
+(2026-12-20): tool choice 0.825 for Qwen against 0.875; injection canary 0 for both;
+errand 0.679 against 0.821; memory 0.700 against 0.663 under the strict rules and
+0.978 against 0.966 when the runner's own judge re-reads the answers. None of those
+differences except memory's strict score is outside the measured noise.
+
+Coding, on a paired bench built from 54 changes the automod loop had landed
+(2026-12-21): each task is a landed commit's parent with its tests in place, solved
+when those tests pass and none that passed breaks.
+
+| Measure | Qwen3.8-Flash-Next | NemoChonk Nano |
+|---|---|---|
+| Standard set, 36 tasks of 11–391 source lines | 34 solved | 35 solved |
+| Hard set, 18 tasks of 251–1,010 source lines | 16 solved | 16 solved |
+| Median wall time, standard and hard | 639 s and 1,219 s | 213 s and 647 s |
+| Median lines added, standard and hard | 82 and 541 | 38 and 365 |
+| Solved tasks that broke a test outside their own files | 0 of 43 | 1 of 45 |
+
+The solve rates are the same within noise. NemoChonk finishes in a third to a half of
+the time, mostly because it runs fewer shell commands and test runs, and that lighter
+testing is also where its one regression came from.
+
+### 12.3 What does not carry over from §3–§6
+
+- **The FP8 KV pin.** This engine sets no KV dtype, so `expect_kv_cache_dtype` is
+  empty and only the pool is pinned (`expect_kv_pool_tokens_min: 3000000`).
+- **The chunk budget and the long-prefill threshold.** Neither is passed; the engine
+  runs its defaults. Its cold prefill is about twice as fast, so the cost a spoken
+  turn pays behind one is smaller, but it has not been measured on this engine.
+- **Turning reasoning off.** The model cannot. A caller's `enable_thinking: false`
+  becomes low effort, and a spoken turn pays 25–140 tokens of reasoning before its
+  first word. `thinking_token_budget` is accepted and ignored by this build.
+- **The restart leg's host-RAM floor and the 900 s `startsecs`.** Both are sized for
+  Qwen's table and boot; they are safe here and larger than needed.
+- **The A/B and boot-fact tooling** (`flash-next-run-arm.sh`, `flash-next-bootfacts.sh`).
+  It boots and reads the Qwen launcher only.
+
+### 12.4 Rolling back
+
+Put the `command=` and `environment=` lines kept at the end of
+`agent-services/supervisor/conf.d/agent-llm-primary.conf` back in place of the live
+ones, restore `models.primary` in `config.yaml` (`expect_model: Qwen3.8-Flash-Next`,
+`expect_kv_cache_dtype: fp8`, `expect_kv_pool_tokens_min: 600000`), then
+`round restart --only agent-llm-primary` and a backend restart. The Qwen launcher's
+tests read those kept lines, so the rollback configuration stays graded while it is
+not serving.
+
+### 12.5 Still open
+
+- Spoken-turn latency on this engine is unmeasured.
+- The model is a preview released 2026-12-17, served by a fork plus third-party
+  patches, all pinned by commit in `agent-services/setup/setup-vllm-nemochonk.sh`.
+- One turn on 2026-12-20 streamed 191,052 tokens into a single tool call. It was not
+  reproduced in about 170 further episodes; the proxy's loop guard and default
+  `max_tokens` are the backstops.
 
 ## Review log
 

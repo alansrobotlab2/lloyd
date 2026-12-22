@@ -172,7 +172,7 @@ _ENGINE_PROCESS_WORDS = ("vllm", "llama-server", "llama_server", "uvicorn", "ser
 # restart an attended window owns (#1363).
 _LAUNCHERS = frozenset({
     "flash-next-run-arm.sh",        # armed boot of agent-llm-primary (not a conf target)
-    "start-qwen38-flash-next.sh",   # agent-llm-primary
+    "start-qwen38-flash-next.sh", "start-nemochonk-primary.sh", "start-nemochonk.sh",  # agent-llm-primary: revert target, launcher, its engine half
     "start-secondary.sh",           # agent-llm-secondary
     "start-djev.sh",                # agent-djev — the GPU 2 recall ranker
     "start-qwen3-tts.sh",           # agent-tts

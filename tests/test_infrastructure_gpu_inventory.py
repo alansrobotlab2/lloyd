@@ -1448,7 +1448,7 @@ def test_the_pin_derivation_reads_the_launcher_and_the_uuid_not_just_the_conf():
     assert _conf_env_pin("agent-llm-primary") is None, (
         "agent-llm-primary.conf gained a conf-side pin, so the launcher leg below is "
         "no longer the only thing that knows where the primary runs")
-    assert _launcher_of("agent-llm-primary").name == "start-qwen38-flash-next.sh"
+    assert _launcher_of("agent-llm-primary").name == "start-nemochonk-primary.sh"  # since 2026-12-21; start-qwen38-flash-next.sh before
     assert owned["1"] == {"agent-llm-primary"}, owned.get("1")
     omni = _conf_env_pin("agent-tts-omni")
     assert _UUID_PIN.fullmatch(omni), f"the omni TTS no longer pins a UUID: {omni!r}"

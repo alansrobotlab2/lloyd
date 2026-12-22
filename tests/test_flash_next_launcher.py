@@ -135,8 +135,10 @@ def test_a_log_without_launcher_lines_falls_back_to_the_engines_own(tmp_path):
 
 
 def _conf_env() -> dict[str, str]:
-    line = next(line for line in CONF.read_text().splitlines()
-                if line.startswith("environment="))
+    """The pins the conf gives THIS launcher. While it holds the slot that is the live `environment=`; since 2026-12-21 NemoChonk holds it, and the conf keeps this launcher's `command=`/`environment=` as its rollback lines, which is what a rollback boots on."""
+    lines = CONF.read_text().splitlines()
+    live = LAUNCHER.name in next(line for line in lines if line.startswith("command="))
+    line = next(line for line in lines if (line.startswith("environment=") if live else re.match(r";\s+environment=", line)))
     return dict(re.findall(r'(\w+)="([^"]*)"', line))
 
 

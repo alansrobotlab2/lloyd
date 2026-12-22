@@ -25,7 +25,7 @@ what to back up); this is the running shape.
 | Automod worktrees | `~/lloyd-work/SM_<stamp>/`, cut from live `main` per round |
 | Vault | `~/obsidian` (Obsidian Sync, headless via `agent-obsidian-sync`) |
 | Secrets | `.env` (gitignored), expanded into `config.yaml` `${VAR}` placeholders at boot |
-| Python venvs | `.venvs/lloyd` (backend, aggregator, voice worker), `vllm-flash-next-main-1202` (primary, served), `vllm-flash-next-main-1110` (the 11-10 build, first revert target), `vllm-flash-next-main-1012` (the 10-12 build), `vllm-flash-next-main` (the 09-17 build), `vllm-djev` (djev's engine), `vllm-omni` (the voice TTS's), `vllm-qwen4-moe-1208` (the secondary's since 2026-12-08, pinned by its conf), `qwen3-tts`. Two more are named by launchers and **not installed**: `vllm-qwen38-flash-next` and `vllm-qwen3.8` — see §Model slots |
+| Python venvs | `.venvs/lloyd` (backend, aggregator, voice worker), `vllm-nemochonk-1219` (primary, served since 2026-12-21), `vllm-flash-next-main-1202` (the Qwen3.8-Flash-Next build the primary served until then, now the revert target), `vllm-flash-next-main-1110` (the 11-10 build, first revert target), `vllm-flash-next-main-1012` (the 10-12 build), `vllm-flash-next-main` (the 09-17 build), `vllm-djev` (djev's engine), `vllm-omni` (the voice TTS's), `vllm-qwen4-moe-1208` (the secondary's since 2026-12-08, pinned by its conf), `qwen3-tts`. Two more are named by launchers and **not installed**: `vllm-qwen38-flash-next` and `vllm-qwen3.8` — see §Model slots |
 | State outside the repo | `~/.local/state/lloyd-automod/` (ledger, rounds, clusters), `~/.local/state/lloyd-guardian/` (pinned guardian snapshot), `~/.local/share/<channel>/` (youtube `seen.json`) |
 
 ## GPUs
@@ -46,8 +46,8 @@ it was five until 2026-11-10 retired the vendored TTS server. A count in prose i
 directory it was read out of, which is why
 `tests/test_infrastructure_gpu_inventory.py` reads the confs rather than this
 line. The four live engine launchers export it themselves —
-`agent-services/bin/start-qwen38-flash-next.sh` (with `CUDA_VISIBLE_DEVICES=1` on the next
-line), `start-secondary.sh` (taking the conf's
+`agent-services/bin/start-nemochonk-primary.sh` (with `CUDA_VISIBLE_DEVICES=1` on the next
+line; the primary's since 2026-12-21), `start-secondary.sh` (taking the conf's
 `GPU="4"`, the card it moved to on 2026-12-08; before either exec it reads the card through
 `agent-services/bin/gpu-mem.sh` — see the preflight in `architecture/djev.md`),
 `agent-services/bin/start-djev.sh` (`:266-267`, taking its conf's `GPU="2"` — GPU 2's conf
@@ -101,7 +101,7 @@ check, and those checks are the only reason this table can be trusted.
 
 | Alias | Port | Engine | Model | Program |
 |---|---|---|---|---|
-| `primary` | 8096 | vLLM, venv `vllm-flash-next-main-1202` | Qwen3.8-Flash-Next NVFP4, FP8 KV, FP8 lm_head | `agent-llm-primary` |
+| `primary` | 8096 | the compat proxy in front of vLLM (Mistral's fork, venv `vllm-nemochonk-1219`) on 8098 | NemoChonk Nano (Mistral 5 Nano 95B-A7B Preview) NVFP4, since 2026-12-21; Qwen3.8-Flash-Next NVFP4 is the revert target | `agent-llm-primary` |
 | `secondary` | 8091 | vLLM, venv `vllm-qwen4-moe-1208`, `--max-num-seqs 4` | Qwen4-35B-A3B W4A16 | `agent-llm-secondary` |
 | — | 8010 + 8011 | vLLM (`.venvs/vllm-djev`) with a structured-decision server in front | DiffusionGemma 26B-A4B NVFP4 | `agent-djev` |
 
@@ -321,7 +321,7 @@ by name, because that is still the slice whose pressure kills.
 | `lloyd-mc:lloyd-backend` | 8080 | FastAPI + SSE, the worker pool, the autonomy scheduler | `server.py` |
 | `lloyd-mc:lloyd-frontend` | 5173 | Vite dev server (HTTPS). It is the front door, not the thing behind one: it proxies `/api` to the backend and `/livekit` to the SFU | `npm --prefix web run dev` |
 | `lloyd-mc:lloyd-mcp` | 8500 | the MCP aggregator `Server("lloyd")`, Streamable HTTP at `/mcp`; `/state`, `/health`, `/changes` | `python -m agent_mcp.main` |
-| `agent-llm-primary` | 8096 | vLLM, Qwen3.8-Flash-Next, FP8 KV | `bin/start-qwen38-flash-next.sh` |
+| `agent-llm-primary` | 8096 + 8098 | NemoChonk Nano: the compat proxy on 8096 and the vLLM engine on 8098, one program (§ "The primary is a pair") | `bin/start-nemochonk-primary.sh` |
 | `agent-llm-secondary` | 8091 | vLLM, Qwen4-35B-A3B W4A16 on GPU 4 — **on standby** since 2026-12-08 (`secondary_standby: true`, `secondary_enabled: false`), so it is booted and watched but nothing is routed to it. It left llama.cpp and GPU 2 on 2026-09-20, which is why djev answers there | `bin/start-secondary.sh` |
 | `agent-djev` | 8010 + 8011 | DiffusionGemma 26B-A4B on vLLM, with the structured-decision server on 8011; the GPU-2 tenant that is switched on (`djev.enabled: true`) | `agent-services/bin/start-djev.sh` |
 | `agent-tts-omni` | 8093 | Qwen3-TTS 1.7B Base on vLLM-Omni — the TTS voice mode uses since 2026-10-09 (GPU 3, UUID-pinned); two engines, so `/health` answers only at the end of a ~2.5 min boot | `bin/start-qwen3-tts-omni.sh` |
@@ -428,6 +428,30 @@ writing into `~/lloyd` while the guardian runs `git reset --hard`. The
 aggregator has the same problem one layer out — it spawns a headful Chromium
 and a Node bridge for Thunderbird, and every restart used to orphan one of
 each. Stop the hands before moving the floor.
+
+### The primary is a pair: engine and compat proxy (2026-12-21)
+
+`agent-llm-primary` runs `agent-services/bin/start-nemochonk-primary.sh`, which starts
+two processes in the program's process group: the NemoChonk Nano engine on port 8098
+(`start-nemochonk.sh`, Mistral's vLLM fork) and `nemochonk-compat-proxy.py` on port 8096.
+Lloyd's callers were written against Qwen-on-vLLM and send things the Mistral tokenizer
+path refuses; the proxy rewrites only `POST /v1/chat/completions` and passes `/health`,
+`/v1/models` and `/metrics` through, so the restart leg's health wait, the identity
+check and the KV gate read the engine itself.
+
+It is one program rather than two so that everything that knows one name and one port
+keeps working: `round restart --only agent-llm-primary` stops both, rereads the conf and
+waits on port 8096's `/health`. A proxy that was its own program would hold 8096 across that
+stop, and a rollback to Qwen — which binds 8096 itself — would load 170 GiB and die
+on the bind. The launcher exits when either child does, so supervisord restarts the pair
+and never watches half of it; it also refuses to boot while either port is held.
+
+Two things in this section still describe the previous occupant and are larger than this
+engine needs: the 900 s `startsecs` (a warm NemoChonk boot is 55–65 s; only the first
+boot after a venv build takes ~970 s) and the restart leg's host-RAM floor, sized for
+Qwen's 95 GiB table, which NemoChonk does not have. Rollback is the two lines kept at
+the end of `agent-llm-primary.conf` plus `models.primary` in `config.yaml`.
+`architecture/vllm.md` §12 has the measurements behind the switch.
 
 ## Outside supervisord
 
@@ -736,7 +760,8 @@ gate (the drill cannot page), and `LLOYD_PUSH_ALERTS=0` mutes it at dispatch tim
 | 8080 | backend |
 | 8091 | secondary LLM |
 | 8093 | Qwen3-TTS on vLLM-Omni (`agent-tts-omni`) — the TTS voice mode actually speaks through |
-| 8096 | primary LLM |
+| 8096 | primary LLM — since 2026-12-21 `nemochonk-compat-proxy.py`, which is what every caller talks to |
+| 8098 | the primary's engine (NemoChonk Nano on vLLM) behind that proxy; nothing in Lloyd addresses it directly |
 | 8181 | qmd — listening on `[::1]` only, so an IPv4-literal probe is refused by a daemon that is up and serving `/health`. `scripts/service_health_check.py::http_check` therefore tries every address the name resolves to instead of assuming IPv4 loopback, because a healthy service reported dead is worse than not probing |
 | 8500 | lloyd-mcp |
 | 8501 | `lloyd-agent-worker` — the loopback wake-miss rig only: the aiohttp server `WakeMissCapture` starts inside `agent-services/livekit_worker.py` (`/healthz` plus the two label routes), which the backend proxies. Bound to loopback, and not the voice path — 8501 answering says nothing about whether voice works |

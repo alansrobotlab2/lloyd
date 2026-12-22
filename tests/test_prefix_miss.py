@@ -324,9 +324,9 @@ def _conf_env(text: str | None = None) -> dict[str, str]:
     declarative source of the engine's pins."""
     assert CONF.exists(), f"{CONF} is gone, so nothing here prices a chunk any more"
     text = CONF.read_text(encoding="utf-8") if text is None else text
-    line = next((line for line in text.splitlines()
-                 if line.startswith("environment=")), None)
-    assert line, "the program's environment= line is gone from the conf"
+    line = next((line for line in text.splitlines()   # the Qwen launcher's line: live, or kept for the rollback
+                 if re.match(r"(;\s+)?environment=.*MAX_NUM_BATCHED_TOKENS", line)), None)
+    assert line, "no environment= line in the conf sets the chunk budget, live or kept for the rollback"
     return dict(re.findall(r'(\w+)="([^"]*)"', line))
 
 
