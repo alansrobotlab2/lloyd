@@ -623,12 +623,14 @@ only view of that seam.
 
 ## 6. The seams
 
-### 6.1 Reranking (rollback-only) — `agent_mcp/vault.py`
+### 6.1 Reranking (djev-off shadow) — `agent_mcp/vault.py`
 
-**This seam records nothing in production, and #1372 is the item that noticed.**
-Since #1336 put djev in as the recall's ranker, the dispatch's first arm is
-`if ranker == "djev":`, which ranks the pool and returns; this hook is the
-`elif reranker is None:` below it. It is **structurally dark**, not quiet.
+**This seam records whenever djev is off.** A recall whose ranker resolves to
+`djev` takes the dispatch's first arm, `if ranker == "djev":`, and returns; this
+hook is below `elif reranker is None:`. With the agent-djev slot disabled,
+`recall_reranker()` returns `qmd`, so the normal caller that leaves `reranker` at
+None reaches the hook even when `RECALL_RERANKER` still says `djev`. The explicit
+`RECALL_RERANKER = "qmd"` route is one firing condition, not the only one.
 
 **The log now carries a size bound the recorder enforces itself (#4410, landed
 2026-11-20, after this page's last review).** Before it `_write` only appended:
@@ -647,28 +649,15 @@ store as at 2026-12-20 is `shadow.jsonl` at 195 MB with `shadow.jsonl.bak-202609
 plus `shadow.fixtures.jsonl`, the rows quarantined on 2026-09-27 (§11).
 
 The row stream is read from `djev_status`, not from this page: `shadow.seam_log`
-reports rows and newest row per seam off `shadow.jsonl` itself, and
-`shadow.structurally_dark` names the seam the dispatch itself cannot reach. Re-measure
-there — every figure below is a dated probe, not the state of the file, and the
-newest-row field is precisely the one that moves: at least one `rerank` row has
-landed since the probe quoted here, which is what a rollback window looks like in
-a log. **Probe 2026-09-23T19:07Z**: `shadow.jsonl` holding 34 `rerank` rows with
-newest 2026-09-21T08:57:40Z, while `dedupe` and `entity` in the same file had
-grown past 145 and 46 and were still growing daily. The shape that reading shows —
-rerank's stream stopped where the other two kept moving — is what this section
-asserts; the counts are the probe's. Read again 2026-10-21: the file now holds
-**9 `rerank` rows** and its neighbours have grown to 885 `dedupe`, 374 `entity`
-and 265,618 `action_review`. It went *down* since 2026-09-23 because 27 of those
-34 were the fixture rows quarantined on 2026-09-27 (§11). What is left is the
-seam's real history: seven rows on 2026-09-21, and **two more on
-2026-10-11T16:54Z and 17:44Z** in production's own shape (`query`, `scores`,
-`pool_size`) — the first since #1336 and the only two since, which is what an
-actual qmd-reranker window looks like in this log. Nobody wrote down opening it,
-so the rows are the only record that it happened.
-
-Its one live window remains the kill switch pulled to `"qmd"` with the engine
-still answering — a ranker rollback, which is exactly when
-djev's-order-beside-the-cross-encoder's is worth having.
+reports rows and newest row per seam off `shadow.jsonl` itself. Its `dark` field
+means that the live log has no rows; it does not prove that the dispatch cannot
+reach the hook. **Probe 2026-12-20**: the append-only `shadow.corpus.jsonl`
+reading is corpus rerank `n=84`, min 0.7546, p05 0.8548, recorded in
+`shadow.corpus.sources.tsv` with seed time 2026-12-20T16:01:09Z. Rotation folds
+the live log into that corpus, so it grows rather than remaining frozen. A
+corpus count alone cannot prove a rollback reopened the seam; the reopen evidence
+is the ranker reported by `djev_status` together with the shipped
+`RECALL_RERANKER` value.
 
 When it does run, the hook sits between the daily-log demote sort and the
 `[:limit]` slice. At that point `documents` holds qmd's reranked pool in the
@@ -998,52 +987,38 @@ entity floor fires on 0% of its own corpus.
 **`rerank` stays unset, and that is the design's own rule holding.** Listwise
 `label_mass` at n=12–16 has measured 0.446, 0.807, 0.965 and 1.000 across four
 runs on different corpora: a fourfold spread inside the window the design calls
-safe, so no floor taken from one of them means anything for the others. The only
-corpus that could settle it is the seam's own shadow rows, and that corpus is
-frozen, not growing. The sole writer of a `rerank` row is
-`vault._djev_shadow_rerank`, sitting below the ranking arm the kill switch
-reaches only with `RECALL_RERANKER` pulled back to `qmd` (§6.1), so while djev
-is the recall's ranker the seam is structurally dark and
-`eval/djev/replay.py --floors` re-prints what the two rollback windows left —
-probe 2026-10-26: 84 `label_mass` answers over 9 requests (7 on 2026-09-21, 2 on
-2026-10-11, the two single-question rows carrying none), min 0.7546, p05 0.8548,
-p50 0.9619. Frozen, not empty: whether those 84 are a usable basis is
-calibration's ruling, and the four-corpus spread above is what says no round can
-make it today. Only if djev stops being the recall's ranker does the seam record
-again, and `--floors` reporting `n` past 84 is what would say it had. Read §11
-before trusting it.
+safe, so no floor taken from one of them means anything for the others. The
+seam records whenever the agent-djev slot is off and the dispatch leaves
+`reranker` at None; `recall_reranker()` returns `qmd` in that state. Rotation
+folds the live log into the append-only `shadow.corpus.jsonl`, so new rows grow
+it. Probe 2026-12-20: corpus rerank n=84, min 0.7546, p05 0.8548, read from
+`shadow.corpus.sources.tsv` with seed time 2026-12-20T16:01:09Z. Whether that
+seeded corpus is a usable basis is calibration's ruling, and the four-corpus
+spread above is what says no round can make it today. A corpus count alone cannot
+prove a rollback reopened the seam; use the ranker reported by
+`djev_status` and the shipped `RECALL_RERANKER` value. Read §11 before trusting
+it.
 
-**What the log's size bound did to that corpus afterwards (#4410, landed
+**What the log's size bound did to the row stream afterwards (#4410, landed
 2026-11-20).** The recorder now renames an over-cap log aside and refills it with
-one newest row per seam (§6.1), so the file `--floors` counts is the window since
-the newest rotation and `n` is no longer monotone in traffic. Probe 2026-12-20:
-the live `shadow.jsonl` holds **4** `rerank` rows, 491 `dedupe`, 253 `entity` and
-194,760 `action_review`. The 84 answers above are no longer re-derivable from the
-live file — they survive only in the older rotations. That does not touch the
-ruling, which rests on the four-corpus spread and not on this log, but it does
-retire the reopen test as worded: `n` cannot pass 84 out of a log that is
-recycled below it, so the seam's corpus has to be snapshotted outside the
-rotating file before a rising `n` can mean anything again (filed 2026-12-20).
+one newest row per seam (§6.1), so `shadow.jsonl` is only the window since the
+newest rotation. Rotation also folds rows into `shadow.corpus.jsonl`; the append-only
+corpus is therefore the dated source for the seeded reading, while a rising count
+by itself is not evidence of a rollback. Probe 2026-12-20: the live `shadow.jsonl`
+holds **4** `rerank` rows, 491 `dedupe`, 253 `entity` and 194,760 `action_review`.
 
-**What the seam reopening counts on now (#5330, landed 2026-12-20).** The recorder
+**What the corpus records now (#5330, landed 2026-12-20).** The recorder
 folds every row it rotates out into `shadow.corpus.jsonl`, in that same store —
 append-only, and named outside the `shadow.jsonl.bak-` prefix that the backup prune
-globs, so the only deleter that reaches this store cannot reach it. `replay.py --floors` counts from that corpus and
-names in its payload which file it read, which is what makes a figure dateable: the
-corpus is the whole window since folding began, the log is only the window since the
-newest rotation, and until now the same command printed either without saying which —
-the 2026-12-20 reading said `rerank` n=48 where the file it rotated out said n=84. So
-the reopen condition is `--floors` reporting `n` past **84** counted **on the corpus**,
-with the file named in the same payload as the count: the 84 `label_mass` answers over
-9 requests (min 0.7546, p05 0.8548) are probe 2026-10-26 of the rows the 2026-09-21 and
-2026-10-11 rollback windows left, and a rising corpus count is the only thing that can
-say the seam records again. Two things that does not settle: the seed route —
-`seed_corpus()` in `app/djev_shadow.py`, over the store's existing `bak-` files —
-still has to be run against the live store, because the only surviving copy of those
-84 is the 2026-11-20 rotation and the prune deletes it at the rotation after next; and
-whether a seeded corpus is a usable basis for a `rerank` floor stays calibration's
-ruling, since it is the four-corpus spread above, not the row count, that leaves the
-floor unset.
+globs, so the only deleter that reaches this store cannot reach it. `replay.py --floors`
+counts from that corpus and names in its payload which file it read, which is what makes
+a figure dateable. Probe 2026-12-20: corpus rerank n=84, min 0.7546, p05 0.8548, from
+`shadow.corpus.sources.tsv` with seed time 2026-12-20T16:01:09Z. The corpus grows as
+rotations fold rows in; a corpus count alone cannot prove a rollback reopened the seam. The evidence
+for a reopened seam is the ranker reported by `djev_status` together with the shipped
+`RECALL_RERANKER` value. Whether the seeded corpus is a usable basis for a `rerank`
+floor stays calibration's ruling, and its quarantined-fixture provenance must be stated
+with any ruling.
 `seam_log`'s own `rows` deliberately stays log-backed — it is the #1372 dark-seam
 alarm, and a count that can never fall to zero is not an alarm.
 
@@ -1598,15 +1573,13 @@ describes is real instead of structurally false, and the emitted rows carry it
 **What it does NOT fix.** `rerank.label_mass_floor` is still `None` — that is
 calibration's call, not a code change (§7.3). This record pointed at
 `eval/djev/replay.py --floors` as the thing that would fill it in, and #3378
-retired that pointer: the sole writer of a `rerank` shadow row is
-`vault._djev_shadow_rerank`, which the kill switch reaches only with
-`RECALL_RERANKER` pulled back to `qmd`, so while djev is the recall's ranker the
-seam is structurally dark (§6.1) and `--floors` re-prints a frozen corpus rather
-than an accumulating one — probe 2026-10-26: 84 `label_mass` answers over 9
-requests, from the 2026-09-21 and 2026-10-11 rollback windows. The reopen
-condition is a real ranker rollback: only if djev stops being the recall's ranker
-does the seam record again, and `--floors` reporting `n` past 84 says it has. So
-today's annotation is still 0.5; what changed is that the payload says so,
+retired that pointer. The seam records whenever the agent-djev slot is off and
+the dispatch leaves `reranker` at None; rotation folds rows into the append-only
+`shadow.corpus.jsonl`. Probe 2026-12-20: corpus rerank n=84, min 0.7546, p05 0.8548, dated in
+`shadow.corpus.sources.tsv` with seed time 2026-12-20T16:01:09Z. A corpus count alone
+cannot prove a rollback reopened the seam; use the ranker reported by
+`djev_status` and the shipped `RECALL_RERANKER` value. So today's annotation is
+still 0.5; what changed is that the payload says so,
 naming the key
 `low_label_mass_cutoff_source: "uncalibrated_fallback"` next to
 `label_mass_floor: null` (§5.1). The annotation is still advisory: no ranking is

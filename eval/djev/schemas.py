@@ -155,19 +155,15 @@ RERANK = Schema(
     # measured at 0.446, 0.807, 0.965 and 1.000 across four runs on different
     # corpora — a fourfold spread inside the window the design calls safe, so
     # no floor read off any one of them means anything for the others.
-    # The only corpus that could settle it is the seam's own shadow rows, and
-    # that corpus is frozen, not growing. The sole writer of a `rerank` row is
-    # `agent_mcp/vault.py::_djev_shadow_rerank`, below the ranking arm that the
-    # kill switch reaches only with `RECALL_RERANKER` pulled back to `qmd`:
-    # while djev is the recall's ranker the seam is structurally dark, so
-    # `eval/djev/replay.py --floors` re-prints what the two rollback windows
-    # left, not a distribution in the making. Probe 2026-10-26 — 84
-    # `label_mass` answers over 9 requests (7 on 2026-09-21, 2 on 2026-10-11,
-    # the two single-question rows carrying none), min 0.7546, p05 0.8548.
-    # Whether that residue is a usable basis is calibration's ruling, not a
-    # code change: only if djev stops being the recall's ranker does the seam
-    # record again, and `--floors` reporting `n` past 84 says it has.
-    # `architecture/djev.md` §7.3 and §11 carry the same ruling.
+    # The corpus is append-only: `agent_mcp/vault.py::_djev_shadow_rerank` writes
+    # whenever the dispatch guard `reranker is None` is true and the agent-djev
+    # slot is off, because `recall_reranker()` returns `qmd` while `djev.enabled()`
+    # is false.
+    # Rotation folds the live log into `shadow.corpus.jsonl`, so new rows grow it.
+    # Probe 2026-12-20 — corpus rerank n=84, min 0.7546, p05 0.8548, read from
+    # `shadow.corpus.sources.tsv` (seeded 2026-12-20T16:01:09Z). Whether that
+    # corpus is a usable basis is calibration's ruling, not a code change; a
+    # corpus count alone cannot prove a rollback reopened the seam.
     label_mass_floor=None,
     gate_blocked_reason="not a gate: ranking has no cutoff to calibrate",
     notes="Ranking only. MRR 0.766 / recall@1 0.64 over 16 candidates against "

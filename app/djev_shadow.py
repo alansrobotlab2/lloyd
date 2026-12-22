@@ -1,17 +1,14 @@
 """Record what djev would have decided, beside what production did decide.
 
-Two seams record on an ordinary day: write-time backlog dedupe in
-`agent_mcp/backlog.py`, and the entity SAME/DIFFERENT gate in
-`scripts/memory/entity_semantic_gate.py`. The third — the recall's `rerank`
-seam in `agent_mcp/vault.py` — is NOT one of them while djev is the recall's
-ranker. Since #1336 djev IS that ranker (`RECALL_RERANKER = "djev"`), the
-dispatch's first arm takes every call, and the hook below it sits in an `elif`
-that production never reaches: **structurally dark**, not quiet. Its one live
-window is the kill switch pulled to `"qmd"` with the engine still answering — a
-ranker rollback, which is precisely when a djev's-order-beside-fusion's-order
-row is worth having. Measured on the live log, `rerank`'s last row is
-2026-09-21T08:57:40Z while `dedupe` and `entity` still run daily; `seam_log_stats`
-below is what says so on `djev_status` instead of leaving it to this paragraph.
+Three seams can record. Write-time backlog dedupe in `agent_mcp/backlog.py` and
+the entity SAME/DIFFERENT gate in `scripts/memory/entity_semantic_gate.py` record
+on ordinary activity. The recall's `rerank` seam in `agent_mcp/vault.py` records
+whenever djev is off: the dispatch reaches its hook only when `reranker is None`
+and `djev_rerank` is false, while `recall_reranker()` returns `qmd` whenever the
+agent-djev slot is disabled. A recall resolves to `djev` only when djev is enabled
+and that constant says `djev`, so the hook can remain reachable even while the
+configured constant says `djev`. The explicit `RECALL_RERANKER = "qmd"` route is
+one firing condition, not the only one.
 
 The point of one recorder rather than three hooks is that all three want the
 same thing (a labelled row per real decision) and all three sit on paths where

@@ -226,17 +226,17 @@ def _module_docstring(path: Path) -> str:
 
 
 def test_the_shadow_docstring_names_when_the_rerank_seam_can_fire():
-    """Clause 3. The replacement has to carry the condition, not just drop the
-    claim: the kill switch pulled to `qmd` with the engine still answering, and
-    structurally dark while djev is the ranker."""
-    head = _module_docstring(SHADOW_SRC)
-    assert "Three seams call this" not in head, (
-        "the module still opens by naming three live callers, one of which "
-        "cannot reach the recorder while djev is the recall's ranker")
-    for needle in ("kill switch", "qmd", "dark"):
+    """Clause 5: the module names the disabled-slot route, not one switch value."""
+    head = _flat(_module_docstring(SHADOW_SRC))
+    for needle in (
+        "whenever djev is off", "`reranker is none`", "`djev_rerank` is false",
+        "`recall_reranker()` returns `qmd`", "agent-djev slot is disabled",
+        "one firing condition, not the only one",
+    ):
         assert needle in head, (
-            f"the module docstring no longer says the rerank seam is dark "
-            f"except under the kill switch to qmd — it lost {needle!r}")
+            f"the module docstring lost the corrected firing condition: {needle!r}")
+    assert "structurally dark" not in head
+    assert "one live window" not in head
 
 
 #: Every file that describes the seams: the recorder, the caller, the doc the
@@ -652,30 +652,33 @@ def test_the_seam_section_states_the_row_stream_it_left_behind():
     So what stays pinned is what cannot go stale — that the seam is unreachable
     rather than idle, what would lift it, and the pointer to the live source."""
     text = DOC.read_text()
-    section = text[text.index("### 6.1"):text.index("### 6.2")]
-    assert "structurally dark" in section, (
-        "§6.1 no longer says the seam is unreachable rather than idle")
-    assert "kill switch" in section, "§6.1 no longer names what would lift it"
-    assert "shadow.seam_log" in section, (
-        "§6.1 lost the pointer to the live row stream, and with it the only way a "
-        "reader can check what §6.1 says about rows — every count typed here is a "
-        "dated probe, and an undated one reads as a present state")
-    assert "djev_status" in section, (
-        "the pointer has to name the route that answers, not just the key inside it")
-    probe = "probe 2026-09-23"
-    assert probe in section.lower(), (
-        f"{probe!r} no longer labels the figures in §6.1, so the 34/145/46 "
-        "readings are back to being present-state claims a rerank row can falsify")
+    section = _flat(text[text.index("### 6.1"):text.index("### 6.2")])
+    for needle in (
+        "records whenever djev is off", "`recall_reranker()` returns `qmd`",
+        "`reranker` at none", "shadow.corpus.jsonl", "probe 2026-12-20",
+        "n=84", "min 0.7546", "p05 0.8548", "2026-12-20t16:01:09z",
+        "one firing condition, not the only one", "shadow.seam_log", "djev_status",
+        "ranker reported by `djev_status`",
+    ):
+        assert needle in section, f"§6.1 lost the corrected claim or reading: {needle!r}"
+    assert "structurally dark" not in section
+    assert "one live window" not in section
+    assert "probe 2026-09-23" not in section
 
 
-def test_the_shadow_hook_says_it_runs_only_under_the_other_ranker():
-    """`vault._djev_shadow_rerank` is the one function a reader of the dispatch
-    lands on, so its docstring carries the firing condition."""
+def test_the_shadow_hook_says_it_runs_whenever_the_slot_is_off():
+    """Clause 5: the hook docstring carries both dispatch routes."""
     import inspect
-    doc = inspect.getsource(vault._djev_shadow_rerank)
-    assert "qmd" in doc, "the hook's docstring no longer names the ranker it needs"
-    assert "djev is the recall's ranker" in doc or "djev ranks" in doc, (
-        "the hook's docstring no longer says it is dark while djev ranks")
+    doc = _flat(inspect.getsource(vault._djev_shadow_rerank))
+    for needle in (
+        "`reranker` at none", "`djev_rerank` is false",
+        "agent-djev slot is disabled", "`recall_reranker()` checks `djev.enabled()`",
+        "records whenever djev is off",
+        "`recall_reranker = \"qmd\"` route is another way",
+    ):
+        assert needle in doc, f"the hook lost its corrected firing condition: {needle!r}"
+    assert "fires only with the kill switch" not in doc
+    assert "structurally dark" not in doc
 
 
 def test_the_stats_docstring_names_only_a_reader_that_exists():
@@ -1380,30 +1383,26 @@ FLOOR_COMMENTS = [SCHEMAS_SRC, DOC, SCHEMAS_TESTS]
 #: check sails straight through the line break and reports a green guard over
 #: the exact prose it was filed to refuse.
 RETIRED_FLOOR_NEEDLES = [
-    "set this one",                        # schemas.py's comment, and §7.3's
-    "as it accumulates",                   # both again — the growing-corpus claim
-    "set it from the seam's own rows",     # §11's #3115 closed record
-    "shadow rows set it",                  # test_djev_schemas.py's docstring
+    "structurally dark",
+    "frozen, not growing",
+    "sole writer of a `rerank`",
+    "fires only with the kill switch",
+    "stops being the recall's ranker",
 ]
 
-#: The reason the corpus is frozen, which has to be stated and not merely
-#: implied. Same trio as `test_the_shadow_docstring_names_when_the_rerank_seam_can_fire`:
-#: the switch, the value that reaches the writer, and the state that follows.
-FLOOR_REASON = ("kill switch", "qmd", "dark")
+#: The measured dispatch cause and corpus state that must remain stated.
+FLOOR_REASON = (
+    "agent-djev slot is off", "append-only", "shadow.corpus.jsonl",
+)
 
-#: The frozen corpus as `seam_log_stats()` and `replay.py --floors` read it at
-#: 2026-10-26T12:12Z, and the window the rows came from. Typed as literals for
-#: the same reason §6.1's probe is: a reading quoted into prose has to be
-#: dateable, or it becomes a present-state claim a new row can falsify — and a
-#: new row can only arrive through a rollback, which is what `n` passing 84
-#: would report.
-FLOOR_PROBE = "probe 2026-10-26"
-FLOOR_ANSWERS = "84"
-FLOOR_REQUESTS = "9"
-FLOOR_WINDOWS = ("2026-09-21", "2026-10-11")
+#: The seeded corpus reading, dated and sourced without reading the whole store.
+FLOOR_PROBE = "probe 2026-12-20"
+FLOOR_ANSWERS = "n=84"
+FLOOR_REQUESTS = "min 0.7546"
+FLOOR_WINDOWS = ("p05 0.8548", "2026-12-20t16:01:09z")
 
-#: The reopen condition, in the words §7.3 and §11 both carry.
-FLOOR_REOPEN = "stops being the recall's ranker"
+#: A corpus count grows at rotation and cannot by itself prove a rollback.
+FLOOR_REOPEN = "ranker reported by `djev_status`"
 
 #: §9.3 step 5's instruction to a NEW seam. True of a live seam, and the thing
 #: a round weakening the rerank prose could delete by accident.
@@ -1436,11 +1435,10 @@ def _assert_no_accumulating_corpus_promise(text: str, *, where: str) -> None:
     flat = _flat(text)
     for needle in RETIRED_FLOOR_NEEDLES:
         assert needle not in flat, (
-            f"{where} still says {needle!r} about the rerank floor. The only "
-            "writer of a `rerank` shadow row is the kill-switch arm to `qmd`, so "
-            "while djev is the recall's ranker the seam is structurally dark and "
-            "the corpus is frozen: state that, and the rollback that would "
-            "reopen it.")
+            f"{where} still carries a retired rerank claim: {needle!r}. State "
+            "that the seam records when the agent-djev slot is off and the "
+            "dispatch leaves `reranker` at None, and that the corpus is "
+            "append-only. A corpus count alone cannot prove a rollback.")
 
 
 def _rerank_floor_comment() -> str:
@@ -1494,40 +1492,23 @@ def test_no_floor_comment_promises_a_corpus_that_cannot_grow(path):
     _assert_no_accumulating_corpus_promise(path.read_text(), where=path.name)
 
 
-def test_the_rerank_floor_comment_names_the_kill_switch_and_the_frozen_corpus():
-    """Clauses 2 and 3, by presence: the reason and the real state of the
-    corpus, not just the deletion of the old ones.
-
-    The trio is the same one the shadow module's docstring is held to
-    ("kill switch", "qmd", "dark"), so a rewording that keeps the sentence
-    pretty but loses the mechanism fails here rather than in the next triage.
-    The figures are asserted because the correction that was filed on the item
-    is a measurement: the corpus is frozen at 84 answers over 9 requests, and
-    prose saying it is empty is as wrong as prose saying it grows.
-    """
+def test_the_rerank_floor_comment_names_the_measured_cause_and_seeded_corpus():
+    """Clauses 1 and 4: the comment carries the cause and dated reading."""
     comment = _flat(_rerank_floor_comment())
     for needle in FLOOR_REASON:
         assert needle in comment, (
-            f"the floor comment no longer names {needle!r}: it has to say that "
-            "the seam is dark because the only writer is the kill switch arm to "
-            "`qmd`, and not merely that the floor is unset")
-    assert "_djev_shadow_rerank" in comment, (
-        "the comment lost the name of the only writer, which is the half a "
-        "reader follows to check the claim — the arm is findable, a prose "
-        "description of 'the shadow path' is not")
-    assert "frozen" in comment, (
-        "the comment no longer says what the corpus is: not growing, not empty, "
-        "frozen at what the two rollback windows left")
+            f"the floor comment no longer names the measured cause or corpus: {needle!r}")
+    assert "_djev_shadow_rerank" in comment
+    assert "dispatch guard `reranker is none` is true" in comment
+    assert "`recall_reranker()` returns `qmd`" in comment
+    assert "`djev.enabled()`" in comment
     for figure in (FLOOR_PROBE, FLOOR_ANSWERS, FLOOR_REQUESTS) + FLOOR_WINDOWS:
-        assert figure in comment, (
-            f"the floor comment lost {figure!r}. The 84/9 figures are a dated "
-            "probe of a frozen corpus; dropping either the date or the figures "
-            "leaves a reader who cannot re-measure it")
+        assert figure in comment, f"the floor comment lost dated reading {figure!r}"
+    assert "shadow.corpus.sources.tsv" in comment
+    assert "corpus count alone cannot prove a rollback" in comment
     from eval.djev import schemas
-    assert schemas.RERANK.label_mass_floor is None, (
-        "the comment explains why the floor is None, and it is not None — so "
-        "either the seam reopened through a real rollback and the probe moved, "
-        "or a round typed a number here that #3378 left to calibration")
+    assert schemas.RERANK.label_mass_floor is None
+    assert schemas.RERANK.threshold is None
 
 
 def test_section_7_3_and_the_3115_record_carry_the_ruling_and_the_reopen_condition():
@@ -1548,19 +1529,16 @@ def test_section_7_3_and_the_3115_record_carry_the_ruling_and_the_reopen_conditi
         body = _flat(body)
         for needle in FLOOR_REASON:
             assert needle in body, (
-                f"{where} no longer states the mechanism ({needle!r}): the floor "
-                "is None because the only writer of a `rerank` row is the "
-                "kill-switch arm to `qmd` and the seam is dark while djev ranks")
-        assert "frozen" in body, f"{where} lost the word the corpus is: frozen"
+                f"{where} no longer states the measured mechanism or corpus: {needle!r}")
         assert FLOOR_PROBE in body, (
-            f"{where} lost {FLOOR_PROBE!r}, so the 84/9 figures are an undated "
-            "present-state claim again")
+            f"{where} lost {FLOOR_PROBE!r}, so the seeded figures are undated")
         for figure in (FLOOR_ANSWERS, FLOOR_REQUESTS) + FLOOR_WINDOWS:
             assert figure in body, f"{where} lost {figure!r}"
         assert FLOOR_REOPEN in body, (
-            f"{where} no longer states the reopen condition — the seam records "
-            "again only if djev stops being the recall's ranker, which is the "
-            "half that turns 'unset' from a dead end into a waiting state")
+            f"{where} no longer names the ranker evidence required for a rollback")
+        assert "a corpus count alone cannot prove a rollback" in body
+        assert "frozen, not growing" not in body
+        assert "structurally dark" not in body
 
 
 def test_the_floor_needle_check_refuses_the_sentence_it_exists_to_refuse():
@@ -1572,35 +1550,15 @@ def test_the_floor_needle_check_refuses_the_sentence_it_exists_to_refuse():
     the prose it was filed to refuse. The paired green half is the real text of
     all three files — without it this node would only prove the helper is noisy.
     """
-    schema_sentence = (
-        "No floor read off any one of them would mean anything for the others, "
-        "so the SHADOW rows, which are the seam's own requests on the seam's own "
-        "corpus, set this one. `eval/djev/replay.py --floors` prints the "
-        "distribution as it accumulates.")
-    with pytest.raises(AssertionError) as raised:
-        _assert_no_accumulating_corpus_promise(schema_sentence, where="schemas.py")
-    assert "set this one" in str(raised.value), (
-        f"it raised, but not on the phrase — the needles have moved and the "
-        f"parametrised node is guarding something else: {raised.value}")
-
-    doc_sentence = (
-        "The shadow rows are the seam's own requests on the seam's own corpus, "
-        "so they set this\none. `eval/djev/replay.py --floors` prints the "
-        "distribution as it accumulates.")
-    with pytest.raises(AssertionError) as wrapped:
-        _assert_no_accumulating_corpus_promise(doc_sentence,
-                                               where="architecture/djev.md")
-    assert "set this one" in str(wrapped.value), (
-        "the check did not survive the doc's line break: it saw 'set this' and "
-        f"'one.' on either side of a newline and passed the sentence through — "
-        f"this is the sentence §7.3 shipped. Raised: {wrapped.value}")
-
-    with pytest.raises(AssertionError) as record:
-        _assert_no_accumulating_corpus_promise(
-            "`eval/djev/replay.py --floors` has to set it from the seam's own "
-            "rows.", where="§11")
-    assert "set it from the seam's own rows" in str(record.value), (
-        f"the §11 spelling got past the needles: {record.value}")
+    for sentence, needle in (
+        ("The seam is structurally dark while djev ranks.", "structurally dark"),
+        ("The corpus is frozen, not growing.", "frozen, not growing"),
+        ("The sole writer of a `rerank` row is the switch.", "sole writer of a `rerank`"),
+    ):
+        with pytest.raises(AssertionError) as raised:
+            _assert_no_accumulating_corpus_promise(sentence, where="schemas.py")
+        assert needle in str(raised.value), (
+            f"the guard did not refuse its retired fixture {needle!r}: {raised.value}")
 
     for path in FLOOR_COMMENTS:
         _assert_no_accumulating_corpus_promise(path.read_text(),
@@ -2444,23 +2402,8 @@ def _corpus_constants():
     return djev_shadow.CORPUS_NAME, djev_shadow.BACKUP_PREFIX
 
 
-def test_section_7_3_states_the_reopen_count_as_a_corpus_count_with_its_window_dated():
-    """§7.3 has to say WHICH file the reopen count comes from, and over what window.
-
-    The reopen condition is `--floors` reporting `n` past 84. Before #5330 that number
-    came from `shadow.jsonl`, which the recorder renames aside at its byte cap and refills
-    with one row per seam — so `n` moved DOWN at a rotation and a rise could never be
-    attributed to a rollback window, and worse, the same command printed n=48 (min 0.8572)
-    or n=84 (min 0.7546, p05 0.8548) depending on which file it was pointed at, with
-    nothing in the payload naming the file. A count with no file against it cannot be
-    dated, and an undatable count cannot be a reopen condition.
-
-    So the paragraph that carries the corpus name is required to carry the whole reading
-    together: the count (84), the basis (`on the corpus`), the probe date, and the two
-    rollback dates the 84 rows came from. Split across four paragraphs in three sections
-    they would stop entailing anything, which is how §7.3 lost the provenance of its own
-    figure the first time.
-    """
+def test_section_7_3_dates_the_corpus_without_treating_growth_as_a_rollback():
+    """Clauses 3 and 4: a dated, growing corpus is not a rollback alarm."""
     text = _doc_text()
     corpus_name, backup_prefix = _corpus_constants()
     heading = re.search(r"^### 7\.3 .*$", text, re.M)
@@ -2470,23 +2413,17 @@ def test_section_7_3_states_the_reopen_count_as_a_corpus_count_with_its_window_d
     assert FLOOR_REOPEN in flat, "§7.3 has lost the reopen phrase itself"
 
     paras = [p for p in body.split("\n\n") if corpus_name in p]
-    assert paras, (
-        f"§7.3 never names the corpus file {corpus_name!r}, so the reopen condition is "
-        "still a bare `n` past 84 with no file behind it — and the log it was counted on "
-        "shrinks at every rotation, which is #5330")
+    assert paras, f"§7.3 never names the append-only corpus {corpus_name!r}"
     para = _flat("\n\n".join(paras))
-    assert "on the corpus" in para, (
-        f"the §7.3 paragraph naming {corpus_name!r} does not say the reopen count is read "
-        "ON the corpus, which is the whole difference between a rising number and a "
-        "number that only ever fell")
-    assert re.search(r"past \*{0,2}84", para), (
-        f"the reopen threshold in the corpus paragraph is no longer 84, so the figure "
-        f"{FLOOR_PROBE} froze is not the one the sentence re-opens against")
-    assert FLOOR_PROBE in para, (
-        "the corpus paragraph dropped the probe date: a count needs the date it was read, "
-        "since the corpus is now a window that grows")
-    assert FLOOR_ANSWERS in para and FLOOR_REQUESTS in para, (
-        "the corpus paragraph lost 84 or 9, the answers and requests of the frozen basis")
+    for needle in (
+        "append-only", FLOOR_PROBE, FLOOR_ANSWERS, FLOOR_REQUESTS,
+        "shadow.corpus.sources.tsv", "2026-12-20t16:01:09z",
+        "a corpus count alone cannot prove a rollback", FLOOR_REOPEN,
+    ):
+        assert needle in para, f"the corpus paragraph lost {needle!r}"
+    assert not re.search(r"reopen condition is .*past \*{0,2}84", para)
+    assert "frozen, not growing" not in flat
+    assert "structurally dark" not in flat
     for d in FLOOR_WINDOWS:
         assert d in para, (
             f"the corpus paragraph no longer names {d}, one of the two rollback windows "

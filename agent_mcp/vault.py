@@ -3039,17 +3039,15 @@ def _djev_shadow_rerank(documents: list[dict], query: str) -> None:
     """Record what djev would have ordered, beside what production returns.
 
     Off-thread and drop-tolerant: one `put_nowait` on a bounded queue that drops
-    rather than waits. NOT reached while djev is the recall's ranker — the
-    dispatch calls this only under `elif reranker is None:` and the arm above it
-    returns first for every `ranker == "djev"` call, so while
-    `RECALL_RERANKER = "djev"` (production since #1336) this seam is
-    structurally dark, and `tests/test_djev_rerank_arm.py` pins that by running
-    the recall and counting recorder calls rather than by looking for this call
-    in the source. The name "rerank seam" is historical: production stopped
-    reranking here on 2026-09-21, so the seam now answers a rollback question —
-    what djev's order would have been on the pool qmd's cross-encoder is
-    ordering — and fires only with the kill switch pulled to "qmd" and the
-    engine still answering.
+    rather than waits. The dispatch reaches this arm only under `elif reranker is
+    None:` and only when `djev_rerank` is false. A caller that leaves `reranker`
+    at None normally resolves to `qmd` whenever the agent-djev slot is disabled,
+    because `recall_reranker()` checks `djev.enabled()`; the explicit
+    `RECALL_RERANKER = "qmd"` route is another way to reach this arm. It therefore
+    records whenever djev is off, including while the configured ranker constant
+    still says `djev`. A recall whose ranker resolves to `djev` takes the arm above
+    it instead, and `tests/test_djev_rerank_arm.py` pins both routes by counting
+    recorder calls rather than looking for this call in the source.
 
     The state and question set are built by a lambda the shadow WORKER runs —
     the recall path holds the texts already and must not spend even a string

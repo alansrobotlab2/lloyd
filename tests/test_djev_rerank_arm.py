@@ -10,14 +10,14 @@ Two things the plan's own first draft got wrong, both pinned here:
     `if graph_rerank:` while `RECALL_GRAPH_RERANK` is False — so it would
     have fired zero times and read as a quiet seam.
 
-The second lesson was not learned the first time. Since #1336 djev is the
-recall's RANKER, so the arm at the top of the dispatch swallows every
-production call and the shadow hook below it fires zero times in production
-too — the same shape as the `_graph_rerank` bug, arrived at from the other
-direction, and this time the file's own reachability test was a source-text
-string check that stayed green through it (#1372). "Where production's decision
-is made" now means: the seam is reachable only under the kill switch, and the
-tests below run the recall to find that out.
+The second lesson was not learned the first time. Since #1336 djev can be the
+recall's RANKER, so a recall that resolves to djev takes the arm at the top of
+the dispatch and does not call the shadow hook. A recall with the agent-djev slot
+disabled resolves to qmd instead and reaches the hook even when the configured
+constant still says djev. "Where production's decision is made" is therefore a
+behavioural question about the ranker actually selected, not a claim that the
+hook needs one particular kill-switch value; the tests below run the recall to
+find that out.
 """
 
 from __future__ import annotations
@@ -214,10 +214,9 @@ def _one_recall(**extra):
 
 def test_a_recall_ranked_by_djev_makes_no_shadow_rerank_call(seam_calls, monkeypatch):
     """Clause 4, first half. `ranker == "djev"` is the FIRST arm of the
-    dispatch, so the hook below it never runs and the seam is dark by
-    construction while djev is the ranker. That exclusion is the #1336 decision
-    and `test_the_arm_and_the_shadow_are_exclusive` pins it; what was wrong is
-    that nothing said it out loud except a test that could not see it."""
+    dispatch, so this recall does not call the hook below it. That exclusion is
+    the #1336 decision and `test_the_arm_and_the_shadow_are_exclusive` pins it;
+    a different recall with the slot disabled still reaches the shadow seam."""
     monkeypatch.setattr(vault, "RECALL_RERANKER", "djev")
     out = _one_recall()
     assert out["documents"], "the recall still answered"
@@ -225,14 +224,29 @@ def test_a_recall_ranked_by_djev_makes_no_shadow_rerank_call(seam_calls, monkeyp
 
 
 def test_a_recall_ranked_by_qmd_makes_exactly_one_shadow_rerank_call(seam_calls, monkeypatch):
-    """Clause 4, second half. The seam's one live window is the kill switch
-    pulled to `qmd` with the engine still answering — a ranker rollback, when a
-    djev's-order-beside-fusion's-order row is exactly the observation worth
-    having. Exactly one, above the slice, so the row holds the whole pool."""
+    """Clause 4, second half. An explicit qmd ranking reaches the shadow hook
+    exactly once, above the slice, so the row holds the whole pool. This is one
+    firing route; the disabled-slot route is pinned separately below."""
     monkeypatch.setattr(vault, "RECALL_RERANKER", "qmd")
     out = _one_recall()
     assert [c.get("seam") for c in seam_calls] == ["rerank"]
     assert out["documents"]
+
+
+def test_a_recall_with_djev_configured_but_slot_disabled_makes_shadow_call(
+        seam_calls, monkeypatch):
+    """The normal no-parameter route reaches the seam when the slot is off.
+
+    `RECALL_RERANKER` still says djev, but `recall_reranker()` returns qmd when
+    `djev.enabled()` is false and the dispatch's `reranker` parameter remains
+    None. The shadow call is therefore expected even without a kill-switch edit.
+    """
+    monkeypatch.setattr(vault, "RECALL_RERANKER", "djev")
+    monkeypatch.setattr(djev, "enabled", lambda: False)
+    assert vault.recall_reranker() == "qmd"
+    out = _one_recall()
+    assert out["documents"], "the recall still answered"
+    assert [c.get("seam") for c in seam_calls] == ["rerank"]
 
 
 def test_the_shadow_row_holds_the_pool_not_the_slice(seam_calls, monkeypatch):
