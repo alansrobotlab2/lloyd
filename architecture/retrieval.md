@@ -1,7 +1,7 @@
 ---
 title: Vault recall — the retrieval pipeline and what was measured
 status: implemented
-date: 2026-11-21
+date: 2026-12-22
 ---
 
 # Vault recall — the retrieval pipeline and what was measured
@@ -365,9 +365,10 @@ The same production configuration scores doc_hit ~0.52 on the old 87-query set
 and ~0.69 on the repaired 81: most of the "misses" were labels that named the
 wrong file. Absolute numbers re-base at the repair (`scripts/eval_trend_stats.py`
 says so); paired comparisons made before it are still valid, just less powerful,
-because a broken label misses in every arm. The set is **86** queries since
+because a broken label misses in every arm. The set is **88** queries since
 2026-11-10 restored five `lloyd-architecture` queries (81 → 86, another re-base
-point, §4), and `tests/test_eval_corpus_guard.py` re-counts the file against its own
+point, §4) and #4551's `63914918c` re-based the counterfactual instrument and three
+size pins onto the 88-query corpus (86 → 88), and `tests/test_eval_corpus_guard.py` re-counts the file against its own
 `GOLD SET SIZE:` header and against that number together — a growth is allowed, but
 it has to move the header and the pin in the same change, so a silently larger set
 cannot quietly move a trend line.
@@ -450,3 +451,4 @@ cannot quietly move a trend line.
   mechanism-level doubts raised on the way (a shape that follows the engine's liveness,
   an index served past its bound) is already instrumented (`observed_ranker`) or is a
   shipped ruling rather than drift.
+- **2026-12-22** — `stale`. §5 stated the gold set as 86 queries; `eval/vault_recall_queries.yaml`'s own `GOLD SET SIZE:` header and a yaml parse both count 88 — commit `63914918c` (#4551) re-based it 86 → 88 after this doc's last review. Corrected §5 to 88 with the #4551 re-base named; the 86-query figures in §3.5/§3.7/§3.8 are dated historical measurements and stay. Every other current-tense claim spot-checked verifies true: `RECALL_DJEV_CHARS = 160`, `RECALL_RERANKER = "djev"`, `RECALL_LEX_MODE = "or"`, `RECALL_QMD_FUSION = "global"`, `RECALL_EXPAND_GRAPH = False`, `recall_djev_pool()` reading `djev.canvas_rows()` at call time, `N_RESAMPLES = 10000` at `eval/stats.py:56`, and all §6 files and named test files exist. Filed #5370 for the stale count (fixed in place here per this round's rules).
