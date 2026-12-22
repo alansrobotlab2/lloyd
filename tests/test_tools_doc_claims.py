@@ -175,7 +175,7 @@ def _section(text: str, heading: str) -> str:
     start = next((match for match in pattern.finditer(text)
                   if match.group(0) == heading), None)
     assert start is not None, f"no heading {heading!r} in {DOC.relative_to(ROOT)}"
-    next_heading = re.compile(r"^" + "#" * level + r" ", re.M)
+    next_heading = re.compile(r"^#{1," + str(level) + r"} ", re.M)
     end = next_heading.search(text, start.end())
     return text[start.end():end.start() if end else len(text)]
 
@@ -482,3 +482,28 @@ def test_the_section11_guard_claim_cannot_regress_to_the_vacuous_snapshot_claim(
         planted, "## 11. Regenerating the inventory").split())
     assert "goes red for a tenth" in section
     assert "snapshots all 49 served bridge names" in section
+
+
+def test_a_section_ends_at_a_higher_level_heading_too() -> None:
+    """`_section` stops at the next heading of the same OR a higher level.
+
+    The #5343 rewrite searched only for the same level, so `### Subagents`
+    ran past `## 10.` and `## 11.` to the end of the page (36,732 characters
+    where the subsection is 7,362), and `_check_breadth_cap` and
+    `_check_unmeasured_cost_claim` could pass on a sentence in another chapter.
+    """
+    page = ("## A\n\nintro of A\n\n### B\n\nbody of B\n\n"
+            "## C\n\nbody of C\n\n### D\n\nbody of D\n")
+    assert _section(page, "### B").strip() == "body of B"
+    chapter = _section(page, "## A")
+    assert "body of B" in chapter and "body of C" not in chapter
+    assert _section(page, "### D").strip() == "body of D"
+
+
+def test_the_subagent_section_is_only_the_subagent_section() -> None:
+    """On the real page: no `##` chapter heading inside the `###` subsection."""
+    section = _section(DOC_TEXT, SUBAGENT_HEADING)
+    assert "\n## " not in section, (
+        f"{SUBAGENT_HEADING} ran into the next chapter: the checks that read "
+        "it would then pass on text that is not about subagents")
+
