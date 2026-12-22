@@ -28,7 +28,8 @@ def _prompt(**over):
               triaged_ago="today", surface="code", check="c", evidence="e",
               acceptance="a", clauses="    1. a", spawn_cap=I.SPAWN_CAP,
               max_turns=I.DEFAULT_MAX_TURNS, reoffer="", members="",
-              human_clauses="", surface_rules="", gate_minutes=16, first_gate_by=23)
+              human_clauses="", surface_rules="", gate_minutes=16, turn_minutes=59,
+              gate_fit="the first `automod_gate` by minute 23.")
     kw.update(over)
     return I.PROMPT.format(**kw)
 
@@ -150,7 +151,8 @@ def test_the_prompt_carries_the_turns_it_actually_has():
 
 
 def test_the_pacing_block_names_the_three_marks():
-    text = " ".join(_prompt(gate_minutes=17, first_gate_by=22).split())
+    text = " ".join(_prompt(gate_minutes=17, turn_minutes=59,
+                            gate_fit=I.gate_fit_sentence(59, 20.6, 22)).split())
     assert "automod_start` by iteration 6" in text
     assert "iteration 25" in text
     # The third mark is measured now, not written down: "minute 30" and "after
@@ -158,6 +160,118 @@ def test_the_pacing_block_names_the_three_marks():
     assert "A full gate takes about 17 minutes now (measured)" in text
     assert "the first `automod_gate` by minute 22" in text
     assert "minute 30" not in text and "minute 40" not in text
+
+
+def test_the_pacing_block_states_the_turn_beside_the_gate_it_must_fit():
+    """#5362 clause 2: a round can only decide whether one gate fits when the
+    block hands it both numbers.
+
+    57 of the 58 `failed` autocode runs in the window ending 2026-12-21 died in
+    `automod_gate_wait` with `automod_land` never called, and 11 of the 12
+    sampled sessions had the gate wait as their last call. Each had been told,
+    two lines apart, that a full gate takes about 51 minutes and that the first
+    one is due by minute 10 — inside a turn of 59 minutes, a figure the block
+    never stated. A round cannot subtract what it is not told.
+    """
+    import pathlib
+
+    import yaml
+    from workers.sources import _common as C
+
+    marks = I._pacing_marks()
+    # Derived from the shipped cap and the pool margin, NOT from the
+    # implementation's own expression, which would restate it and stay green on
+    # a wrong number. It also survives the human raise #5363 owes: at 7200 this
+    # reads 119, not a hard-coded 59.
+    shipped = yaml.safe_load((pathlib.Path(__file__).resolve().parents[1]
+                             / "config.yaml").read_text())
+    cap = shipped["workers"]["sources"][I.NAME]["max_duration_seconds"]
+    assert marks["turn_minutes"] == round(
+        (cap - C.POOL_TIMEOUT_MARGIN_SECONDS) / 60.0), marks
+    assert marks["turn_minutes"] < round(cap / 60.0), \
+        "the block's wall clock is this source's own turn, not the pool's cap"
+    text = " ".join(_prompt(gate_minutes=51, turn_minutes=59,
+                            gate_fit=I.gate_fit_sentence(59, 67.2, 10)).split())
+    assert "a 59-minute wall clock" in text
+    assert "A full gate takes about 51 minutes now (measured)" in text
+
+
+def test_a_gate_that_cannot_finish_inside_the_turn_is_said_so_not_planned():
+    """#5362 clause 3: when the clamp has to fire, the block says the gate does
+    not fit instead of quoting the floor as a plan.
+
+    `first_gate_by` == 10 is not advice; it is the arithmetic having run out.
+    Presenting it as a mark is what sent 57 rounds to open a 40-to-67-minute
+    gate at minute 10 of a 59-minute turn and be cancelled mid-wait — the
+    instruction was obeyed, so nothing looked wrong until the run row said
+    `backend cancel accepted`.
+    """
+    marks = {"gate_minutes": 40, "first_gate_by": 10, "turn_minutes": 59}
+    fit = I.gate_fit_sentence(59, 40.0, 10)
+    assert "does NOT fit" in fit, fit
+    assert "minute 10" not in fit, f"the floor was presented as a plan: {fit}"
+    text = " ".join(_prompt(gate_minutes=marks["gate_minutes"],
+                            turn_minutes=marks["turn_minutes"], gate_fit=fit).split())
+    assert "a full gate does NOT fit in this turn" in text
+    assert "by minute 10" not in text, "minute 10 reached the round as a plan"
+    # And the predicate that chose those words is the one mark uses: no first-gate
+    # minute from the floor up leaves room for the slow gate inside the turn.
+    assert not I.gate_fits_in_turn(59, 40.0)
+    assert I.gate_fits_in_turn(119, 40.0), "a 7200 s cap fits the same gate"
+
+
+def test_the_sizing_inequality_the_turn_clock_has_to_satisfy():
+    """The arithmetic behind the cap the item asks for, stated as a predicate so
+    it can be checked against any cap, including one a round may not set.
+
+    A cap of `C` leaves the turn `(C - POOL_TIMEOUT_MARGIN_SECONDS)/60` minutes.
+    The first gate must sit at or after `FIRST_GATE_FLOOR_MINUTES` and leave room
+    for the slowest gate at `SLOW_GATE_MULTIPLIER`, the re-gate and the report
+    (`GATE_PLAN_MARGIN_MINUTES`). The figure below is the p90 full gate measured
+    2026-12-21 over the last 20 full gates: 4031.5 s (median 3084.7 s), so the
+    bound is 10 + 1.5 x 67.2 + 5 = 115.8 minutes, which a 3600 s cap (59 min)
+    fails and a 7200 s cap (119 min) satisfies. That raise is what #5362 clause 1
+    asks for, and `workers.sources.autocode.max_duration_seconds` is fenced from
+    a round — see the fence node below — so it is a human edit.
+    """
+    from workers.sources import _common as C
+
+    p90_full_gate_s = 4031.5
+    for cap_s, fits in ((3600, False), (7200, True)):
+        turn_minutes = (cap_s - C.POOL_TIMEOUT_MARGIN_SECONDS) / 60.0
+        assert I.gate_fits_in_turn(turn_minutes, p90_full_gate_s / 60.0) is fits, \
+            f"a {cap_s} s turn ({turn_minutes:.1f} min) vs a {p90_full_gate_s} s gate"
+
+
+def test_the_turn_clock_this_item_needs_is_fenced_from_a_round():
+    """The seam #5362 clause 1 cannot cross, pinned rather than asserted in
+    prose: `check_scope` judges `config.yaml` with `config_value_change`, and
+    that predicate refuses this key for the loop's own three sources.
+
+    Measured, not inferred: `_config_denied_prefix` fires for
+    `workers.sources.<loop source>` blocks and their control leaves
+    (`CONFIG_LOOP_SOURCE_LEAVES`), whose stated reason is that how long the
+    loop's own rounds run is a human control — the config half of what
+    `PROTECTED_GLOBS` is for code. A round that lengthened its own clock could
+    simply stop being cut short, which is the thing the fence is for.
+    """
+    from scripts.automod import spec
+
+    before = ("workers:\n  enabled: true\n  sources:\n    autocode:\n"
+              "      max_duration_seconds: 3600\n")
+    after = before.replace("3600", "7200")
+    ok, reason, paths = spec.config_value_change(before, after)
+    assert not ok, "the fence moved: a round may now lengthen its own turn"
+    assert paths == ["workers.sources.autocode.max_duration_seconds"], paths
+    assert "denied key" in reason, reason
+    assert "autocode" in spec.CONFIG_LOOP_SOURCES
+    assert "max_duration_seconds" in spec.CONFIG_LOOP_SOURCE_LEAVES
+    # A sibling source outside the loop's three is not fenced, which is why the
+    # raise belongs to this key alone and not to every worker. `autoresearch` is
+    # the sibling `tests/test_automod_spec.py` already pins as fence-OK.
+    ok, _, paths = spec.config_value_change(
+        before.replace("autocode:", "autoresearch:"), after.replace("autocode:", "autoresearch:"))
+    assert ok, paths
 
 
 def test_the_gate_mark_is_measured_off_the_ledger(tmp_path, monkeypatch):
@@ -171,7 +285,9 @@ def test_the_gate_mark_is_measured_off_the_ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "LEDGER_PATH", ledger)
     monkeypatch.setattr(C, "turn_timeout_for", lambda source, default=3600.0: 3540.0)
     assert B.gate_duration_stats(ledger) == {"n": 0}
-    assert I._pacing_marks() == {"gate_minutes": I.DEFAULT_GATE_MINUTES, "first_gate_by": 30}
+    assert I._pacing_marks() == {
+        "gate_minutes": I.DEFAULT_GATE_MINUTES, "first_gate_by": 30, "turn_minutes": 59,
+        "gate_fit": "the first `automod_gate` by minute 30."}
 
     def gate(rid, t0, seconds, *, tests="5830 passed", review=True):
         rows = [("preflight", 0.2, "3 file(s) in scope"), ("tests", seconds * 0.55, tests)]
@@ -194,15 +310,35 @@ def test_the_gate_mark_is_measured_off_the_ledger(tmp_path, monkeypatch):
     stats = B.gate_duration_stats(ledger)
     assert stats["n"] == 20 and 955 <= stats["median_s"] <= 985 and stats["p90_s"] >= 1200
     marks = I._pacing_marks()
-    assert marks == {"gate_minutes": 16, "first_gate_by": 23}, marks
-    # Faster gates move the mark later, never past the old advice; slower ones
-    # move it earlier, never below ten.
+    assert marks == {"gate_minutes": 16, "first_gate_by": 23, "turn_minutes": 59,
+                     "gate_fit": "the first `automod_gate` by minute 23."}, marks
+    # Faster gates move the mark later, never past the old advice. Slower ones
+    # no longer buy a minute: past the point where the floor plus the slow gate
+    # plus the margin runs past the turn, the block says the gate does not fit.
     for n in range(20):
         gate(f"SM_fast{n}", 3_000_000 + n * 5000, 300)
-    assert I._pacing_marks() == {"gate_minutes": 5, "first_gate_by": 30}
+    assert I._pacing_marks() == {"gate_minutes": 5, "first_gate_by": 30,
+                                 "turn_minutes": 59,
+                                 "gate_fit": "the first `automod_gate` by minute 30."}
     for n in range(20):
         gate(f"SM_slow{n}", 4_000_000 + n * 5000, 2400)
-    assert I._pacing_marks()["first_gate_by"] == 10
+    marks = I._pacing_marks()
+    # A 2400 s p90 gate against the same 59-minute turn: the clamp fires, and the
+    # mark that used to be handed to the round as "minute 10" is now the sentence
+    # saying there is no minute that fits. #5362.
+    assert marks["first_gate_by"] == I.FIRST_GATE_FLOOR_MINUTES, marks
+    # The predicate is about the SLOW gate, so it is handed p90 — read fresh off
+    # the ledger AFTER the 2400 s injections. The `stats` bound above is the
+    # 995 s case, and a slow gate measured against a median-era p90 fits, which
+    # is exactly the wrong answer.
+    slow_stats = B.gate_duration_stats(ledger)
+    assert slow_stats["p90_s"] >= 2300, slow_stats
+    assert not I.gate_fits_in_turn(marks["turn_minutes"], slow_stats["p90_s"] / 60.0), marks
+    assert "does NOT fit" in marks["gate_fit"], marks
+    assert "minute 10" not in marks["gate_fit"], marks
+    assert "by minute 10" not in " ".join(_prompt(
+        gate_minutes=marks["gate_minutes"], turn_minutes=marks["turn_minutes"],
+        gate_fit=marks["gate_fit"]).split()), marks
 
 
 def test_pacing_says_gate_late_rather_than_not_at_all_and_never_the_whole_suite():

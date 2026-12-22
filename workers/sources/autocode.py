@@ -185,10 +185,10 @@ sizes, git shas and grep results in it are current: read them, do not re-derive
 them. Re-measure only the acceptance check: confirm it fails before you start
 and passes when you finish. Absence greps: `git grep`, not `grep -r`.
 
-**Pacing.** You have {max_turns} iterations and a wall clock. A full gate
-takes about {gate_minutes} minutes now (measured), so: `automod_start` by
-iteration 6; the failing test by iteration 25; the first
-`automod_gate` by minute {first_gate_by}. Run the tests you changed, never the
+**Pacing.** You have {max_turns} iterations and a {turn_minutes}-minute wall
+clock. A full gate takes about {gate_minutes} minutes now (measured), so:
+`automod_start` by iteration 6; the failing test by iteration 25; {gate_fit}
+Run the tests you changed, never the
 whole suite — the gate runs it — **from your worktree, never from `~/lloyd`**:
 that tree is the running system, and on 2026-09-22 a suite run there deleted
 it. The suite refuses to start there now. A failure that looks pre-existing is
@@ -410,9 +410,50 @@ def _review_note(events: list[dict], round_id: str | None) -> dict | None:
 # fresh install, a test. Today's real figure, rounded.
 DEFAULT_GATE_MINUTES = 15
 
+#: The pacing arithmetic, named because the block now has to say out loud when
+#: it fails. On 2026-12-21 the last 20 full gates measured a median of 3084.7 s
+#: and a p90 of 4031.5 s against a 3540 s turn (`max_duration_seconds` 3600
+#: less `POOL_TIMEOUT_MARGIN_SECONDS`), so `first` came out negative, the clamp
+#: sent it to the floor, and every round read "the first `automod_gate` by
+#: minute 10" beside "a full gate takes about 51 minutes" inside a 59-minute
+#: turn. 57 of the 58 autocode failures in that week's window were that
+#: instruction obeyed: the turn died in `automod_gate_wait`, `automod_land`
+#: never called.
+FIRST_GATE_FLOOR_MINUTES = 10
+FIRST_GATE_CEILING_MINUTES = 30
+SLOW_GATE_MULTIPLIER = 1.5
+GATE_PLAN_MARGIN_MINUTES = 5
+
+
+def gate_fits_in_turn(turn_minutes: float, slow_minutes: float) -> bool:
+    """Whether ANY admissible first-gate minute leaves the turn room to see the
+    SLOWEST measured gate through, plus a review refusal's re-gate and the
+    landing call and report (`GATE_PLAN_MARGIN_MINUTES`).
+
+    This is the condition a minute mark is a plan under. When it is False there
+    is no honest minute to give a round, which is what #5362 is about: the
+    floor is not an early plan, it is the arithmetic running out.
+    """
+    return (FIRST_GATE_FLOOR_MINUTES + SLOW_GATE_MULTIPLIER * slow_minutes
+            + GATE_PLAN_MARGIN_MINUTES) <= turn_minutes
+
+
+def gate_fit_sentence(turn_minutes: int, slow_minutes: float, first_gate_by: int) -> str:
+    """The pacing block's third mark: the minute if one fits, the truth if none
+    does. Composed from the same figures `_pacing_marks()` clamps, so the number
+    a round is told and the verdict on whether it fits cannot disagree.
+    """
+    if gate_fits_in_turn(turn_minutes, slow_minutes):
+        return f"the first `automod_gate` by minute {first_gate_by}."
+    return (f"a full gate does NOT fit in this turn — the slowest measured gate "
+            f"needs about {round(slow_minutes)} minutes of the {turn_minutes} "
+            f"minutes this turn has, so commit and open `automod_gate` as early "
+            f"as you can instead of at a planned minute.")
+
 
 def _pacing_marks() -> dict:
-    """`{gate_minutes, first_gate_by}` for the prompt's pacing block, measured.
+    """`{gate_minutes, first_gate_by, turn_minutes, gate_fit}` for the prompt's
+    pacing block, measured.
 
     The block used to say "the first `automod_gate` by minute 30; after minute
     40 start nothing you cannot gate", written while a gate took five to
@@ -424,6 +465,13 @@ def _pacing_marks() -> dict:
     re-gate that follows it (changed test files only, about half a gate), plus
     the landing call and the report. Clamped to [10, 30]: earlier than ten is
     not a plan, and later than thirty was the old advice.
+
+    The clamp is now reported rather than obeyed silently. `turn_minutes` is
+    this source's own wall clock, so a round can do the subtraction itself, and
+    `gate_fit` says plainly when no first-gate minute leaves room for the
+    measured slow gate — the case a 3600 s cap against a 4031.5 s p90 gate puts
+    every round in. A figure the round cannot obey is worse than no figure: it
+    reads as advice, and the round follows it into its own cancel.
     """
     from scripts.automod import backlog as B, state as S
     from workers.sources import _common as C
@@ -436,9 +484,13 @@ def _pacing_marks() -> dict:
         typical, slow = stats["median_s"] / 60.0, stats["p90_s"] / 60.0
     else:
         typical = slow = float(DEFAULT_GATE_MINUTES)
-    first = int(turn_minutes - 1.5 * slow - 5)
+    first = int(turn_minutes - SLOW_GATE_MULTIPLIER * slow - GATE_PLAN_MARGIN_MINUTES)
+    mark = max(FIRST_GATE_FLOOR_MINUTES, min(FIRST_GATE_CEILING_MINUTES, first))
+    turn_whole = round(turn_minutes)
     return {"gate_minutes": max(1, round(typical)),
-            "first_gate_by": max(10, min(30, first))}
+            "first_gate_by": mark,
+            "turn_minutes": turn_whole,
+            "gate_fit": gate_fit_sentence(turn_whole, slow, mark)}
 
 
 def _landing_seen(round_id: str | None, events: list[dict]) -> bool:
