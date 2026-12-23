@@ -100,12 +100,18 @@ open.
 
 ## How it was fired, and what the clock cost
 
-Wall time measured 1266 s of exclusive primary engine (the figure below is the launcher's own).
+Wall time measured 1266 s of exclusive primary engine. The composite below is a transcription
+assembled from #5283's preserved findings after the 2026-12-22 tmpfs reboot destroyed the
+original witnesses; corroborated by them: 1266 s, the acquire stamp, two segments.
 
 An `flock` launcher held the exclusive primary engine lock —
 `~/.local/state/lloyd-automod/primary.lock` — from the acquire stamp to the driver's exit, and
-`--resume` carried the streamed trials across the two segments. The launcher's own line, quoted:
+`--resume` carried the streamed trials across the two segments. No launcher printed the
+composite below; it is a transcription assembled from #5283's findings, whose committed text
+preserves the 131-byte witness verbatim:
 `WALL_SECONDS=1266  (lock acquired 2026-12-17T18:45:30Z, driver stopped 2026-12-17T18:57:00Z; segment 1 streamed 7 trials in its own lock hold before a harness Bash ceiling killed the launcher, segment 2 resumed and streamed 5 more, and the 12 recorded trials were re-scored once with --rescore. 12 of the 24 booked trials were fired.)`
+The 7+5 per-segment split is observed-live-only — seen in the round's own narration, not
+recoverable from any committed byte.
 
 At roughly 100 s mean per trial and `--max-parallel 2`, the 24 booked trials are ~20 min of
 exclusive primary, the same order as the Dec-16 firing of the full 22-task suite. **This is a
