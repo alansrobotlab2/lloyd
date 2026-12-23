@@ -994,3 +994,57 @@ def test_the_report_names_the_item_when_there_is_one_and_the_session_when_there_
     label = owners["memory/b.md"]
     assert "session 20261214_020627_autonomy_9e20" in label, label
     assert "item None" not in " ".join(owners.values()), owners
+
+
+def test_handback_names_ledger_and_runnable_terminal_outcome_query(monkeypatch, tmp_path):
+    """#5287 clause 3: execute the exact command, not just its substring text."""
+    scratch = tmp_path / "state"
+    monkeypatch.setattr(S, "STATE_DIR", scratch)
+    monkeypatch.setattr(S, "LEDGER_PATH", scratch / "promotions.jsonl")
+    monkeypatch.setattr(S, "VAULT_LAND_DIR", scratch / "vault_lands")
+    _live_marker(5287, monkeypatch)
+    S.append_event({"event": "vault_land", "ok": False, "item_id": 5287,
+                    "session_id": "s4763", "paths": ["backlog/4763-item.md"],
+                    "reverted": ["backlog/4763-item.md"],
+                    "review_reason": "code agreement refused the land"})
+    out = _answer(5287)
+    said = _said(out, "next")
+    assert "~/.local/state/lloyd-automod/promotions.jsonl" in said, said
+    command = re.search(r"run `(.+)`", said).group(1)
+    completed = subprocess.run(command, shell=True, text=True, capture_output=True,
+                               env={"LLOYD_AUTOMOD_STATE": str(S.STATE_DIR),
+                                    "PATH": os.environ["PATH"]})
+    assert completed.returncode == 0, completed.stderr
+    verdict = json.loads(completed.stdout)
+    assert verdict["status"] == "refused", verdict
+    assert verdict["reverted"] == ["backlog/4763-item.md"], verdict
+    assert verdict["review_reason"] == "code agreement refused the land", verdict
+
+
+def test_terminal_refusal_clears_marker_and_allows_fresh_land(monkeypatch):
+    """#5287 clause 4: terminal rows clear the marker; a live marker still refuses."""
+    live = _live_marker(5287, monkeypatch)
+    assert S.vault_land_in_progress(item_id=5287) == live
+    with pytest.raises(V.VaultRoundError, match="already in flight"):
+        V.land(["backlog/4763-item.md"], "second", item_id=5287)
+
+    S.clear_vault_land_marker(item_id=5287)
+
+    def refuse(paths, message, **kw):
+        raise V.VaultRoundError("code agreement refused the land")
+
+    monkeypatch.setattr(V, "_land", refuse)
+    with pytest.raises(V.VaultRoundError, match="code agreement refused"):
+        V.land(["backlog/4763-item.md"], "refused", item_id=5287)
+    assert S.read_vault_land_marker(item_id=5287) is None, \
+        "the land finally block must clear the terminal refusal marker"
+
+    S.append_event({"event": "vault_land", "ok": False, "item_id": 5287,
+                    "paths": ["backlog/4763-item.md"],
+                    "reverted": ["backlog/4763-item.md"],
+                    "review_reason": "code agreement refused the land"})
+    out = S.vault_land_outcome(item_id=5287, paths=["backlog/4763-item.md"])
+    assert out["status"] == "refused" and out["reverted"] == ["backlog/4763-item.md"], out
+    assert out["review_reason"] == "code agreement refused the land", out
+    monkeypatch.setattr(V, "_land", lambda paths, message, **kw: {"ok": True})
+    assert V.land(["backlog/4763-item.md"], "fresh", item_id=5287) == {"ok": True}

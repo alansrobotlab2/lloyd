@@ -310,9 +310,9 @@ def _handback_answer(S, *, paths, item_id, session_id, waited_s) -> dict:
 
     keep_waiting = (
         "Do not call automod_vault_land again for these paths: the in-flight land "
-        "commits them exactly once, and a second call now is refused. Read the "
-        "outcome from git, not from a retry — `git -C ~/obsidian log -1 -- <path>`. "
-        "And do not report the item as landed from this answer: the row is the record.")
+        "commits them exactly once, and a second call now is refused. Read the terminal "
+        + _vault_land_outcome_handback(rec, item_id, session_id, paths)
+        + " And do not report the item as landed from this answer: the row is the record.")
     if status == "marker_process_gone":
         no_commit = (
             f"no vault commit has happened yet, and none is coming from the attempt you "
@@ -1257,3 +1257,31 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     except Exception as exc:
         logger.exception("automod tool %s failed", name)
         return text_result(_err(f"{type(exc).__name__}: {exc}"))
+
+
+def _vault_land_outcome_handback(rec, item_id, session_id, paths):
+    """A shell-runnable #5287 query for the handed-back land's terminal verdict.
+
+    Serialize the whole Python program with ``shlex.quote``: interpolating ``repr``
+    values into a single-quoted ``-c`` argument would terminate the shell quote. The
+    program prints only JSON so a later run can parse the terminal verdict directly.
+    """
+    import shlex
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    item_id = rec.get("item_id", item_id)
+    session_id = rec.get("session_id") or session_id
+    paths = list(rec.get("paths") or paths)
+    program = (
+        "import json; from scripts.automod import state as S; "
+        "print(json.dumps(S.vault_land_outcome("
+        f"item_id={item_id!r}, session_id={session_id!r}, paths={paths!r})))"
+    )
+    command = (f"cd {shlex.quote(str(root))} && {shlex.quote(sys.executable)} "
+               f"-c {shlex.quote(program)}")
+    return (
+        "verdict in `~/.local/state/lloyd-automod/promotions.jsonl`; run `"
+        + command + "`."
+    )

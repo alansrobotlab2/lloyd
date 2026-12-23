@@ -451,3 +451,39 @@ def test_recover_clears_broken_through_the_ledgered_route(isolated_state, monkey
                  for p in (root / d).rglob("*.py")
                  if "BROKEN_PATH.unlink" in p.read_text(encoding="utf-8")]
     assert unlinkers == ["scripts/automod/state.py"], unlinkers
+
+
+def test_vault_land_outcome_returns_terminal_commit_and_refusal_rows(isolated_state):
+    """#5287 clauses 1 and 2: a later run reads the durable row, not an empty git log."""
+    paths = ["skills/example/run-log.md"]
+    S.append_event({"event": "vault_land", "ok": True, "item_id": 5287,
+                    "session_id": "old", "paths": paths, "commit": SHA_A})
+    out = S.vault_land_outcome(item_id=5287, paths=paths)
+    assert out["status"] == "committed" and out["commit"] == SHA_A, out
+
+    S.append_event({"event": "vault_land", "ok": False, "item_id": 5287,
+                    "session_id": "new", "paths": paths,
+                    "reverted": paths, "review_reason": "code agreement refused the land"})
+    out = S.vault_land_outcome(item_id=5287, paths=paths)
+    assert out["status"] == "refused" and out["ok"] is False, out
+    assert out["reverted"] == paths and out["review_reason"] == "code agreement refused the land", out
+    assert out["session_id"] == "new", "the newest matching terminal row must win"
+    assert S.vault_land_outcome(item_id=5287, paths=["other.md"])["status"] == "not_found"
+
+
+def test_vault_land_outcome_reads_session_keyed_land(isolated_state):
+    """An item-less land is queried by session, matching its marker key."""
+    S.append_event({"event": "vault_land", "ok": True, "item_id": None,
+                    "session_id": "20261216_190012_933cad", "paths": ["memory/a.md"],
+                    "commit": SHA_B})
+    out = S.vault_land_outcome(session_id="20261216_190012_933cad", paths=["memory/a.md"])
+    assert out["status"] == "committed" and out["commit"] == SHA_B, out
+
+
+def test_vault_land_outcome_reports_in_progress_with_a_live_marker(isolated_state, monkeypatch):
+    """A live marker and no matching terminal row means in_progress, never a refusal."""
+    monkeypatch.setattr(S, "_vault_land_marker_live", lambda rec: True)
+    S.write_vault_land_marker(item_id=5287, session_id="live", paths=["memory/live.md"])
+    out = S.vault_land_outcome(item_id=5287, paths=["memory/live.md"])
+    assert out["status"] == "in_progress" and out["commit"] is None, out
+    assert out["marker"]["item_id"] == 5287, out

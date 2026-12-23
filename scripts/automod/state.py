@@ -2111,3 +2111,52 @@ def vault_land_in_flight_text(rec: dict, stats: dict | None = None) -> str:
     return head + ("A land can outlast the tool-call ceiling, so a timed-out call is "
                    f"usually this one, still running. {vault_land_duration_note(st)}; its "
                    "live marker is what proves it is running, and this land has one.")
+
+
+def vault_land_outcome(*, item_id=None, session_id: str | None = None,
+                       paths: list[str] | None = None,
+                       ledger: Path | None = None) -> dict:
+    """The durable answer to ``automod_vault_land`` for one item/session and path set.
+
+    #5287: the marker answers only while its process lives. Once the land returns, its
+    terminal row in ``promotions.jsonl`` is the durable record. Match the newest row for
+    the same item (or, when no item was supplied, session) whose requested ``paths`` are
+    exactly this request's paths. A successful row answers ``committed`` with its commit;
+    a refusal answers ``refused`` and keeps ``reverted`` and ``review_reason`` visible.
+    With a live marker and no terminal row the answer is ``in_progress``. Empty git log
+    output is never treated as a verdict: before the row is written, both a running land
+    and a land that has not reached its commit look identical there.
+    """
+    wanted = list(paths or [])
+    live_marker = vault_land_in_progress(item_id=item_id, session_id=session_id)
+    rows = [row for row in ledger_rows(ledger or LEDGER_PATH)
+            if row.get("event") == "vault_land"
+            and row.get("paths") == wanted
+            and ((item_id is not None
+                  and str(row.get("item_id") or "") == str(item_id))
+                 or (item_id is None and session_id
+                     and str(row.get("session_id") or "") == str(session_id)))]
+    if rows:
+        row = dict(rows[-1])
+        committed = row.get("ok") is True and bool(row.get("commit"))
+        return {
+            "status": "committed" if committed else "refused",
+            "ok": row.get("ok"),
+            "commit": row.get("commit"),
+            "item_id": row.get("item_id"),
+            "session_id": row.get("session_id"),
+            "paths": row.get("paths"),
+            "reverted": row.get("reverted", []),
+            "review_reason": row.get("review_reason"),
+            "recorded_at": row.get("created_at") or row.get("ts"),
+            "row": row,
+        }
+    return {
+        "status": "in_progress" if live_marker is not None else "not_found",
+        "commit": None,
+        "marker": live_marker,
+        "item_id": item_id,
+        "session_id": session_id,
+        "paths": wanted,
+        "ledger": str(ledger or LEDGER_PATH),
+    }
