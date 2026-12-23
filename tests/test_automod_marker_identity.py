@@ -35,6 +35,7 @@ import time
 
 import pytest
 
+from scripts.automod import round as R
 from scripts.automod import state as S
 
 RID = "SM_20261108_060009"
@@ -438,3 +439,48 @@ def test_the_marker_writers_still_write_the_same_keys(env):
     assert gate["pid"] == me and gate["by"] == "run_gate"
     assert gate["head"] == "a" * 40
     assert S.gate_in_progress(RID) is None
+
+
+def test_the_detached_gate_keeps_the_live_interpreter_and_cwd(monkeypatch, tmp_path):
+    """Candidate provenance never moves process launch into the worktree.
+
+    #4729 changes which Python module constructs `Gate`, not the interpreter or
+    process cwd. A worktree has no `.venvs`, while state and landing remain
+    live-root concerns; moving either would break every detached gate.
+    """
+    rid = "SM_spawn_identity"
+    live_root = tmp_path / "live"
+    live_root.mkdir()
+    monkeypatch.setattr(R, "LIVE_ROOT", live_root)
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    rounds = tmp_path / "rounds" / rid
+    rounds.mkdir(parents=True)
+    (rounds / "run_spec.yaml").write_text(
+        "code:\n  base_commit: " + "b" * 40 + "\n", encoding="utf-8")
+    monkeypatch.setattr(S, "ROUNDS_DIR", tmp_path / "rounds")
+    monkeypatch.setattr(S, "gate_in_progress", lambda rid: None)
+    monkeypatch.setattr(S, "land_in_progress", lambda rid: None)
+    monkeypatch.setattr(S, "write_gate_marker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(R, "_spec_base", lambda rid: "b" * 40)
+    monkeypatch.setattr(R, "predating_regate_skip", lambda *args, **kwargs: None)
+    monkeypatch.setattr(R.W, "worktree_path", lambda rid: worktree)
+    monkeypatch.setattr(R.W, "head", lambda path: "h" * 40)
+    monkeypatch.setattr(R.W, "changed_paths", lambda *args: [])
+    spawned = {}
+
+    def spawn(argv, log, *, cwd):
+        spawned.update(argv=argv, log=log, cwd=cwd)
+        return 12345
+
+    monkeypatch.setattr(S, "spawn_detached", spawn)
+
+    result = R.gate_detached(rid, by="test")
+
+    assert result["pid"] == 12345
+    assert [str(part) for part in spawned["argv"]] == [
+        str(live_root / ".venvs" / "lloyd" / "bin" / "python"),
+        "-m", "scripts.automod.round", "gate", rid,
+    ]
+    assert spawned["cwd"] == live_root
+    assert spawned["log"] == rounds / "gate.log"

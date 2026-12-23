@@ -63,13 +63,24 @@ def test_run_gate_persists_a_base_the_preflight_rebased_onto(scratch, monkeypatc
     rid, old = out["round_id"], out["base"]
     new_base = "f" * 40
 
-    class Stub:
-        def __init__(self, *a, **k): pass
-        def run(self):
-            return type("Rep", (), {"ok": True, "base": new_base, "head": "e" * 40,
-                                    "to_dict": lambda s: {"ok": True, "base": new_base,
-                                                          "head": "e" * 40, "rungs": []}})()
-    monkeypatch.setattr(R.G, "Gate", Stub)
+    import builtins
+
+    candidate = Path(out["worktree"]) / "scripts" / "automod" / "gate.py"
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    candidate.write_text(
+        "import builtins\n\n"
+        "class Gate:\n"
+        "    def __init__(self, *args, **kwargs):\n"
+        "        pass\n"
+        "    def run(self):\n"
+        "        return builtins._SHARED_TREE_REPORT()\n",
+        encoding="utf-8")
+    report = type("Rep", (), {
+        "ok": True, "base": new_base, "head": "e" * 40,
+        "to_dict": lambda self: {"ok": True, "base": new_base,
+                                 "head": "e" * 40, "rungs": []},
+    })()
+    monkeypatch.setattr(builtins, "_SHARED_TREE_REPORT", lambda: report, raising=False)
     try:
         rep = R.run_gate(rid)
         assert rep["base"] == new_base

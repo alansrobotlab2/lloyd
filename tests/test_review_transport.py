@@ -118,20 +118,26 @@ class _Report:
 
 
 def _arm_run_gate(monkeypatch, tmp_path, *, run):
-    wt = tmp_path / "wt"; wt.mkdir()
+    import builtins
+
+    wt = tmp_path / "wt"
+    (wt / "scripts" / "automod").mkdir(parents=True)
+    # The candidate is deliberately loaded by file path. A builtins callback is
+    # the smallest dependency-free seam for this test double.
+    (wt / "scripts" / "automod" / "gate.py").write_text(
+        "import builtins\n\n"
+        "class Gate:\n"
+        "    def __init__(self, *args, **kwargs):\n"
+        "        pass\n"
+        "    def run(self):\n"
+        "        return builtins._AUTOMOD_TEST_RUN()\n",
+        encoding="utf-8")
+    monkeypatch.setattr(builtins, "_AUTOMOD_TEST_RUN", run, raising=False)
     (S.ROUNDS_DIR / "SM_g").mkdir(parents=True)
     (S.ROUNDS_DIR / "SM_g" / "run_spec.yaml").write_text(yaml.safe_dump(
         {"code": {"base_commit": "b" * 40}, "item": {"id": 7}}))
     monkeypatch.setattr(R.W, "worktree_path", lambda rid: wt)
     monkeypatch.setattr(R.W, "head", lambda p: "h" * 40)
-
-    class FakeGate:
-        def __init__(self, *a, **k):
-            pass
-
-        def run(self):
-            return run()
-    monkeypatch.setattr(R.G, "Gate", FakeGate)
 
 
 def test_run_gate_owns_the_marker_for_its_lifetime_and_clears_it(monkeypatch, tmp_path):

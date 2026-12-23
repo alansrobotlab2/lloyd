@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import logging
 import os
@@ -18,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -333,6 +335,63 @@ def _land_after_pass(round_id: str, report: dict, *, by: str) -> None:
                     "reason": f"the gate {by} started passed at {head[:8]}; landing it at once"})
 
 
+@contextmanager
+def _worktree_gate(worktree: Path):
+    """Load the ladder from the round, while keeping live law and state (#4729).
+
+    The detached child starts with `cwd=LIVE_ROOT` so its interpreter, state,
+    and landing paths remain the live ones. That also meant the module-level
+    `gate as G` binding selected the live ladder even when the round changed
+    that file. Load only this module from the worktree and register it under
+    its package-qualified name for construction and the whole run, so lazy
+    imports also see the candidate ladder. Sibling modules such as `spec`
+    retain their live bindings: this changes the ladder being graded, never
+    rung 0's protected-path law. The candidate's `__file__`-derived `LIVE_ROOT`
+    is reset to the live checkout, and both it and the package attribute are
+    restored on exit so the gate cannot poison later imports.
+    """
+    module_path = worktree / "scripts" / "automod" / "gate.py"
+    if not module_path.is_file():
+        raise RuntimeError(f"worktree has no gate module: {module_path}")
+    digest = hashlib.sha256(module_path.read_bytes()).hexdigest()
+    name = "scripts.automod.gate"
+    module_spec = importlib.util.spec_from_file_location(name, module_path)
+    if module_spec is None or module_spec.loader is None:
+        raise RuntimeError(f"cannot load worktree gate module: {module_path}")
+    module = importlib.util.module_from_spec(module_spec)
+    import scripts.automod as automod_package
+
+    missing = object()
+    previous_module = sys.modules.get(name, missing)
+    previous_attribute = getattr(automod_package, "gate", missing)
+    sys.modules[name] = module
+    setattr(automod_package, "gate", module)
+    try:
+        # Sibling imports still come from LIVE_ROOT via sys.path. Only gate.py
+        # changes provenance; setting this after execution also pins the two
+        # live-root comparisons and the forbidden-path check to LIVE_ROOT.
+        module_spec.loader.exec_module(module)
+        module.LIVE_ROOT = LIVE_ROOT
+        provenance = {
+            "path": str(module_path),
+            "sha256": digest,
+            "live_root": str(LIVE_ROOT),
+        }
+        yield module, provenance
+    finally:
+        if previous_module is missing:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous_module
+        if previous_attribute is missing:
+            try:
+                delattr(automod_package, "gate")
+            except AttributeError:
+                pass
+        else:
+            setattr(automod_package, "gate", previous_attribute)
+
+
 def _run_gate(round_id: str, *, skip_smoke: bool = False) -> dict:
     wt = W.worktree_path(round_id)
     if not wt.exists():
@@ -349,19 +408,22 @@ def _run_gate(round_id: str, *, skip_smoke: bool = False) -> dict:
     if live and int(live.get("pid") or 0) != os.getpid():
         raise RuntimeError(f"a gate is already running for {round_id} (pid {live['pid']}, "
                            f"started {live.get('started_iso')}); wait for it")
-    g = G.Gate(round_id, wt, base, skip_smoke=skip_smoke, item_id=item_id)
-    S.write_gate_marker(round_id, pid=os.getpid(), head=W.head(wt) or "", by="run_gate")
-    try:
-        report = g.run()
-        S.write_gate_report(round_id, report.to_dict())
-        # Preflight may have rebased the round onto a moved `main`. The spec is
-        # where the NEXT gate call reads its base from, and a stale base there
-        # makes `changed_paths` sweep the human's commits into the round's diff.
-        if report.base != base:
-            S.update_run_spec_base(round_id, report.base)
-    finally:
-        S.clear_gate_marker(round_id)
-    return report.to_dict()
+    with _worktree_gate(wt) as (candidate, provenance):
+        g = candidate.Gate(round_id, wt, base, skip_smoke=skip_smoke, item_id=item_id)
+        S.write_gate_marker(round_id, pid=os.getpid(), head=W.head(wt) or "", by="run_gate")
+        try:
+            report = g.run()
+            payload = report.to_dict()
+            payload["gate_module"] = provenance
+            S.write_gate_report(round_id, payload)
+            # Preflight may have rebased the round onto a moved `main`. The spec is
+            # where the NEXT gate call reads its base from, and a stale base there
+            # makes `changed_paths` sweep the human's commits into the round's diff.
+            if report.base != base:
+                S.update_run_spec_base(round_id, report.base)
+        finally:
+            S.clear_gate_marker(round_id)
+    return payload
 
 
 def _recorded_base(branch: str) -> str | None:

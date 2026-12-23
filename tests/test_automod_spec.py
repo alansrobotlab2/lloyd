@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scripts.automod import round as R
 from scripts.automod import spec
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -210,6 +211,101 @@ def test_the_solver_route_grant_holds_in_the_interpreter_that_gates():
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines() == [
         "allowed", "allowed", "(True, 'in scope')", "False"], out.stdout
+
+
+def test_detached_argv_and_cli_route_construct_candidate_gate(monkeypatch, tmp_path):
+    """The two public gate routes share candidate provenance (#4729 clause 3).
+
+    Capture the detached spawn without starting it, then feed its module and
+    verb to the real CLI parser with the candidate runner armed. The live
+    `R.G.Gate` binding is disabled in both halves, so neither route can silently
+    fall back to the code this item replaces.
+    """
+    import builtins
+    import yaml
+
+    rid = "SM_routes"
+    live_root = tmp_path / "live"
+    live_root.mkdir()
+    worktree = tmp_path / "wt"
+    candidate = worktree / "scripts" / "automod" / "gate.py"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text(
+        "import builtins\n\n"
+        "class Gate:\n"
+        "    def __init__(self, *args, **kwargs):\n"
+        "        pass\n"
+        "    def run(self):\n"
+        "        return builtins._ROUTE_REPORT()\n",
+        encoding="utf-8")
+    rounds = tmp_path / "rounds" / rid
+    rounds.mkdir(parents=True)
+    (rounds / "run_spec.yaml").write_text(yaml.safe_dump({
+        "code": {"base_commit": "b" * 40}, "item": {"id": 4729},
+    }), encoding="utf-8")
+    report = type("Report", (), {
+        "base": "b" * 40,
+        "to_dict": lambda self: {"ok": True, "base": self.base, "rungs": []},
+    })()
+    monkeypatch.setattr(builtins, "_ROUTE_REPORT", lambda: report, raising=False)
+    monkeypatch.setattr(R, "LIVE_ROOT", live_root)
+    monkeypatch.setattr(R.G, "Gate", None)
+    monkeypatch.setattr(R.S, "ROUNDS_DIR", tmp_path / "rounds")
+    monkeypatch.setattr(R.S, "gate_in_progress", lambda rid: None)
+    monkeypatch.setattr(R.S, "land_in_progress", lambda rid: None)
+    monkeypatch.setattr(R.S, "write_gate_marker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(R.S, "clear_gate_marker", lambda rid: None)
+    monkeypatch.setattr(R, "_spec_base", lambda rid: "b" * 40)
+    monkeypatch.setattr(R, "predating_regate_skip", lambda *args, **kwargs: None)
+    monkeypatch.setattr(R.W, "worktree_path", lambda rid: worktree)
+    monkeypatch.setattr(R.W, "head", lambda path: "h" * 40)
+    monkeypatch.setattr(R.W, "changed_paths", lambda *args: [])
+    spawned = {}
+    monkeypatch.setattr(R.S, "spawn_detached",
+                        lambda argv, log, *, cwd: spawned.update(argv=argv, cwd=cwd) or 42)
+
+    started = R.gate_detached(rid, by="test")
+
+    assert started["pid"] == 42
+    assert spawned["cwd"] == live_root
+    assert spawned["argv"][:3] == [
+        live_root / ".venvs" / "lloyd" / "bin" / "python",
+        "-m", "scripts.automod.round",
+    ]
+    assert spawned["argv"][3:5] == ["gate", rid]
+
+    direct = R.main([str(part) for part in spawned["argv"][3:]])
+
+    assert direct == 0
+    persisted = json.loads((rounds / "gate.json").read_text(encoding="utf-8"))
+    assert persisted["gate_module"]["path"] == str(candidate)
+
+
+def test_worktree_gate_keeps_live_spec_for_rung_zero(monkeypatch, tmp_path):
+    """Loading the ladder must not load a candidate `spec.py` (#4729 clause 4).
+
+    The candidate file can carry a sentinel `spec`, but rung 0's scope and drill
+    decisions must still resolve through the live module. This pins the boundary
+    directly at the context manager, without running the expensive ladder.
+    """
+    worktree = tmp_path / "wt"
+    candidate = worktree / "scripts" / "automod" / "gate.py"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text(
+        "from scripts.automod import spec\n"
+        "class Gate:\n"
+        "    SPEC_MODULE = spec\n",
+        encoding="utf-8")
+
+    with R._worktree_gate(worktree) as (module, provenance):
+        assert module.Gate.SPEC_MODULE is spec
+        assert module.LIVE_ROOT == R.LIVE_ROOT
+        assert provenance["live_root"] == str(R.LIVE_ROOT)
+
+    ok, reason, buckets = spec.check_scope(["scripts/automod/spec.py"])
+    assert ok is True and reason == "in scope"
+    assert buckets["protected"] == ["scripts/automod/spec.py"]
+    assert spec.requires_drill(["scripts/automod/spec.py"]) is True
 
 
 # ---------------------------------------------------------------------------
