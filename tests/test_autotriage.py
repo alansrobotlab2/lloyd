@@ -1343,8 +1343,11 @@ def _stub_created_spawn(monkeypatch, backlog_dir, verdict, name):
         assert payload["success"] is True, wrote
         assert payload["created"] is True, \
             f"a create the board folded into an existing item tests the merge door: {wrote}"
+        # A `confirmed` carries a contract: one without is refused as no verdict
+        # (`contractless_confirmation`), and this node is about the spawn, not that.
+        acceptance = "grep -n x app.py finds nothing" if verdict == "confirmed" else "none"
         return {"text": (f"VERDICT: {verdict}\nSURFACE: code\nCHECK: grep -n x app.py\n"
-                         f"EVIDENCE: e\nACCEPTANCE: none\nSPAWNED: {payload['task_id']}\n"),
+                         f"EVIDENCE: e\nACCEPTANCE: {acceptance}\nSPAWNED: {payload['task_id']}\n"),
                 "session_id": "s", "stop_reason": "stop", "num_turns": 3, "errors": []}
 
     monkeypatch.setattr(C, "run_prompt_in_session", turn)

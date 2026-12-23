@@ -1093,11 +1093,11 @@ hold_note = _hold_note
 # for a reader to notice it. The routes, named by symbol because the line numbers under
 # them move (`backlog.py`, this commit):
 #
-#   * the landing sweep's `_close_settled_items` `if close:` hold — :5285;
-#   * the member-fold in that same sweep — :5348;
-#   * `desired_statuses`' met-landing branch — :6226;
+#   * the landing sweep's `_close_settled_items` `if close:` hold — :5296;
+#   * the member-fold in that same sweep — :5359;
+#   * `desired_statuses`' met-landing branch — :6262;
 #   * `record_verdict`'s RETIRING branch, which reaches `done` on a `stale`/
-#     `already_done` triage with no landing and no sha behind it at all — :8025.
+#     `already_done` triage with no landing and no sha behind it at all — :8070.
 #
 # The first three are the met-landing routes `hand_run_pending`'s docstring enumerates
 # beside this one; the retiring branch is a fourth road, and the only thing it asks of
@@ -1112,8 +1112,8 @@ hold_note = _hold_note
 # unguarded met-landing routes (50 came through owed-check), and 296 of those 448 named
 # a step no OPEN item names today, so a widened guard would have held 296 met-landing
 # closes in one month. And a held met-landing does not rest; it goes back to work:
-# `desired_statuses` answers it `out[iid] = ("draft", …)` at :6228, reached from the
-# `hand_run_pending` call at :6226, which returns the item to the pool the dispatcher
+# `desired_statuses` answers it `out[iid] = ("draft", …)` at :6264, reached from the
+# `hand_run_pending` call at :6262, which returns the item to the pool the dispatcher
 # serves. That is what made it a capability removed, not a caution added — and it is
 # also why #3017 is not the precedent to copy: that widening followed a death measured
 # on the sweep's OWN route (#2998), while #3812 and #4008/#4009 are owed-check's route
@@ -1218,6 +1218,28 @@ def carrier_guard_note(steps: list[str], item_id: int | None) -> str:
         f"allowed again. Nothing here re-owes {who}: a person may have to close it.", 600)
 
 
+#: The outcomes that discharge an owed entry: what #3017's hand-block treats as
+#: settling one. `recheck`, `work`, `reopen` and `outside` leave the debt live.
+DISCHARGING_OUTCOMES = ("settled", "ruling", "close")
+
+
+def discharged_step_keys(fm: dict) -> set[str]:
+    """`_clause_key`s of the steps this item's own `owed_settled` list discharges.
+
+    Latest record per key wins, so a step settled and later answered `work` is live
+    again. A record needs its evidence or ruling to count: a discharge is a measurement
+    or a decision, and a bare word is neither."""
+    latest: dict[str, dict] = {}
+    for r in fm.get(SETTLED_KEY) or []:
+        if isinstance(r, dict):
+            key = _clause_key(_text(r.get("what")))
+            if key:
+                latest[key] = r
+    return {k for k, r in latest.items()
+            if r.get("outcome") in DISCHARGING_OUTCOMES
+            and (_text(r.get("evidence")) or _text(r.get("ruling")))}
+
+
 def uncarried_human_steps(fm: dict, *, path: Path | None = None,
                           boards: tuple[str, ...] | None = None) -> list[str]:
     """The human-only steps on this item that NO OTHER OPEN backlog item carries.
@@ -1247,9 +1269,19 @@ def uncarried_human_steps(fm: dict, *, path: Path | None = None,
     whatever board it sits on.
 
     `path` supplies the closing item's id for arm 2; without one arm 2 is inert and
-    the guard degrades to arm 1, never the other way round."""
+    the guard degrades to arm 1, never the other way round.
+
+    A step THIS item's owed-check already discharged (`discharged_step_keys`: its
+    latest `owed_settled` record is `settled`, `ruling` or `close`, with evidence) is
+    not a step to carry: the measurement or the decision it waited for is on record.
+    Without that, the guard refused the very close owed-check ruled after settling
+    the step, and nothing retried it — #4652, #4712, #4745, #4892, #4914, #4988 and
+    #5329 sat open on 2026-12-23 with every step settled. #3812's shape is untouched:
+    its step was never an owed entry, so nothing discharged it."""
     from scripts.automod import backlog as B
-    steps = human_steps_of(fm or {})
+    fm = fm or {}
+    done = discharged_step_keys(fm)
+    steps = [s for s in human_steps_of(fm) if _clause_key(s) not in done]
     if not steps:
         return []
     item_id = _item_id_of_path(path)
@@ -1350,6 +1382,48 @@ def close_item(path: Path, why: str, *, require_rows_discharged: bool = False,
     # False only when the file on disk turned out to be the one shape no writer
     # may dump over — front matter that will not parse — and then nothing moved.
     return B._write_item(path, fm, body)
+
+
+def retry_carrier_refused_closes(ledger: Path,
+                                 boards: tuple[str, ...] | None = None, *,
+                                 dry_run: bool = False) -> list[dict]:
+    """Retry each owed-check close the carrier guard refused, once the guard would
+    allow it.
+
+    The refusal note promises "with an open carrier on the board, closing is allowed
+    again", but nothing came back to close: on the `human_clauses` shape the `owed`
+    list is empty after the pass, so `owing_items` never offers the item again. An
+    item qualifies when its latest `owed_check` row carries a non-empty
+    `result.carrier_guard`, its `owed` list is empty (nothing left for owed-check to
+    ask), and `uncarried_human_steps` now answers empty. The close goes through
+    `close_item`, so every other refusal (a pending hand-run, unparsed front matter)
+    still applies. `boards` None is the loop's own boards (`backlog.DEFAULT_BOARDS`).
+    """
+    from scripts.automod import backlog as B
+    boards = B.DEFAULT_BOARDS if boards is None else boards
+    latest: dict[int, dict] = {}
+    for d in B._ledger_events(ledger, "owed_check", merged=True):
+        latest[int(d["item_id"])] = d
+    out: list[dict] = []
+    for item in B.open_items(boards):
+        row = latest.get(item.id)
+        res = (row or {}).get("result")
+        if not isinstance(res, dict) or not res.get("carrier_guard"):
+            continue
+        fm = B.front_matter_of(item.path)
+        if fm.get("owed"):
+            continue
+        if uncarried_human_steps(fm, path=item.path):
+            continue
+        why = (f"owed-check's close of {row.get('created_at') or '?'} "
+               f"(session {row.get('session_id') or '?'}) was refused by the carrier guard; "
+               f"every human-only step on the item is now discharged or carried, so it is "
+               f"retried — {_text(row.get('summary'), 300)}")
+        entry = {"item_id": item.id, "refused_at": row.get("created_at"), "why": why}
+        if not dry_run:
+            entry["closed"] = close_item(item.path, why)
+        out.append(entry)
+    return out
 
 
 # The cheap first test, NOT the guard: the words one incident produced (#1772 on

@@ -804,7 +804,7 @@ def _ints(v) -> list[int]:
     return out
 
 
-def parse_outcome(structured) -> dict | None:
+def parse_outcome(structured, self_id: int | None = None) -> dict | None:
     """The finalizer's object, validated and clamped, or None if unusable.
 
     Each grammar cap sits strictly above the slice applied here, so this reader
@@ -841,8 +841,8 @@ def parse_outcome(structured) -> dict | None:
             idx = len(clauses) + 1
         clauses.append({"clause": idx, "outcome": oc,
                         "evidence": " ".join(str(raw.get("evidence") or "").split())[:300],
-                        "deferred_to": _ints(raw.get("deferred_to"))})
-    deferred_to = _ints(structured.get("deferred_to"))
+                        "deferred_to": [i for i in _ints(raw.get("deferred_to")) if i != self_id]})
+    deferred_to = [i for i in _ints(structured.get("deferred_to")) if i != self_id]
     for c in clauses:
         deferred_to += [i for i in c["deferred_to"] if i not in deferred_to]
 
@@ -5192,6 +5192,13 @@ def _close_settled_items(ledger: Path, boards: tuple[str, ...] | None, *,
         # open for the purpose of "has anyone confirmed it".
         outcome = apply_post_landing(outcome, post_landing_clause_ids(item.path)) or outcome
         acc = outcome.get("acceptance")
+        # A deferral to nothing but this item is a deferral to nothing, which
+        # `parse_outcome` has always read as `not_met`; an outcome stored before it
+        # dropped the self id is read the same way here, or "close this when that
+        # closes" waits on its own closing (#4652, #4988, #5329).
+        self_deferred = self_only_deferral(outcome, item.id)
+        if self_deferred:
+            acc = "not_met"
         human = list(human_clauses_of(None, fm))
         # A path the loop may never write is the same shape of debt as a
         # post-landing check: the round did what it could, and the rest is
@@ -5248,6 +5255,10 @@ def _close_settled_items(ledger: Path, boards: tuple[str, ...] | None, *,
             close, why = False, (f"the acceptance check was never graded ({ungraded}), so the "
                                  f"turn's `met` was not taken; the item stays open for a "
                                  f"landing that records a verdict per clause")
+        elif self_deferred:
+            close, why = False, ("the round deferred the rest of the acceptance check to this "
+                                 "item itself, which names no handoff; owed-check decides "
+                                 "whether to reopen it for those clauses or close it")
         elif acc == "not_met":
             unmet = unmet_clauses(outcome)
             close, why = False, ("the round landed but reported the acceptance check not met"
@@ -6042,6 +6053,30 @@ def desired_statuses(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOAR
     history: dict[int, list[dict]] = {}
     open_ids: set[int] = set()
 
+    def _rows() -> dict[int, list[dict]]:
+        """The implement history and its companions, read at most once per pass."""
+        nonlocal history, retriages, open_ids, rows_read
+        if not rows_read:
+            history = implement_history(ledger)
+            retriages = retriage_counts(ledger)
+            open_ids = {i.id for i in open_items(None)}
+            rows_read = True
+        return history
+
+    def _landed_acceptance(ev: dict, iid: int) -> str:
+        """The landing's acceptance, with a deferral to nothing but the item itself
+        read as `not_met` — the close sweep's own reading (`self_only_deferral`).
+
+        The `item_landed` row stores the word, not the targets, so a `deferred` one
+        is checked against the round's outcome in the implement history; that read
+        happens only for a `deferred` landing, and an outcome the history no longer
+        holds keeps the stored word."""
+        acc = str(ev.get("acceptance") or "")
+        if acc == "deferred" and self_only_deferral(
+                _last_finished_outcome(_rows().get(iid) or []), iid):
+            return "not_met"
+        return acc
+
     def _unfinished_rounds(*, count_kept_promotions: bool = True) -> set[int]:
         """#3546's predicate, asked once per arm set per pass: which items are
         mid-round whatever their latest `backlog_implement` row says.
@@ -6060,13 +6095,8 @@ def desired_statuses(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOAR
         liveness rule of its own. Each arm set is walked at most once per pass, and the
         rows beneath both are read once.
         """
-        nonlocal history, retriages, open_ids, rows_read
         if count_kept_promotions not in unfinished:
-            if not rows_read:
-                history = implement_history(ledger)
-                retriages = retriage_counts(ledger)
-                open_ids = {i.id for i in open_items(None)}
-                rows_read = True
+            _rows()
             unfinished[count_kept_promotions] = items_with_unfinished_rounds(
                 ledger, history=history, count_kept_promotions=count_kept_promotions)
         return unfinished[count_kept_promotions]
@@ -6148,7 +6178,7 @@ def desired_statuses(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOAR
             out[iid] = (claim[1], f"the board steward moved it to {claim[1]} "
                                   f"(`steward_move`: {claim[2]}); the machine abstains "
                                   f"until this item lands, is promoted or is re-triaged")
-        elif landed and not partial and landed_outcome.get(iid, {}).get("acceptance") == "not_met":
+        elif landed and not partial and _landed_acceptance(landed_outcome.get(iid, {}), iid) == "not_met":
             # Documented rule: "a landed round with a not_met clause is offered
             # once more for exactly those clauses". Fall through to the
             # `outcomes` branch below, which knows whether that attempt is
@@ -6183,6 +6213,12 @@ def desired_statuses(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOAR
                 # the reaper and the re-triage pass ask "is this attempt still open", and
                 # a promoted change the sweep has not filed is not over for them.
                 out[iid] = ("in_progress", "an automod round is in flight for it")
+            elif verdict == "spent" and landed_outcome.get(iid, {}).get("acceptance") == "deferred":
+                # The stored word is `deferred` and `_landed_acceptance` read it as
+                # `not_met`: every target was the item itself.
+                out[iid] = ("draft", "landed with clause(s) deferred only to this item itself, "
+                                     "which nothing will ever close; owed-check decides "
+                                     "(reopen_item for those clauses, or close it)", True)
             elif verdict == "spent":
                 out[iid] = ("draft", "landed with a clause not met and its one unattended attempt "
                                      "is spent; owed-check decides (reopen_item to grant another)", True)
@@ -6375,7 +6411,16 @@ def desired_statuses(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOAR
             else:
                 out[iid] = _pool_or_carrier(fm, f"offered again — {verdict}: {detail[:120]}")
         elif iid in confirmed and not is_human_only(confirmed[iid].get("acceptance")):
-            if iid in held:
+            if not has_contract(confirmed[iid], fm):
+                # The dispatcher's own predicate (`ready_confirmed`). A `confirmed`
+                # that recorded no acceptance and no clause is not a contract, and
+                # `up_next` named 23 such items on 2026-12-23 while autocode logged
+                # "nothing ready" — triage counted them read, the dispatcher never
+                # offered them. `retriage_contractless_confirmations` voids the
+                # verdict so triage reads the item again; until it has, `draft`.
+                out[iid] = ("draft", "triage confirmed it with no contract (no acceptance, no "
+                                     "clause); sent back through triage for one")
+            elif iid in held:
                 out[iid] = ("draft", "triage confirmed it; held until the implement pool has room")
             else:
                 # #3791: not a bare `up_next`. A confirmed item whose `hand_run:`
@@ -7462,9 +7507,13 @@ def ready_confirmed(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOARD
         # contract and closes it.
         if is_grouped(item):
             continue
-        if not acceptance_text(ev.get("acceptance")):
-            continue
         if is_human_only(ev.get("acceptance")):
+            continue
+        try:
+            _fm, _ = _split_frontmatter(item.path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if not has_contract(ev, _fm):
             continue
         # #3289: a carrier whose `hand_run:` receipt still fails is held HERE,
         # because no diff can satisfy its contract — an implement turn that runs
@@ -7486,10 +7535,6 @@ def ready_confirmed(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOARD
         # NAMES runtime data is #3027's readable-heads case and is still offered
         # — and it runs last of the four skips so the subprocess is paid only by
         # a real carrier, not by every item on the board.
-        try:
-            _fm, _ = _split_frontmatter(item.path.read_text(encoding="utf-8"))
-        except OSError:
-            continue
         _held_by, _receipt_why = _O.hand_run_pending(_fm)
         if _held_by:
             continue
@@ -8503,9 +8548,14 @@ def unfold_spent_umbrellas(ledger: Path, boards: tuple[str, ...] | None = DEFAUL
 
 
 def retriage_counts(ledger: Path) -> dict[int, int]:
-    """How many times each item has been sent back through triage."""
+    """How many times each item has been sent back through triage after a spent
+    attempt. A `contractless` mark is not one: it voided a verdict no round could
+    use, and charging it to `RETRIAGE_CAP` would take the item's second life
+    before it had a first."""
     counts: dict[int, int] = {}
     for d in _ledger_events(ledger, "backlog_retriage", merged=True):
+        if d.get("kind") == CONTRACTLESS_RETRIAGE_KIND:
+            continue
         i = int(d["item_id"])
         counts[i] = counts.get(i, 0) + 1
     return counts
@@ -8586,15 +8636,8 @@ def _open_deferral_targets(rows: list[dict], item_id: int, open_ids: set[int]) -
     way (stale, rejected, a person) releases the item just the same. The item's
     own id is ignored — two of that day's outcomes deferred to themselves.
     """
-    last = next((r for r in reversed(rows) if str(r.get("phase") or "") == "finished"), None)
-    outcome = (last or {}).get("outcome")
-    if not isinstance(outcome, dict):
-        return []
-    targets = _ints(outcome.get("deferred_to"))
-    for c in outcome.get("clause_outcomes") or []:
-        if isinstance(c, dict):
-            targets += [i for i in _ints(c.get("deferred_to")) if i not in targets]
-    return [i for i in targets if i != int(item_id) and i in open_ids]
+    return [i for i in deferral_targets(_last_finished_outcome(rows), item_id) if i in open_ids]
+
 
 
 def retriage_spent_items(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOARDS, *,
@@ -10020,3 +10063,157 @@ def _stamp_marker_only_landing(outcome, round_id, events, item_id, surface,
     if _held_by_refusal_support(events, item_id, session_id):
         return outcome, ""
     return {**outcome, LANDING_UNCONFIRMED: str(round_id or "")}, ""
+
+# ── Stranded-item fixes (2026-12-23) ───────────────────────────────────────
+#
+# Kept at the foot so the line anchors the architecture docs cite above stay put.
+# `parse_outcome(self_id=)` drops an item's own id from every `deferred_to`, so a
+# deferral that names only itself is one that names nothing (`deferral_targets`).
+
+
+def deferral_targets(outcome: dict | None, item_id: int | None) -> list[int]:
+    """Every item a round's outcome deferred to, overall and per clause, minus itself.
+
+    A round that defers a clause to its OWN item names no handoff: "close this when
+    that closes" then waits on its own closing, and nothing ever releases it. #4652,
+    #4988 and #5329 sat in `draft` that way, "landed; not running, waiting on other
+    items" with the only other item being themselves. `_open_deferral_targets` had
+    dropped the self id since 2026-09-18; this is that rule for every reader.
+    """
+    if not isinstance(outcome, dict):
+        return []
+    targets = _ints(outcome.get("deferred_to"))
+    for c in outcome.get("clause_outcomes") or []:
+        if isinstance(c, dict):
+            targets += [i for i in _ints(c.get("deferred_to")) if i not in targets]
+    me = int(item_id) if item_id is not None else None
+    return [i for i in targets if i != me]
+
+
+def self_only_deferral(outcome: dict | None, item_id: int) -> bool:
+    """A `deferred` outcome whose every target is the item itself."""
+    return (isinstance(outcome, dict) and outcome.get("acceptance") == "deferred"
+            and not deferral_targets(outcome, item_id))
+
+
+def _last_finished_outcome(rows: list[dict]) -> dict | None:
+    """The outcome of an item's last finished implement row, if it recorded one."""
+    last = next((r for r in reversed(rows) if str(r.get("phase") or "") == "finished"), None)
+    outcome = (last or {}).get("outcome")
+    return outcome if isinstance(outcome, dict) else None
+
+
+def has_contract(event: dict | None, frontmatter: dict | None = None) -> bool:
+    """Whether a confirmation carries a contract a round can be held to: at least
+    one acceptance clause, from front matter, the triage event, or the prose.
+
+    The one definition for every reader that decides whether a `confirmed` item is
+    implementable — the dispatcher (`ready_confirmed`), the reconciler
+    (`desired_statuses`), the re-triage pass and the triage writer. Before it the
+    dispatcher asked "is the prose non-empty" and the reconciler asked nothing, so a
+    verdict recorded with `acceptance: ""` sat in `up_next` and was never offered
+    (23 items, 2026-11-28..12-21), and one with clauses but no prose (#4950, #5301)
+    was refused although its contract was on record.
+    """
+    return bool(acceptance_clauses_of(event, frontmatter))
+
+
+#: The `kind` on a `backlog_retriage` row written by
+#: `retriage_contractless_confirmations`. Rows without a `kind` are the spent-attempt
+#: re-triages `retriage_spent_items` writes.
+CONTRACTLESS_RETRIAGE_KIND = "contractless"
+#: How many times one item may be sent back for a contract. The triage writer now
+#: refuses a contractless `confirmed`, so a second one is a writer this module does not
+#: know about; past the cap the item gets an owed `decide` entry instead of a loop.
+CONTRACTLESS_RETRIAGE_CAP = 2
+
+
+def contractless_confirmations(ledger: Path, boards: tuple[str, ...] | None = DEFAULT_BOARDS
+                               ) -> list[Item]:
+    """Open items whose live `confirmed` verdict carries no contract and that no
+    round has touched: confirmed, not human-only, not grouped, no implement row
+    since the verdict's mark, and `has_contract` false. These are what
+    `ready_confirmed` refuses and, before 2026-12-23, `desired_statuses` filed as
+    `up_next` anyway."""
+    confirmed = confirmed_verdicts(ledger, with_archives=True)
+    if not confirmed:
+        return []
+    attempted = {i for i, rows in implement_history(ledger).items() if rows}
+    out: list[Item] = []
+    for item in open_items(boards):
+        ev = confirmed.get(item.id)
+        if not ev or item.id in attempted or is_grouped(item):
+            continue
+        if item.status not in (IMPLEMENT_POOL_STATUS, TRIAGE_POOL_STATUS):
+            continue
+        if is_human_only(ev.get("acceptance")):
+            continue
+        try:
+            fm, _ = _split_frontmatter(item.path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if not has_contract(ev, fm):
+            out.append(item)
+    return out
+
+
+def retriage_contractless_confirmations(ledger: Path,
+                                        boards: tuple[str, ...] | None = DEFAULT_BOARDS, *,
+                                        enabled: bool = True,
+                                        dry_run: bool = False) -> list[dict]:
+    """Send every contractless confirmation back through triage.
+
+    A `confirmed` row with `acceptance: ""` and no clause is a verdict no round can
+    be held to. Triage counted the item read, the dispatcher never offered it, and
+    the reconciler kept it in `up_next`: 23 such items had piled up by 2026-12-23,
+    every one written by a structured finalizer whose `check` read `PLACEHOLDER`,
+    `class`, `see check`, `none` or `:`, and with nothing else left the loop sat idle
+    for hours logging "nothing ready".
+
+    The `backlog_retriage` mark is the existing lever: it voids the verdict in
+    `triaged_ids`/`confirmed_verdicts` and releases a self-filed item from quarantine
+    (`released_ids`), so the item lands in `triage_pool` once it is `draft`. The row
+    carries `kind: contractless`, which keeps it out of `retriage_counts` (a spent
+    attempt's second life is untouched) and gives the second triage its own origin
+    line. Past `CONTRACTLESS_RETRIAGE_CAP` the item is not marked again; it gets an
+    owed `decide` entry, and the reconciler keeps it in `draft`.
+    """
+    if not enabled:
+        return []
+    from scripts.automod import state as S, owed as _O
+    prior: dict[int, int] = {}
+    for d in _ledger_events(ledger, "backlog_retriage", merged=True):
+        if d.get("kind") == CONTRACTLESS_RETRIAGE_KIND:
+            prior[int(d["item_id"])] = prior.get(int(d["item_id"]), 0) + 1
+    confirmed = confirmed_verdicts(ledger, with_archives=True)
+    out: list[dict] = []
+    for item in contractless_confirmations(ledger, boards):
+        ev = confirmed.get(item.id) or {}
+        n = prior.get(item.id, 0)
+        if n >= CONTRACTLESS_RETRIAGE_CAP:
+            out.append({"item_id": item.id, "capped": True, "attempts": n})
+            if not dry_run:
+                _O.add_owed(item.path, [
+                    f"triage confirmed this item {n + 1} times without recording a contract "
+                    f"(no acceptance, no clause); write the contract on the item or close it"],
+                    kind="decide",
+                    activity="owed: contractless confirmations past the re-triage cap")
+            continue
+        why = ("its `confirmed` verdict recorded no contract (no acceptance, no clause), so "
+               "no round could take it; sent back through triage for a contract or a "
+               "retirement")
+        out.append({"item_id": item.id, "from": item.status, "reason": why,
+                    "verdict_session": ev.get("session_id")})
+        if dry_run:
+            continue
+        S.append_event({"event": "backlog_retriage", "item_id": item.id,
+                        "kind": CONTRACTLESS_RETRIAGE_KIND, "round_id": "",
+                        "outcome_detail": why,
+                        "voided_verdict_ts": ev.get("ts"),
+                        "voided_verdict_session": ev.get("session_id"),
+                        "voided_check": str(ev.get("check") or "")[:120],
+                        RETRIAGE_PREVIOUS_CLAUSES_KEY: []}, path=ledger)
+        if item.status != TRIAGE_POOL_STATUS:
+            set_status(item.id, TRIAGE_POOL_STATUS, why)
+        note_item(item.id, why)
+    return out

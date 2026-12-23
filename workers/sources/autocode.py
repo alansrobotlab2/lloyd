@@ -1960,6 +1960,29 @@ def _housekeeping_passes(src_cfg: dict) -> None:
     except Exception as exc:
         logger.warning("retriage_spent_items failed: %s", exc)
     try:
+        # A `confirmed` with no contract back to triage, before the reconcile
+        # would file it as `up_next` that no round can serve.
+        for r in B.retriage_contractless_confirmations(
+                S.LEDGER_PATH, enabled=bool(src_cfg.get("retriage_spent", True))):
+            if r.get("capped"):
+                logger.warning("backlog #%s: contractless again after %d re-triages; owed "
+                               "a decision", r["item_id"], r["attempts"])
+            else:
+                logger.info("backlog #%s sent back through triage: %s", r["item_id"], r["reason"])
+    except Exception as exc:
+        logger.warning("retriage_contractless_confirmations failed: %s", exc)
+    if bool(_source_cfg("owed-check").get("apply", False)):
+        try:
+            # A close owed-check ruled and the carrier guard refused is retried
+            # once every human-only step is discharged or carried; nothing else
+            # ever comes back for it. Only while owed-check applies its rulings.
+            from scripts.automod import owed as _O
+            for r in _O.retry_carrier_refused_closes(S.LEDGER_PATH):
+                logger.info("backlog #%s: owed-check close retried (refused %s): closed=%s",
+                            r["item_id"], r["refused_at"], r.get("closed"))
+        except Exception as exc:
+            logger.warning("retry_carrier_refused_closes failed: %s", exc)
+    try:
         # Status is the pipeline's state machine and the ledger is its source
         # of truth: every poll, anything the two disagree on moves. This is
         # also what migrated the board on 2026-09-09.
@@ -2853,7 +2876,8 @@ def _record_run(candidate, triage, run: dict, started: float, *, warm: dict | No
     turn_session = str(run.get("session_id") or "")
     vault_commits = _vault_commits_since(events, candidate.id, started,
                                          session_id=turn_session)
-    outcome = B.parse_outcome(run.get("structured")) if want_outcome else None
+    outcome = (B.parse_outcome(run.get("structured"), self_id=candidate.id)
+               if want_outcome else None)
     outcome_error = str(run.get("structured_error") or "")
     # `unnecessary` / `rejected` close the item below, now, with no landing to
     # wait for — so they are checked against the one thing this process can

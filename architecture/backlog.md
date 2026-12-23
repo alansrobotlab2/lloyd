@@ -222,6 +222,52 @@ ledger cannot grant leaves the entry owed, counted as a recheck and carrying a
 `note` the next pass is shown ("last answer not applied: …"), and after
 `MAX_RECHECKS` it is ruled closed rather than asked again.
 
+### Three dead ends, closed 2026-12-23
+
+On 2026-12-23 the board read 23 `up_next`, 18 `draft`, and nothing running:
+autocode logged `nothing ready: no confirmed item in the implement pool` on
+every poll for hours, and autotriage skipped 297 of 336 runs in 48 h ("every
+open backlog item has been triaged"). Three shapes each left an item where no
+reader would ever move it.
+
+- **A `confirmed` with no contract.** All 23 `up_next` items were confirmed by
+  a structured triage verdict with `acceptance: ""` — 21 with no clause either
+  (the finalizer's `check` read `PLACEHOLDER`, `class`, `see check`, `none`,
+  `:`), two (#4950, #5301) with clauses but no prose. They accrued about one a
+  day from 2026-11-28 while the loop drained everything else. `ready_confirmed`
+  refused them, `desired_statuses` filed them `up_next` anyway (its confirmed
+  branch never asked for a contract), and `triaged_ids` counted them read.
+  `backlog.has_contract` (at least one clause from `acceptance_clauses_of`) is
+  now the one predicate for the dispatcher, the reconciler, the triage writer
+  and `retriage_contractless_confirmations`, which voids such a verdict with a
+  `backlog_retriage` row of `kind: contractless` so triage reads the item again
+  (the mark also releases a self-filed item from quarantine). That kind is not
+  charged to `RETRIAGE_CAP` (`retriage_counts` skips it), and past
+  `CONTRACTLESS_RETRIAGE_CAP` the item gets an owed `decide` instead of a loop.
+  The writer side: `autotriage.parse_verdict` gives a clause-only confirmation
+  its clauses as prose, falls back to the text block when the finalizer's
+  `confirmed` has no contract, and `execute` refuses a `confirmed` that still has
+  none (`contractless_confirmation`) through the no-measurement road — one
+  retry, then a terminal `unverifiable` that says why.
+- **A deferral to itself.** #4652, #4988 and #5329 landed with clauses
+  "deferred to" their own id, so "close this when that closes" waited on its
+  own closing. `parse_outcome(self_id=)` now drops the item's id from every
+  `deferred_to` (a deferral that names nothing is `not_met`, as it always was),
+  and the close sweep and `desired_statuses` read a stored self-only deferral
+  the same way (`self_only_deferral`): draft, owed-check's decision.
+- **A carrier-guard refusal nothing retried.** Owed-check had settled every
+  human-only step on seven items (#4652, #4712, #4745, #4873, #4914, #4988,
+  #5329) and ruled them closed; `owed.close_item` refused each as "the last open
+  carrier of a human-only step" because the guard did not read the item's own
+  `owed_settled`, and after a refusal nothing ever offered the item again. A step
+  whose latest `owed_settled` record on the same item is `settled`, `ruling` or
+  `close`, with evidence (`owed.discharged_step_keys`), no longer needs a
+  carrier — #3812's shape, a step that was never an owed entry, is still held —
+  and `owed.retry_carrier_refused_closes` retries the refused close from
+  autocode's housekeeping and the board pass while owed-check applies.
+
+`tests/test_contractless_and_stranded_items.py` pins all three.
+
 `architecture/automod.md` §3.2a–3.2c is the long version: the outcome
 classes, what re-offers an item, and what closes it. What belongs here is the
 part that is true of the board itself — an item's status is a claim about

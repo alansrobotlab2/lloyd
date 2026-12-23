@@ -116,11 +116,16 @@ def test_an_unknown_surface_is_defaulted_the_same_way_as_the_text_path():
 
 def test_placeholder_acceptance_is_emptied_in_the_structured_path_too():
     """The `->` that #229 was recorded with came through the text path; the
-    object path must not reintroduce it."""
+    object path must not reintroduce it.
+
+    Asked with no text block: a structured `confirmed` left without a contract now
+    falls back to the text's ACCEPTANCE when there is one (2026-12-23,
+    `contractless_confirmation`), so TEXT would answer for the object here."""
     for junk in ("->", "n/a", "none", "  "):
-        parsed = W.parse_verdict(TEXT, {**OBJ, "verdict": "confirmed",
-                                        "acceptance": junk})
+        parsed = W.parse_verdict("", {**OBJ, "verdict": "confirmed",
+                                      "acceptance": junk})
         assert parsed["acceptance"] == "", junk
+        assert parsed["source"] == "structured" and W.contractless_confirmation(parsed)
 
 
 def test_structured_fields_are_clamped_like_the_text_path():

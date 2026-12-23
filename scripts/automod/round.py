@@ -1494,6 +1494,11 @@ def board_pass() -> dict:
     reopened = B.reopen_reverted_landings(S.LEDGER_PATH)
     unfolded = B.unfold_spent_umbrellas(S.LEDGER_PATH)
     retriaged = B.retriage_spent_items(S.LEDGER_PATH, enabled=bool(auto.get("retriage_spent", True)))
+    retriaged += [r for r in B.retriage_contractless_confirmations(
+        S.LEDGER_PATH, enabled=bool(auto.get("retriage_spent", True))) if not r.get("capped")]
+    if bool(cfg("owed-check").get("apply", False)):
+        from scripts.automod import owed as _O
+        _O.retry_carrier_refused_closes(S.LEDGER_PATH)
     moved = B.reconcile_statuses(S.LEDGER_PATH, enabled=bool(auto.get("status_pipeline", True)),
                                  retriage_enabled=bool(auto.get("retriage_spent", True)))
     released = B.release_held_confirmations(

@@ -609,7 +609,17 @@ def _live_blocker_waiting() -> bool:
 
 def _retriage_line(ev: dict) -> str:
     """The refusal a re-triaged item carries into its second triage: which
-    round, what the review found, and what the grader said per clause."""
+    round, what the review found, and what the grader said per clause.
+
+    A `contractless` mark (`backlog.retriage_contractless_confirmations`) had no
+    round to report: what was refused is the earlier verdict itself."""
+    from scripts.automod.backlog import CONTRACTLESS_RETRIAGE_KIND
+    if ev.get("kind") == CONTRACTLESS_RETRIAGE_KIND:
+        return (f"RE-TRIAGED on {_when(ev.get('ts'))}: an earlier triage answered `confirmed` "
+                f"but recorded no contract (no acceptance, no clause"
+                + (f"; its check read {ev['voided_check']!r}" if ev.get("voided_check") else "")
+                + "), so no round could take it. Confirm only with the contract written "
+                  "out, or give the verdict that fits")
     rid = ev.get("round_id") or "no round"
     parts = [f"RE-TRIAGED on {_when(ev.get('ts'))}: its implement attempt was spent ({rid})"]
     if ev.get("outcome_detail"):
@@ -707,10 +717,49 @@ def parse_verdict(text: str, structured: dict | None = None) -> dict | None:
     """
     from scripts.automod.backlog import VERDICTS, SURFACES
 
+    # A structured `confirmed` with no contract is the one finalizer answer the
+    # text block can still improve on: the turn may have written its ACCEPTANCE
+    # there. Kept as the answer only if the text has nothing better, and `execute`
+    # then refuses it as a verdict (`contractless_confirmation`).
+    fallback = None
     if isinstance(structured, dict):
-        parsed = _from_structured(structured, VERDICTS, SURFACES)
-        if parsed is not None:
+        parsed = _with_contract_prose(_from_structured(structured, VERDICTS, SURFACES))
+        if parsed is not None and not contractless_confirmation(parsed):
             return parsed
+        fallback = parsed
+    text_parsed = _with_contract_prose(_parse_verdict_text(text, VERDICTS, SURFACES))
+    if text_parsed is not None and not contractless_confirmation(text_parsed):
+        return text_parsed
+    return fallback or text_parsed
+
+
+def contractless_confirmation(parsed: dict | None) -> bool:
+    """A `confirmed` verdict that carries no contract: no acceptance, no clause.
+
+    Not a verdict. Recorded as one, it sat in `up_next` where the dispatcher never
+    offered it and triage never read it again — 23 items by 2026-12-23, each from a
+    finalizer whose `check` was `PLACEHOLDER`, `class`, `see check`, `none` or `:`.
+    `backlog.has_contract` is the one definition."""
+    from scripts.automod.backlog import has_contract
+    return bool(parsed) and parsed.get("verdict") == "confirmed" and not has_contract(parsed)
+
+
+def _with_contract_prose(parsed: dict | None) -> dict | None:
+    """A confirmation that wrote clauses but no prose gets the clauses as its prose.
+
+    The implementer's prompt shows `acceptance` as "the contract" above the numbered
+    clauses; #4950 and #5301 were recorded with five and four clauses and an empty
+    `acceptance`, so the dispatcher refused them and a round would have been shown
+    a blank contract line."""
+    if (parsed and parsed.get("verdict") == "confirmed" and not parsed.get("acceptance")
+            and parsed.get("acceptance_clauses")):
+        joined = " ".join(f"({i}) {c}" for i, c in enumerate(parsed["acceptance_clauses"], 1))
+        parsed = {**parsed, "acceptance": _acceptance_text(joined)[:3000]}
+    return parsed
+
+
+def _parse_verdict_text(text: str, VERDICTS, SURFACES) -> dict | None:
+    """The text path of `parse_verdict`: the block from the LAST `VERDICT:` on."""
 
     lines = text[-6000:].splitlines()
     start = None
@@ -1403,6 +1452,15 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
     structured = run.get("structured")
     structured_error = str(run.get("structured_error") or "")
     parsed = parse_verdict(run["text"], structured)
+    # A `confirmed` with no contract is not a verdict (`contractless_confirmation`):
+    # it takes the no-measurement road below — one retry, then a terminal
+    # `unverifiable` that says why — instead of an `up_next` no round can serve.
+    what_missing = "no parseable verdict block"
+    if contractless_confirmation(parsed):
+        logger.warning("backlog #%s: `confirmed` with no contract (check %r); not a verdict",
+                       candidate.id, str(parsed.get("check") or "")[:60])
+        what_missing = "a `confirmed` verdict with no contract (no acceptance, no clause)"
+        parsed = None
 
     if not parsed:
         if stop_reason == "max_turns":
@@ -1436,7 +1494,7 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
             prior_sid = str(nm.get("last_session") or "")
             if prior < B.MAX_NO_MEASUREMENT_ATTEMPTS:
                 evidence = (f"NOT A VERDICT — no measurement: triage turn ended "
-                            f"({stop_reason}) with no parseable verdict block; "
+                            f"({stop_reason}) with {what_missing}; "
                             f"transcript in session {session_id}")
                 S.append_event({"event": "backlog_triage", "item_id": candidate.id,
                                 "verdict": B.NO_MEASUREMENT,
@@ -1458,7 +1516,7 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
                         # field: this string is what the queue row shows a human,
                         # and a triage that "succeeded" while answering nothing
                         # is only visible at all through its transcript.
-                        "summary": ("NOT A VERDICT: no parseable verdict block "
+                        "summary": (f"NOT A VERDICT: {what_missing} "
                                     f"(stop_reason {stop_reason}); transcript in "
                                     f"session {session_id}"
                                     + (f" (first: session {prior_sid})" if prior_sid
@@ -1468,8 +1526,8 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
                                       f"{B.MAX_NO_MEASUREMENT_ATTEMPTS}. The item "
                                       "stays a triage candidate.")}
             terminal_source = B.NO_MEASUREMENT_CAP_SOURCE
-            evidence = (f"triage turn ended ({stop_reason}) with no parseable "
-                        f"verdict block on {prior + 1} consecutive attempts; "
+            evidence = (f"triage turn ended ({stop_reason}) with {what_missing} "
+                        f"on {prior + 1} consecutive attempts; "
                         f"transcript in session {session_id}"
                         + (f" (first: session {prior_sid})" if prior_sid else ""))
         # Terminal, ledger only: the item's status is not touched, but the

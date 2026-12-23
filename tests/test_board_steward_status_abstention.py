@@ -323,7 +323,8 @@ def _confirm_in(store, item_id: int, status: str) -> None:
     """`_confirm` against an explicit store: these nodes reason about a named store, and the
     fixture-rebound `S.LEDGER_PATH` is a different file."""
     S.append_event({"event": "backlog_triage", "item_id": item_id, "verdict": "confirmed",
-                    "verdict_source": "structured"}, path=store)
+                    "verdict_source": "structured", "acceptance": "the check passes"},
+                   path=store)
     B.set_status(item_id, status, "triage put it there")
 
 
