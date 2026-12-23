@@ -6261,8 +6261,9 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
                     # join is empty, so the graded text is empty too unless a
                     # block carried prose the join lost — and the regrade of
                     # this transcript reads those same blocks (#5003).
-                    grade=_acceptance_grade(task, dispatch,
-                                            acceptance_text(blocks)))
+                    grade=_acceptance_grade(
+                        task, dispatch,
+                        acceptance_text(blocks, (parse_acceptance(task) or {"checks": []})["checks"])))
             infra = (not saw_tool_call) and duration < _INFRA_EMPTY_MAX_SECONDS
             kind = "infra" if infra else "task"
             summary = (f"empty response after {duration:.0f}s "
@@ -6358,7 +6359,8 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
         # sentinel's fallback reads it.
         grade = _acceptance_grade(
             task, dispatch,
-            terminal_text if last_block is None else acceptance_text(blocks))
+            terminal_text if last_block is None else acceptance_text(
+                blocks, (parse_acceptance(task) or {"checks": []})["checks"]))
         if grade is not None:
             meta[_ACCEPTANCE_GRADE_KEY] = grade
         # #2619: into the record file ONLY when an alarm was observed. On disk

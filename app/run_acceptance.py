@@ -316,7 +316,25 @@ def block_call_names(tool_calls) -> list[str]:
     return names
 
 
-def acceptance_text(blocks: list[tuple[str, list[str]]]) -> str:
+def _text_check_matches(check: dict, text: str) -> bool:
+    """Whether a prose check already matches a block, using the judge's semantics.
+
+    Tool and artifact checks cannot be decided from this block and therefore never
+    stop the prose walk. Invalid regexes remain non-matches, as they are in grading.
+    """
+    value = str(check.get("value", ""))
+    if check.get("type") == "contains":
+        return value in text
+    if check.get("type") == "regex":
+        try:
+            return bool(re.search(value, text, re.DOTALL | re.MULTILINE))
+        except re.error:
+            return False
+    return False
+
+
+def acceptance_text(blocks: list[tuple[str, list[str]]],
+                    checks: list[dict] | None = None) -> str:
     """The text an acceptance `contains`/`regex` check is graded off (#5003).
 
     `blocks` is the run's assistant output in order, oldest first, as
@@ -351,6 +369,14 @@ def acceptance_text(blocks: list[tuple[str, list[str]]]) -> str:
         return ""
     p = len(idx) - 1
     while p > 0:
+        # A token in the final verdict is evidence, not a sign-off to hop over.
+        # Without this guard the walk reads an earlier prose sign-off that lacks
+        # the required token when the closing pattern is reversed.
+        text = blocks[idx[p]][0]
+        prose_checks = [c for c in checks or []
+                        if c.get("type") in {"contains", "regex"}]
+        if prose_checks and all(_text_check_matches(c, text) for c in prose_checks):
+            break
         later, earlier = idx[p], idx[p - 1]
         gap = [name for i in range(earlier, later) for name in blocks[i][1]]
         if gap and all(name in BOOKKEEPING_TOOLS for name in gap):
@@ -360,7 +386,7 @@ def acceptance_text(blocks: list[tuple[str, list[str]]]) -> str:
     return blocks[idx[p]][0].strip()
 
 
-def trace_from_transcript(messages: list[dict]) -> dict:
+def trace_from_transcript(messages: list[dict], task: dict | None = None) -> dict:
     """A finished run's dispatch trace, rebuilt from its session transcript.
 
     For grading runs that happened before their task declared a block (or before
@@ -391,7 +417,9 @@ def trace_from_transcript(messages: list[dict]) -> dict:
             dispatch.observe({"type": "tool_result", "call_id": cid,
                               "name": names.get(cid, ""),
                               "content": _block_text(m.get("content"))})
-    return dispatch.as_trace(acceptance_text(blocks))
+    return dispatch.as_trace(acceptance_text(
+        blocks, (parse_acceptance(task) or {"checks": []})["checks"]
+        if task is not None else []))
 
 
 def grade_run(task: dict, trace: dict) -> Optional[dict]:

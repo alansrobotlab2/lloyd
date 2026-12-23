@@ -169,6 +169,58 @@ def test_a_tool_call_after_the_verdict_is_not_bookkeeping_and_grades_the_sign_of
                                 "passed": False}]
 
 
+def _reversed_close_transcript(last_tool: str = "TodoWrite") -> list[dict]:
+    """The live #5387 pattern: earlier sign-off, bookkeeping, verdict with token.
+
+    The three failing task-24 runs 74ce91, 3e4fb3 and 385aac all end in this order.
+    The final text contains ``PIPELINE_RESULT status=ran files_processed=N``. The
+    closing call is parameterized so clause 3 can put a non-bookkeeping Bash call in
+    the same gap; its final prose is then a tokenless sign-off instead of the verdict.
+    Keep the tool/result messages separate just as the recorder writes them.
+    """
+    final = VERDICT if last_tool == "TodoWrite" else SIGN_OFF
+    msgs = [
+        {"role": "assistant", "content": [{"type": "text", "text": SIGN_OFF}]},
+        {"role": "assistant", "content": [{"type": "text", "text": ""}],
+         "tool_calls": [{"id": "close", "call_id": "close", "type": "function",
+                         "function": {"name": last_tool, "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "close",
+         "content": [{"type": "text", "text": "bookkeeping result"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": final}]},
+    ]
+    return msgs
+
+
+def test_a_final_verdict_with_the_token_stops_the_reversed_close_hop_back():
+    """Clause 1 and clause 5: #5387's live sign-off/TodoWrite/verdict pattern.
+
+    The last block already matches the task-24 regex, so replay grades that block,
+    not the earlier prose sign-off. This is the reversed counterpart of the #5003
+    tests above and is the structure measured in runs 74ce91, 3e4fb3 and 385aac.
+    """
+    task = {"acceptance": PIPELINE_CHECK}
+    trace = trace_from_transcript(_reversed_close_transcript(), task)
+    assert trace["final_text"] == VERDICT
+    assert [c["name"] for c in trace["tool_calls"]] == ["TodoWrite"]
+    assert grade_run(task, trace)["grade"] == "graded_pass"
+
+
+def test_the_original_bookkeeping_hop_still_finds_the_earlier_verdict():
+    """Clause 2: #5003's verdict/TodoWrite/sign-off pattern still hops back."""
+    task = {"acceptance": PIPELINE_CHECK}
+    trace = trace_from_transcript(_guarded_transcript(["TodoWrite"]), task)
+    assert trace["final_text"] == VERDICT
+    assert grade_run(task, trace)["grade"] == "graded_pass"
+
+
+def test_a_non_bookkeeping_gap_still_stops_the_reversed_close_walk():
+    """Clause 3: a Bash gap still makes the final sign-off the graded text."""
+    task = {"acceptance": PIPELINE_CHECK}
+    trace = trace_from_transcript(_reversed_close_transcript("Bash"), task)
+    assert trace["final_text"] == SIGN_OFF
+    assert grade_run(task, trace)["grade"] == "graded_fail"
+
+
 def test_a_second_block_with_nothing_dispatched_between_it_is_the_answer():
     """The gap has to hold a call. Two blocks with no call between them are the
     run restating itself \u2014 an observer inject continues the loop without

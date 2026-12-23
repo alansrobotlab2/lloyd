@@ -131,7 +131,7 @@ def regrade(runs: list[dict], sessions_dir: Path) -> list[dict]:
             if session is None:
                 row["grade"] = "no_transcript"
             else:
-                trace = trace_from_transcript(session.get("messages") or [])
+                trace = trace_from_transcript(session.get("messages") or [], task)
                 grade = grade_run(task, trace) or {"grade": "grader_off"}
                 row.update(grade)
                 row["tool_calls"] = len(trace["tool_calls"])
