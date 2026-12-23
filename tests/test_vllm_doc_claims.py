@@ -1725,28 +1725,28 @@ NO_BOOT_POOL_ROTATION_12_17 = {
 
 #: 2026-12-18 (#5323) — the same walk for the third no-boot day priced off a rotation. The shape
 #: differs from the two above in one way that matters: this window does NOT run into the live log.
-#: Re-measured 2026-12-22 for #5368, the covering rotation is `agent-llm-primary.log.2`: it took
-#: over at 2026-12-17 02:01:35 local and stopped at 2026-12-18 18:13:03 local, and the day's own
-#: samples run 2026-12-17 15:01:28 → 2026-12-18 16:00:02 local, so lookback and window are all
-#: inside one frozen file. `agent-llm-primary.log.1` now begins at the day's 18:13:13 tail and is
-#: the window-tail file, not the denominator. That is why its byte count can be a denominator at
-#: all on a day registered two days after it closed — #5307's objection was a live file's size,
-#: and this one has both an mtime and a last byte.
+#: Re-measured 2026-12-23: the covering rotation is `agent-llm-primary.log.3`: it took over at
+#: 2026-12-17 02:01:35 local and stopped at 2026-12-18 18:13:03 local, and the day's own samples
+#: run 2026-12-17 15:01:28 → 2026-12-18 16:00:02 local, so lookback and window are all inside one
+#: frozen file. `agent-llm-primary.log.2` begins at the day's 18:13:13 tail and is the window-tail
+#: file, not the denominator. The predecessor is `.4`, and the quoted boot line is in `.5`. That is
+#: why its byte count can be a denominator at all on a day registered two days after it closed —
+#: #5307's objection was a live file's size, and this one has both an mtime and a last byte.
 NO_BOOT_POOL_ROTATION_12_18 = {
     "day": "2026-12-18",
-    "covering_file": "agent-llm-primary.log.2",
+    "covering_file": "agent-llm-primary.log.3",
     "bytes": 10_485_761,
     "covering_first_byte_local": "2026-12-17 02:01:35",
     "last_byte_local": "2026-12-18 18:13:03",
-    "predecessor": "agent-llm-primary.log.3",
+    "predecessor": "agent-llm-primary.log.4",
     "predecessor_last_byte_local": "2026-12-17 02:01:25",
     # The file that took over at the rotation, named so a reader can find the status line AFTER
     # this day's covering file ends. The day's own tail is NOT in it: the covering file outlasts the
     # window by 2 h 13 m, which is the difference from 2026-12-16 and 2026-12-17.
-    "window_tail_file": "agent-llm-primary.log",
+    "window_tail_file": "agent-llm-primary.log.2",
     "window_tail_first_line_local": "2026-12-18 18:13:13",
     "boot_line_local": "2026-12-14 09:12:16",
-    "boot_line_file": "agent-llm-primary.log.4",
+    "boot_line_file": "agent-llm-primary.log.5",
     "lookback_opens_local": "2026-12-17 15:00:00",
     "first_sample_local": "2026-12-17 15:01:28",
     "last_sample_local": "2026-12-18 16:00:02",

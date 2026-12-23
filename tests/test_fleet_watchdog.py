@@ -40,6 +40,22 @@ from workers.queue import MAX_LEGITIMATE_QUEUE_WAIT_SECONDS, WorkQueue  # noqa: 
 
 
 @pytest.fixture(autouse=True)
+def _isolate_live_engine_build(monkeypatch):
+    """Keep watchdog contract tests off the live engine-drift detector.
+
+    A fresh queue has no recorded build, so `tick()` can run the real engine probe and
+    post its current DRIFT into an assertion about a different alarm. This file tests
+    the watchdog's queue, watermark and alarm behaviour; the engine arm is exercised
+    directly in `tests/test_engine_build_drift.py`. Stand it down here, as
+    `tests/test_workers_pool.py::_starving_alerts` already does for the same reason.
+    """
+    async def _no_live_engine_build(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(fw, "_check_engine_build", _no_live_engine_build)
+
+
+@pytest.fixture(autouse=True)
 def _both_states_restored():
     """Restore the CONTENTS of both module-global state dicts around every test.
 

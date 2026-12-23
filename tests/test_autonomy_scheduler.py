@@ -112,6 +112,23 @@ def capture_alerts(monkeypatch, alerts: list) -> list:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_live_engine_build(monkeypatch):
+    """Keep the scheduler contract tests off the live engine-drift detector.
+
+    `tick()` runs `_check_engine_build` on a fresh queue. That arm reaches the engine,
+    so its answer depends on the build recorded on this machine rather than on the
+    fixture board a scheduler test is about. A genuine DRIFT therefore adds an alert
+    to tests that count only their own alerts. The arm has its own direct contract
+    tests; this file's tests exercise the scheduler and stall alarms, so stand the
+    arm down here rather than letting live machine state contaminate their counts.
+    """
+    async def _no_live_engine_build(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(fw, "_check_engine_build", _no_live_engine_build)
+
+
+@pytest.fixture(autouse=True)
 def _scheduler_state_restored():
     """Restore `scheduled_task._state`'s CONTENTS around every test in this file.
 
