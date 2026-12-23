@@ -1574,9 +1574,9 @@ def _guards_row(guards: dict) -> dict:
         # returns before :717 on a bad HEAD or an empty selection), which is a
         # different non-answer from "decided, and decided serial".
         out["workers"] = guards["workers"]
-    cand = guards.get("candidate") or {}
-    if cand:
+    if (cand := guards.get("candidate") or {}):
         out["candidate"] = {"ran": cand.get("ran", 0), "failed": len(cand.get("failed") or [])}
+        out.update(_known_env_row_keys(cand))
         for k in ("seconds", "files"):
             if cand.get(k) is not None:
                 out["candidate"][k] = cand[k]
@@ -3826,6 +3826,23 @@ def _budget_row_keys(guards: dict) -> dict:
         out["budget_clamped"] = True
     return out
 
+
+def _known_env_row_keys(candidate: dict) -> dict:
+    """Name the draw's environment-pinned failures at row level (#5148 clauses 3-4).
+
+    `_known_env_split` already removed those ids from `candidate.failed`; copying that
+    block into `candidate` would change its pinned key set. Keep the block exactly
+    `{ran, failed, seconds, files}` and put the count and ids beside it. With no pinned
+    failures the keys stay absent, as with every other detail key on this row.
+    """
+    pinned_list = set(VG.KNOWN_ENV_FAILURES)
+    failed = candidate.get("failed") or []
+    split = candidate.get("known_env_failed") or []
+    pinned = [node for node in [*failed, *split] if node in pinned_list]
+    if not pinned:
+        return {}
+    return {"known_env_failed_count": len(pinned),
+            "known_env_failed": pinned[:VG.KNOWN_ENV_NODES_ON_ROW]}
 
 
 # ── #5123: the CLI dispatch is the LAST top-level statement in this file ──────────────

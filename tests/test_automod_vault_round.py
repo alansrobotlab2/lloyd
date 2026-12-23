@@ -14501,3 +14501,45 @@ def test_the_handback_bound_keeps_its_dated_november_cohort_as_provenance():
         "reader has a dated figure with nothing to date it to")
     assert "900.0 s median" in src, (
         "the dated cohort's own measurement was deleted rather than dated")
+
+
+def test_the_guards_row_names_known_env_failures_without_changing_the_candidate(monkeypatch):
+    """#5148 clauses 3-4: row-level pinned ids, an unchanged candidate key set.
+
+    The candidate draw may already have been split by `vault_guards`, so its pinned ids can
+    be in `known_env_failed` rather than `failed`. The projection reads the current pinned
+    list in either shape; an empty list adds neither key, and a monkeypatched list names
+    the node without adding anything to `candidate`.
+    """
+    pinned = "tests/test_guard.py::test_environment"
+    other = "tests/test_guard.py::test_real"
+
+    def row_with(candidate):
+        return V._guards_row({
+            "state": "checked", "refuse": False, "seconds": 1.0,
+            "candidate": candidate,
+        })
+
+    monkeypatch.setattr(VG, "KNOWN_ENV_FAILURES", ())
+    empty = row_with({"ran": 2, "failed": [pinned, other],
+                      "seconds": 1.0, "files": 1})
+    assert "known_env_failed_count" not in empty
+    assert "known_env_failed" not in empty
+    assert set(empty["candidate"]) == {"ran", "failed", "seconds", "files"}
+    assert empty["candidate"]["failed"] == 2
+
+    monkeypatch.setattr(VG, "KNOWN_ENV_FAILURES", (pinned,))
+    pinned_row = row_with({"ran": 2, "failed": [pinned, other],
+                           "seconds": 1.0, "files": 1})
+    assert pinned_row["known_env_failed_count"] == 1
+    assert pinned_row["known_env_failed"] == [pinned]
+    assert set(pinned_row["candidate"]) == {"ran", "failed", "seconds", "files"}
+    assert pinned_row["candidate"]["failed"] == 2
+
+    split = VG._known_env_split([pinned, other])
+    split_row = row_with({"ran": 2, "failed": split["failed"],
+                          "known_env_failed": split["known_env_failed"],
+                          "seconds": 1.0, "files": 1})
+    assert split_row["known_env_failed_count"] == 1
+    assert split_row["known_env_failed"] == [pinned]
+    assert set(split_row["candidate"]) == {"ran", "failed", "seconds", "files"}

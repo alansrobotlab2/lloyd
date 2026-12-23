@@ -3491,7 +3491,7 @@ def test_the_roster_advisory_entered_the_row_literals_without_moving_a_cite():
 
 
 def test_moving_the_cli_dispatch_to_the_foot_left_the_cited_region_byte_for_byte_alone():
-    """#5123 clause 5. Deleting two lines at :3340 moved nothing anyone is holding.
+    """#5123 clause 5, narrowed by #5148. Deleting two lines at :3340 moved nothing held.
 
     `scripts/automod/vault_round.py`'s CLI guard used to sit at :3340 and is now the file's
     last statement (its `def`-ordering half is pinned by
@@ -3513,22 +3513,24 @@ def test_moving_the_cli_dispatch_to_the_foot_left_the_cited_region_byte_for_byte
     bound, and its own review rung named it ("the node's new AST assert is off by one and
     cannot fail on an un-moved guard"); the corrected bound reddens this node on that tree,
     which is what makes the sentence above about the ordering half true rather than intended.
-    The region compare against
-    `HEAD`'s copy is deliberately a watcher of the PENDING diff, not of the tree: it is
-    equal-by-consequence once this round's commit is `HEAD`, exactly like the sibling node
-    `test_an_insertion_leaves_no_citation_into_vault_round_behind`, whose own docstring says
-    it is watching the diff and that an unchanged tree is the case where nothing needs
-    watching. Its job is to fire on a diff that edits anything above old :3340 — #5123's diff
-    touches the file's COMMENTS below the guard for exactly that reason, and one edited
-    comment line below the last cite and above the old guard turns this node red. That is also
-    why the now-doubly-false census comment above the old guard was left standing rather than
-    corrected here: the comment fix is owed separately, precisely so this region stays
-    untouched by the move.
+    The old whole-region compare against `HEAD`'s copy was deliberately a watcher of the
+    PENDING diff, not of the tree: it was equal-by-consequence once this round's commit was
+    `HEAD`, exactly like the sibling node
+    `test_an_insertion_leaves_no_citation_into_vault_round_behind`. It fired only on an
+    implementer's uncommitted tree and could never refuse a landing, while blocking every
+    content edit above old :3340 — including the row projection #5148 needs. It is removed.
+
+    What that slice uniquely protected was an UNREGISTERED line number a human holds in a
+    private note (#5123 clause 5): the registered cites stay pinned by the per-line compare
+    below and by the construct checks above, but an unregistered number had no other leg.
+    #5148 rules that trade-away explicitly so the region is editable rather than silently
+    losing that protection. The AST dispatch-ordering assert above still pins the dispatch,
+    and `test_an_insertion_leaves_no_citation_into_vault_round_behind` still pins every
+    registered cite's bytes against `HEAD`.
     """
     import ast
     import re
     src = (ROOT / _DOOR_FILE).read_text(encoding="utf-8")
-    lines = src.splitlines()
 
     raw: set[int] = set()
     for rel in _CITING_FILES:
@@ -3553,12 +3555,3 @@ def test_moving_the_cli_dispatch_to_the_foot_left_the_cited_region_byte_for_byte
         "before #5123 moved it to the foot) — the region this clause is about is only "
         "byte-unchanged if the move happened, and a dispatch at or above that line is the "
         "#5123 NameError still standing")
-
-    base = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{_DOOR_FILE}"],
-                          capture_output=True, text=True)
-    assert base.returncode == 0, base.stderr
-    base_lines = base.stdout.splitlines()
-    assert lines[:3339] == base_lines[:3339], (
-        "the region above the old guard (old :3340) is not byte-unchanged against HEAD: a "
-        "cite below :3091 has not moved, but a number a human may be holding in a note has, "
-        "and VAULT_ROUND_CITES_MOVED is the record that makes that honest rather than silent")
