@@ -2558,11 +2558,18 @@ def _reflip_bar_problems(block: str) -> list[str]:
                         "(item 4151) is in the tree as of item 4716; a bar still claiming "
                         "both rails are absent misstates the protection that now stops the "
                         "move, and a claim nobody can locate is not a check")
-    if "round-row rail" not in low or "does not exist in the tree" not in low:
-        problems.append("[rail: round row unbuilt] the bar must keep saying the "
-                        "round-row rail (item 4172) is NOT in the tree. #4716 built one of "
-                        "the two ruled classes; a reader who thinks both stand will flip on "
-                        "a false shield for the class that is still only prose")
+    if "round-row rail (item 4172) now stands in the tree" not in low:
+        problems.append("[rail: round row stands] the bar must say the round-row rail "
+                        "(item 4172) is in the tree as of item 5165; a bar still claiming "
+                        "it is absent misstates the protection that now stops the move")
+    if "recent_round_moves" not in low:
+        problems.append("[rail names its round-row guard] the sentence claiming the "
+                        "round-row rail stands has to name the function that holds it, "
+                        "or the claim is prose a reader cannot verify against the tree")
+    if "round_row_refused" not in low:
+        problems.append("[rail publishes its round-row refusals] the bar has to name the "
+                        "tick event key the rail publishes under, beside `suppressed` and "
+                        "`spent_refused`, so a reader can tell which rail stopped a move")
     if "spent_moves" not in whole:
         problems.append("[rail names its guard] the sentence claiming the spent-class rail "
                         "stands has to name the function that holds it, or the claim is "
@@ -2735,8 +2742,13 @@ def test_the_ruled_reflip_bar_pin_reddens_on_its_own_deletion():
     assert "[rail: spent class stands]" in labels(
         block.replace("spent-class rail stands in the tree",
                       "spent-class rail is not in the tree"))
-    assert "[rail: round row unbuilt]" in labels(
-        block.replace("does not exist in the tree", "stands in the tree"))
+    assert "[rail: round row stands]" in labels(
+        block.replace("round-row rail (item 4172) now stands in the tree",
+                      "round-row rail (item 4172) does not exist in the tree"))
+    assert "[rail names its round-row guard]" in labels(
+        block.replace("recent_round_moves", "the guard"))
+    assert "[rail publishes its round-row refusals]" in labels(
+        block.replace("round_row_refused", "the refusals"))
     assert "[rail names its guard]" in labels(
         block.replace("spent_moves", "the guard"))
     # The inadmissible measure softened, its mechanism dropped, its figures dropped.
@@ -9336,6 +9348,106 @@ def _mv(iid: int, status: str, note: str = "") -> dict:
     `agreement` and the write gates are called with)."""
     return {"item_id": iid, "status": status, "tags_add": [], "tags_remove": [],
             "note": note}
+
+
+def test_the_round_row_rail_reads_recent_backlog_implement_rows(tmp_path, monkeypatch):
+    """Clauses 1 and 2: the refusal reads raw `backlog_implement` rows inside 6 h.
+
+    The round may already be over: `round_flag` answers `none` once a round settles
+    or aborts, and this rail exists for precisely that window. A `round_start` row
+    alone must not refuse — measured at triage, that event names only 283 items
+    against 651 for `backlog_implement`, so keying on it would miss the class.
+    """
+    led = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(S, "LEDGER_PATH", led)
+    now = 1_000_000.0
+    window = W.ROUND_ROW_WINDOW_S
+
+    # 1: recent `started` row, round settled afterwards — refused despite `none` flag.
+    _ev(event="backlog_implement", item_id=1, phase="started", ts=now - 60.0,
+        round_id="SM_20261224_010000")
+    _ev(event="settled", item_id=1, ts=now - 30.0, round_id="SM_20261224_010000")
+    # 2: recent `finished` row whose round aborted — also refused.
+    _ev(event="backlog_implement", item_id=2, phase="finished", ts=now - 120.0,
+        round_id="SM_20261224_010100")
+    _ev(event="abort", item_id=2, ts=now - 60.0, round_id="SM_20261224_010100")
+    # 3: only a `round_start` row, no `backlog_implement` row — NOT refused.
+    _ev(event="round_start", item_id=3, ts=now - 60.0, round_id="SM_20261224_010200")
+    # 4: both `backlog_implement` rows are older than the window — NOT refused;
+    #    the newest row decides recency.
+    _ev(event="backlog_implement", item_id=4, phase="started", ts=now - window - 1.0,
+        round_id="SM_20261224_010300")
+    _ev(event="backlog_implement", item_id=4, phase="finished", ts=now - window - 2.0,
+        round_id="SM_20261224_010300")
+    # 5: no round row at all — NOT refused.
+    # 6: recent row but the proposal is `draft`, not the ruled un-park — NOT refused.
+    _ev(event="backlog_implement", item_id=6, phase="started", ts=now - 60.0,
+        round_id="SM_20261224_010600")
+
+    moves = [_mv(1, "up_next"), _mv(2, "up_next"), _mv(3, "up_next"),
+             _mv(4, "up_next"), _mv(5, "up_next"), _mv(6, "draft")]
+    assert W.recent_round_moves(moves, led, now=now) == {1, 2}
+
+    # The window edge is exact: a row exactly 6 h old is outside it.
+    _ev(event="backlog_implement", item_id=7, phase="started", ts=now - window,
+        round_id="SM_20261224_010700")
+    assert W.recent_round_moves([_mv(7, "up_next")], led, now=now) == set()
+    _ev(event="backlog_implement", item_id=7, phase="finished", ts=now - window + 1.0,
+        round_id="SM_20261224_010700")
+    assert W.recent_round_moves([_mv(7, "up_next")], led, now=now) == {7}
+
+
+def test_the_round_row_rail_refuses_the_write_and_publishes_its_own_key(board, monkeypatch):
+    """Clauses 1 and 3 end to end: the move is not written, the score is untouched,
+    and the refusal is published as `round_row_refused` beside `suppressed` and
+    `spent_refused` — not folded into `move_contradicts_flag`."""
+    from workers.sources import _common as C
+    from workers import board_disagreement as D
+
+    _ten_item_board(board)
+    led = S.LEDGER_PATH
+    now = time.time()
+    # Item 5: draft on the board, recent round row, round already aborted.
+    _ev(event="backlog_implement", item_id=5, phase="started", ts=now - 60.0,
+        round_id="SM_20261224_010000")
+    _ev(event="abort", item_id=5, ts=now - 30.0, round_id="SM_20261224_010000")
+    # Item 1: draft on the board, no round row — the control move that must be written.
+    raw = [{"item_id": 5, "status": "up_next", "note": "re-offer after the abort"},
+           {"item_id": 1, "status": "up_next", "note": "fresh item"}]
+    expected = {5: ("draft", "round aborted; offered again"),
+                1: ("up_next", "fresh item")}
+    current = {5: "draft", 1: "draft"}
+    parsed = W.parse_steward({"moves": raw})
+    monkeypatch.setattr(B, "desired_statuses", lambda *a, **k: dict(expected))
+    monkeypatch.setattr(D, "window_now", lambda **kw: dict(NO_WINDOW))
+
+    async def turn(prompt, **kw):
+        return {"text": "", "session_id": "s", "stop_reason": "stop", "num_turns": 1,
+                "structured": {"moves": raw, "next_pick": 0, "next_pick_reason": "",
+                               "summary": "net 0 today"}}
+    monkeypatch.setattr(C, "run_prompt_in_session", turn)
+    out = asyncio.run(W.execute(SimpleNamespace(payload={"apply": True})))
+
+    assert out["status"] == "success", out
+    assert _load(board, 1).status == "up_next", "the control move was not written"
+    assert _load(board, 5).status == "draft", (
+        "an item with a recent round row was moved to up_next despite the round-row rail")
+
+    row = [e for e in S.read_events(path=led) if e.get("event") == "board_steward"][-1]
+    assert [m["item_id"] for m in row["applied"]] == [1]
+    assert [m["item_id"] for m in row["round_row_refused"]] == [5], (
+        "the round-row refusal was not published under its own key")
+    assert row["suppressed"] == [], (
+        "the round_flag rail is credited with a refusal it never made")
+    assert row["spent_refused"] == [], (
+        "the spent rail is credited with a refusal it never made")
+    assert "refused by the round-row rail" in out["summary"], out["summary"]
+
+    # The refusal gates the WRITE, never the MEASURE: the score still counts both
+    # proposals exactly as `agreement()` scored them.
+    agree = row["agreement"]
+    assert agree == W.agreement(parsed["moves"], expected, current)
+    assert agree["judged"] == 2
 
 
 def test_the_spent_rail_reads_the_machine_s_latest_status_moved_row():

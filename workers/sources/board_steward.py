@@ -1134,6 +1134,76 @@ def spent_moves(moves: list[dict], ledger: Path) -> set[int]:
             and any(mark in stamp[1] for mark in _SPENT_MARK)}
 
 
+#: The recency window of the round-row rail (#5165, item 4172's class). The ruling
+#: words the class literally — "the store already carries a round row before the
+#: move" — and read that way it freezes 651 items, 175 of them permanently
+#: un-movable (measured at triage 2026-12-12). Wall-clock-bounded instead, the
+#: window covers #4172's own gap (1m54s between `round_start` and the applied move)
+#: with room: the tick interval is 900 s, so 6 h is six ticks of margin and still
+#: refuses only the three items whose newest round row is younger than 6 h on the
+#: live ledger. A younger round is exactly the just-settled / just-aborted window
+#: `round_flag` cannot see — its input is the `unfinished_rounds` projection, which
+#: names an item only while a round is not over.
+ROUND_ROW_WINDOW_S = 6 * 3600
+
+
+def recent_round_moves(moves: list[dict], ledger: Path,
+                       *, now: float | None = None) -> set[int]:
+    """Proposed `up_next` moves the store refuses because a round row is RECENT.
+
+    The second of owed-check's two ruled rail classes (#4409's ruling of 2026-11-22,
+    item 4172's mis-move): the store already carries a round row before the move,
+    and #4172 applied `up_next` 1m54s after its own `round_start` while the steward's
+    note read "no round live". The guard reads rows, not the model's note — the same
+    words the spent rail's ruling uses, and the same ordering: it gates the WRITE,
+    never the MEASURE, because `agreement()` has already scored the proposal.
+
+    The row source is `backlog_implement`, NOT `round_start`. Measured at triage:
+    `round_start` names 283 items, `backlog_implement` 651 — keying on the start
+    event alone misses more than half the class. The rows are read RAW
+    (`_ledger_events`), not through `implement_history`: that reader drops `declined`
+    rows and folds `skipped` rows into their `started`, which is the right bookkeeping
+    for attempt accounting but would make a round that never ran a turn invisible here.
+    A round that aborted before its turn still carries a `started` row, and that row
+    is exactly what the rail exists to see.
+
+    RECENCY, not existence, is the predicate. The literal ruling ("a round row before
+    the move", any age) freezes every item whose round ever ran — 651 items on the
+    live ledger, 175 of them permanently un-movable because 169 of those rows are
+    older than 24 h, including every aborted round that never landed. The window is
+    wall-clock from the tick: an item whose newest `backlog_implement` row is younger
+    than `ROUND_ROW_WINDOW_S` is refused regardless of whether that round has since
+    settled, aborted, or landed — `round_flag` answers `none` for all three once the
+    round is over, which is the #4172 window this rail closes.
+
+    Only `up_next` is refused, for the same reason as `spent_moves`: the ruled class
+    is the UN-PARK onto the implement pool, and `-> in_progress` is deliberately NOT
+    gated here either — `move_contradicts_flag`'s docstring records that decision for
+    the reverse direction, and this rail answers a different question ("a round row
+    exists and is recent") rather than the flag's ("a round is live right now").
+
+    `now` is keyword-only and defaults to the wall clock; tests pass it explicitly so
+    the window edge is a number and not a sleep. Returns item ids only, published by
+    `execute` under its own key beside `spent_refused`.
+    """
+    from scripts.automod import backlog as B
+
+    stamp_now = time.time() if now is None else float(now)
+    newest: dict[int, float] = {}
+    for d in B._ledger_events(ledger, "backlog_implement"):
+        iid = d.get("item_id")
+        if not isinstance(iid, int):
+            continue
+        stamp = d.get("ts")
+        if not isinstance(stamp, (int, float)):
+            continue
+        newest[iid] = max(newest.get(iid, 0.0), float(stamp))
+    return {int(m["item_id"]) for m in moves
+            if str(m.get("status") or "").strip().lower() == "up_next"
+            and (stamp := newest.get(int(m.get("item_id") or 0))) is not None
+            and stamp_now - stamp < ROUND_ROW_WINDOW_S}
+
+
 def _event_line(d: dict, *, item_refs: dict[str, int] | None = None) -> str:
     keep = ("event", "item_id", "round_id", "phase", "verdict", "acceptance", "commit",
             "reason", "detail", "closed", "from", "to", "by", "outcome")
@@ -1940,6 +2010,19 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     spent_refused = [m for m in writable if int(m["item_id"]) in spent]
     if spent:
         writable = [m for m in writable if int(m["item_id"]) not in spent]
+    # The round-row rail, item 4172's class and the fourth gate on the write (#5165).
+    # Same ordering as the two gates above: `agree` has already scored the proposal,
+    # so this declines the WRITE and leaves the MEASURE alone. Keyed on RAW
+    # `backlog_implement` rows inside a wall-clock window — NOT on `round_flag`, whose
+    # input is the `unfinished_rounds` projection that answers `none` the moment a
+    # round settles or aborts, and NOT folded into `move_contradicts_flag`, whose
+    # docstring records the deliberate reverse-direction decision. Published under its
+    # own key beside `spent_refused`: a proposal can appear in `suppressed`, in
+    # `spent_refused` and here at once, since three rails can be right about one move.
+    recent = recent_round_moves(parsed["moves"], ledger)
+    round_row_refused = [m for m in writable if int(m["item_id"]) in recent]
+    if recent:
+        writable = [m for m in writable if int(m["item_id"]) not in recent]
 
     applied: list[dict] = []
     if apply:
@@ -1987,6 +2070,14 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                     # `suppressed` would conclude the rail never fired on a tick where it
                     # refused every move it saw.
                     "spent_refused": spent_refused,
+                    # #5165: what THE ROUND-ROW RAIL refused, published on the same
+                    # terms as `suppressed` and `spent_refused` beside it and under its
+                    # own key, because the three refusals are different rulings — the
+                    # flag holds an item for a live round, the spent rail is owed-check's
+                    # bar against un-parking a spent item, this one is the store's own
+                    # recent round row. A reader who sees only `suppressed` would
+                    # conclude the rail never fired on a tick where it refused a move.
+                    "round_row_refused": round_row_refused,
                     "next_pick": parsed["next_pick"],
                     "next_pick_reason": parsed["next_pick_reason"],
                     "agreement": agree, "applied": applied, "board_health": health,
@@ -2051,8 +2142,12 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     # only on the tick where the rail refused something.
     spent_said = (f", {len(spent_refused)} refused by the spent rail"
                   if spent_refused else "")
+    # #5165's rail, named separately from the spent refusal: a tick can refuse one
+    # move for each rail, and the reader has to see which class stopped it.
+    round_row_said = (f", {len(round_row_refused)} refused by the round-row rail"
+                      if round_row_refused else "")
     counts = (f"{len(parsed['moves'])} move(s) {verb}{refused}{abstained}"
-              f"{misbound_said}{spent_said}, agreement "
+              f"{misbound_said}{spent_said}{round_row_said}, agreement "
               f"{rate} ({len(agree['agree'])} agree, "
               f"{len(agree['disagree'])} disagree, {len(agree['no_opinion'])} "
               f"where the machine abstains, {len(agree['missed'])} missed); "

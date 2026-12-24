@@ -2311,8 +2311,13 @@ workers:
     # write on the item's NEWEST `status_moved` reason read from the ledger rows, in
     # both spellings the machine parks with — `attempts are spent` (24 rows) and
     # `attempt is spent` (42 rows), 0 carrying both, of the 2113 `status_moved` rows
-    # live on 2026-11-30. The round-row rail (item 4172) does not exist in the tree:
-    # that half is still a bar a flip has to clear, not a protection that stands.
+    # live on 2026-11-30. The round-row rail (item 4172) now stands in the tree too:
+    # as of item 5165, `workers/sources/board_steward.py::recent_round_moves` refuses
+    # the steward's `up_next` write when the item's newest raw `backlog_implement` row
+    # is less than 6 h old, whether that round has since settled or aborted, and
+    # publishes the refusal as `round_row_refused` beside `suppressed` and
+    # `spent_refused`. Both ruled rails therefore stand in the tree; condition (b)
+    # pre-flip evidence remains a separate prerequisite before `apply` can be re-armed.
     # (b) Pre-flip evidence,
     # and `judgement.rate` is INADMISSIBLE for a re-flip — it is pre-flip-only
     # because `agreement()` never re-scores an applied status, so the
