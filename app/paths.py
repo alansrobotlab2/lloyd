@@ -637,3 +637,9 @@ EVAL_MEASUREMENTS_DIR = DATA_ROOT / "eval" / "measurements"
 # broke the architecture-doc anchors at app/paths.py:227 and :310 (round
 # SM_20261224_031514's tests rung, 12 new failures).
 CONSTRAINT_CONFLICT_BASELINES_DIR = EVAL_BASELINES_DIR / "constraint_conflict"
+# The automod hygiene journal (`scripts/automod/hygiene.py`): one JSON line per action
+# its `apply` and `empty-trash` take — a scratch checkout removed, a stray renamed into
+# `~/lloyd-work-trash/<stamp>/`, an `automod/` branch deleted with the sha it pointed
+# at — so every one of them can be found and undone. Declared LAST for the line-anchor
+# reason given above.
+AUTOMOD_HYGIENE_JOURNAL = DATA_ROOT / "automod" / "hygiene.jsonl"

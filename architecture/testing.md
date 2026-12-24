@@ -34,6 +34,14 @@ git worktree add --detach ~/lloyd-work/check-$$ HEAD && cd ~/lloyd-work/check-$$
 git worktree remove --force ~/lloyd-work/check-$$   # after
 ```
 
+Or let one command make and remove it (2026-12-24; the removal is in a
+`finally` that `timeout`'s SIGTERM still reaches): from `~/lloyd`,
+`.venvs/lloyd/bin/python -m scripts.automod.hygiene checkout HEAD --
+~/lloyd/.venvs/lloyd/bin/python -m pytest -q tests/<file>`. Reading one file at
+a commit needs no checkout at all: `git show <rev>:<path>`. Unattended sessions
+cut about 1.3 GiB of these a day and left most of them for the retention sweep
+(automod.md §11.1).
+
 `LLOYD_ALLOW_LIVE_TREE_TESTS=1` exists for a human who means it. A round must
 never set it.
 

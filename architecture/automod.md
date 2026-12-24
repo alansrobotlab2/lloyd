@@ -5148,6 +5148,126 @@ what code is running in production, where a silently dropped line means you
 cannot reconstruct what landed. A test asserts the two behave differently so
 nobody refactors them together.
 
+### 11.1 The work root and its hygiene (2026-12-24)
+
+`~/lloyd-work` held 741 entries and 11 GB on 2026-12-24: 97 directories and
+650 loose files. By the session that first names each one (a scan of the
+transcripts): autocode turns 35 dirs / 4.5 GB, autotriage 13 / 2.2 GB,
+owed-check 16 / 1.6 GB, review graders 10 / 1.4 GB, rounds 10 / 0.95 GB; the
+loose files (probe scripts, logs, patches, two copies of `workers.db`) are
+about 45 MB. In eight days 131 sessions cut a checkout there and 86 of them
+tried to remove it; a checkout leaks when the turn ends, times out or forgets
+between `git worktree add` and `git worktree remove`. The recipe they follow
+is conftest's refusal of the live tree, which until now quoted
+`git worktree add --detach ~/lloyd-work/check-$$ HEAD` and left the removal to
+the reader.
+
+**It is not a pile of old entries.** The retention sweep (`retention-sweep.py`
+rungs 11, 11b and #3003, nightly with `--apply` under autonomy task 79)
+already reclaims every directory 7 days after its own mtime. So the store is a
+rolling window of inflow, about 1.3 GiB a day: 9.2 GiB of it is under 7 days
+old by the newest mtime inside, and everything older than 14 days adds up to
+67 MiB. What the sweep never removes: plain files (#4463 only tightens their
+mode), and an `SM_`-named directory with no ledger row (its clause 3). Two
+things the sweep does that this section's tool will not: it ages a directory
+on its top-level mtime, which a checkout in use deep inside does not renew,
+and it removes a registered checkout with `git worktree remove --force` and
+then `rmtree`, uncommitted files and all.
+
+**Strays held a round slot again.** `autocode._loop_worktrees` counts any
+registered `SM_*` directory as an open round. `SM_20261222_130302-base-613ca43bc`,
+a session's base checkout laid out like a round (`…/home/lloyd`), counted
+against depth 2 from 2026-12-22 13:03: the guard logged "3 round(s) open,
+depth 2" 16 times by 12-24 10:17, and with one real round open it read the
+loop as full. It is 2026-10-01's incident (§3.2f, "What counts as an open
+round") one prefix in. `_PSEUDO_ROUND` now sends a digit-led `SM_` name that
+is not exactly a minted id (`SM_<8 digits>_<6 digits>`, or its `-drill`) to the
+stray list. No switch: it is a bug fix, pinned by
+`tests/test_automod_ar_hygiene.py::test_a_checkout_named_after_a_round_is_not_an_open_round`.
+
+**The inflow.** `python -m scripts.automod.hygiene checkout <rev> -- <cmd>`
+makes a detached checkout `~/lloyd-work/hyg-<pid>-<sha>`, runs the command in
+it, and removes it in a `finally` that SIGTERM and SIGHUP reach (§3.2f.1: the
+default SIGTERM skips `finally`). Conftest's refusal and
+`architecture/testing.md` now give that command first, keep the manual route,
+and say that reading a file at a commit needs no checkout
+(`git show <rev>:<path>`). The system-prompt paragraph (`_data_home_hint`) was
+left alone: its prose is held under 700 characters by
+`tests/test_data_home_hint.py`, and its own docstring calls it the weakest of
+the three places a session reads this.
+
+**The pruner.** `python -m scripts.automod.hygiene plan` (read-only, the
+default) prints every candidate with its class, age, size and reason, and every
+kept class with its reason; `apply --confirm [--plan saved.json]` performs that
+plan, or the part of a saved one that is still a candidate. The rules, each
+pinned in `tests/test_automod_ar_hygiene.py`:
+
+- It acts only on direct children of `worktree.WORK_ROOT`, on the loop's `automod/<round>`
+  branches, and on its own trash. `check_root` refuses an empty,
+  relative, missing, symlinked or misnamed root, a home, a checkout, and one
+  that overlaps the production tree or the data root (the 2026-09-29 rule).
+- Kept whatever their age: the production tree, a symlink, the gate's `.t`
+  root (the sweep bounds its children, #4697), the round `current.json` names
+  or one with a live marker, a registered round or `review_` worktree, anything
+  a running process holds (cwd, root, exe or an open fd under `/proc`), any
+  path a session written in the last `live_session_days` names, any path a
+  queued or running job's payload names. An unreadable source keeps everything
+  and makes `apply` refuse.
+- Age is the NEWEST mtime anywhere inside an entry, and for a round id the
+  later of that and its newest ledger row; nothing under `min_age_days` (14)
+  is a candidate.
+- A registered checkout goes through `git worktree remove`, never `--force`.
+  One with uncommitted or untracked files, a locked one, or one whose HEAD is
+  on no ref is kept and the plan says which; it is checked again just before
+  the remove. A clone whose branch or HEAD commits are on no production ref is
+  kept; so is a worktree registered in another repository.
+- An unregistered directory or file is renamed into
+  `~/lloyd-work-trash/<UTC stamp>-<pid>/` beside the root (outside it, so the
+  sweep's scratch window never reaches it), with a manifest naming where each
+  entry came from; a rename to another filesystem is refused, never turned into
+  a copy. `empty-trash --confirm` removes a trash directory only when it is a
+  stamp-named real directory carrying this tool's manifest and its manifest's
+  `created_at` is past `trash_age_days` (14).
+- Branches: deleted with `git update-ref -d <ref> <planned sha>` (a branch that
+  moved since the plan is not deleted) only when the round is settled (not
+  live, not checked out, newest tip/ledger date past `branch_min_age_days`, 30)
+  and its tip is an ancestor of `main` or of `refs/automod/rounds/<round>`. A tip
+  on no other ref is a sole record and kept, as the sweep's clause 12 keeps it.
+  `refs/automod/rounds/*` is never a candidate: it is the only copy of a
+  squashed landing's history (§6.1), read by `reopen_reverted_landings` and
+  `merge_risk_replay`, and on 2026-12-24 none of the 1,949 tips was an ancestor
+  of `main`, so none was even redundant.
+- Markers and round state directories are reported only. A stale
+  `land.running` is evidence: `backlog._reverify_decision` demotes a green
+  claim on a PRESENT marker whose pid is gone, so `state.clear_land_marker`
+  would change a verdict, and #3926 leaves gate markers for their readers.
+  The state directories are #1037's hold, re-asked at 10,000 dirs or 500 MB.
+- Every `apply` and `empty-trash` action is one line in
+  `app.paths.AUTOMOD_HYGIENE_JOURNAL` (`hygiene.jsonl` in the data root's `automod/`):
+  action, class, reason, bytes, age, result, the trash path or the deleted sha.
+
+**Wiring.** Autocode's housekeeping calls `hygiene.housekeeping_tick()`: once
+per `automod.hygiene.report_interval_hours` (24), on its own thread and only
+from production's own tree, it builds the plan and appends one `hygiene_plan`
+row to the ledger (candidates, reclaimable bytes, counts and bytes per class,
+rails, thresholds). `automod.hygiene.apply_unattended` ships **off**, the one
+unattended switch in this review that does: the plan has been read once, by
+hand, and the sweep already bounds the store. On, the same pass performs the
+plan. Undo: `false`; read each pass, no restart. A round may not change the
+block (`spec.HYGIENE_DENIED_KEYS`). Nothing reads `hygiene_plan` as a verdict.
+
+**What the plan said on 2026-12-24** (`min_age_days` 14): 497 candidates,
+40.8 MiB: 485 loose files (38.7 MiB) and 12 `SM_`-named directories with no
+round behind them (2.1 MiB), all to the trash. Kept: 246 young entries
+(9.79 GiB), 2 referenced, the live and the open round, `.t`; 240 sole-record
+branches, 26 landed branches under 30 days (the sweep deletes them at 30), 2
+checked out; 1,949 keep-refs; 7 stale markers (6 `gate.running` from
+2026-09-20 to 11-17, and `SM_20261124_152419/land.running`); 3,786 state dirs,
+316 MiB. At 7 days the candidates are 581 entries, 41.9 MiB; at 3 days, 667
+and 359 MiB. No age a "days, not hours" rule allows reaches the 9 GiB: that
+is the inflow's to fix, which is why the checkout helper is the larger half of
+this change.
+
 ---
 
 ## 12. Operating it

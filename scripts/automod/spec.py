@@ -1001,6 +1001,12 @@ CONFIG_DENIED_KEYS = CONFIG_DENIED_KEYS + JUDGE_CONFIG_DENIED_KEYS
 GATE_SELECTION_DENIED_KEYS: tuple[str, ...] = ("automod.gate.test_selection",)
 CONFIG_DENIED_KEYS = CONFIG_DENIED_KEYS + GATE_SELECTION_DENIED_KEYS
 
+#: Nor arm, or loosen, the unattended work-root pruner (`scripts/automod/hygiene.py`):
+#: `apply_unattended` is a deleter that runs with no one watching, and its ages are
+#: what stands between it and a checkout somebody is still using.
+HYGIENE_DENIED_KEYS: tuple[str, ...] = ("automod.hygiene",)
+CONFIG_DENIED_KEYS = CONFIG_DENIED_KEYS + HYGIENE_DENIED_KEYS
+
 
 # ---------------------------------------------------------------------------
 # the `.gitignore` comment lane (#4721), and the registry naming which judge

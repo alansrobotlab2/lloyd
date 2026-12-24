@@ -1785,6 +1785,13 @@ _LOOP_WORKTREE_ROOT = Path.home() / "lloyd-work"
 #: calibration checkout (`review_<label>`). Everything else under the root is
 #: somebody's scratch.
 _LOOP_WORKTREE_PREFIXES = ("SM_", "review_")
+#: A digit-led `SM_` name that is not exactly a minted round id (`SM_<8>_<6>`, or
+#: its `-drill`) is a session's scratch named after a round, not a round:
+#: `SM_20261222_130302-base-613ca43bc/home/lloyd`, cut by hand at a round's base,
+#: counted as an open round from 2026-12-22 13:03, and the guard logged "3 round(s)
+#: open, depth 2" 16 times by 12-24 10:17 (`SM_5281_check` is the same shape).
+#: Letter-led names (`SM_A`, the tests' rounds) are left to the prefix rule.
+_PSEUDO_ROUND = re.compile(r"SM_\d(?!\d{7}_\d{6}(?:-drill)?$).*")
 
 
 def _loop_worktrees(paths: list[str]) -> tuple[list[str], list[str]]:
@@ -1811,7 +1818,7 @@ def _loop_worktrees(paths: list[str]) -> tuple[list[str], list[str]]:
         if resolved == live:
             continue
         top = resolved[len(root) + 1:].split("/", 1)[0] if resolved.startswith(root + "/") else ""
-        if not top.startswith(_LOOP_WORKTREE_PREFIXES):
+        if not top.startswith(_LOOP_WORKTREE_PREFIXES) or _PSEUDO_ROUND.fullmatch(top):
             stray.append(raw)
         elif top not in seen:
             # One round, one entry. The review rung registers its snapshot as a
@@ -2158,6 +2165,14 @@ def _housekeeping_passes(src_cfg: dict) -> None:
             logger.info("scorecard row recorded")
     except Exception as exc:
         logger.warning("scorecard record failed: %s", exc)
+    try:
+        # Work-root hygiene: a read-only plan once a day on its own thread, one
+        # `hygiene_plan` ledger row; it acts only under
+        # `automod.hygiene.apply_unattended`, which ships off.
+        from scripts.automod import hygiene as HY
+        HY.housekeeping_tick()
+    except Exception as exc:
+        logger.warning("hygiene pass failed: %s", exc)
 
 
 def _escalate_review_disagreement(candidate, round_id: str | None) -> bool:

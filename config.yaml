@@ -1994,6 +1994,27 @@ automod:
   selection:
     prefer_improvement: false
     net_lines_budget: null
+  # Work-root hygiene (scripts/automod/hygiene.py, architecture/automod.md
+  # §11.6). `python -m scripts.automod.hygiene plan` is read-only; with
+  # `report` on, autocode's housekeeping takes that plan once per
+  # `report_interval_hours` and writes one `hygiene_plan` ledger row (counts
+  # and reclaimable bytes per class). `apply_unattended` SHIPS OFF on purpose:
+  # on, the same pass performs the plan — strays renamed into
+  # ~/lloyd-work-trash/<stamp>/, clean scratch checkouts through
+  # `git worktree remove` (never --force), settled `automod/` branches whose
+  # tip is kept elsewhere. Undo: false. Ages are in days, every one >= 1.
+  # Read each pass: no restart. A round may not change this block
+  # (spec.HYGIENE_DENIED_KEYS).
+  hygiene:
+    report: true
+    apply_unattended: false
+    min_age_days: 14
+    branch_min_age_days: 30
+    trash_age_days: 14
+    report_interval_hours: 24
+    # A session whose transcript was written this recently counts as live, and
+    # a path it names is kept whatever its age.
+    live_session_days: 3
 
 # Write-time dedupe for backlog_write_task (agent_mcp/backlog_similar.py).
 # Every create is checked against the board: the qmd daemon's reranked vector
