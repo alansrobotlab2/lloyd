@@ -3625,9 +3625,17 @@ class Gate:
         if imp.returncode != 0:
             return False, f"import smoke failed: {(imp.stdout + imp.stderr)[-800:]}", {}
 
+        # Stale line citations (`scripts/automod/reanchor.py`): seconds here instead of
+        # a doc-claims refusal 25 minutes into the `tests` rung. Helper at the foot.
+        stale = _stale_citations_verdict(self.worktree, self.base, self.report.head)
+        if stale is not None and not stale[0]:
+            return stale
+        cite_note = f"; {stale[1]}" if stale is not None and stale[1] else ""
+        cite_data = stale[2] if stale is not None else {}
+
         changed_py = [p for p in self.report.changed_paths if p.endswith(".py")]
         if not changed_py:
-            return True, "compiled; imports clean; no python changed", {}
+            return True, f"compiled; imports clean; no python changed{cite_note}", cite_data
 
         head_findings = _pyflakes(self.python, self.worktree, changed_py)
         # `_scratch_dir`, never a path read off a subprocess: see its docstring
@@ -3651,8 +3659,9 @@ class Gate:
         new = head_findings - base_findings
         if new:
             return False, f"{len(new)} new pyflakes finding(s): {sorted(new)[:5]}", {
-                "new": sorted(new)}
-        return True, f"compiled; imports clean; no new pyflakes ({len(head_findings)} pre-existing)", {}
+                "new": sorted(new), **cite_data}
+        return True, (f"compiled; imports clean; no new pyflakes ({len(head_findings)} "
+                      f"pre-existing){cite_note}"), cite_data
 
     def rung_pyright(self):
         """OBSERVE-ONLY type-check delta over the round's python (#2450).
@@ -8202,3 +8211,57 @@ def _owned_flinches(gate, flinched: list[str], history: dict[str, int],
         touched = set()
     return [n for n in flinched
             if not history.get(n) and n.split("::", 1)[0] in touched], mode
+
+
+# Stale line citations, refused at `static` (architecture/testing.md,
+# "Re-anchoring line citations").
+# --------------------------------------------------------------------------- #
+
+#: `automod.gate.stale_citations`: "enforce" refuses a diff that leaves a line
+#: citation pointing at a line the diff moved; "advisory" records it in the rung's
+#: detail and data and refuses nothing; "off" skips the check.
+STALE_CITATIONS_DEFAULT = "enforce"
+
+
+def _stale_citations_verdict(worktree: Path, base: str, head: str | None):
+    """`(ok, detail, data)` for the citations this diff left stale, or None when off.
+
+    Over 30 days to 2026-12-24, 112 of 216 failed `tests` rungs named a doc-claims node
+    and 59 failed on nothing else; most of those were `path:NNN` citations an insert had
+    moved, found 25 minutes into the suite. `scripts.automod.reanchor` computes the same
+    answer from the diff in seconds, so a stale citation is refused here, with the exact
+    command, while the turn still has the time to run it. Read-only: the check runs the
+    tool as a dry run against the committed head and never touches the round's commit,
+    and it reads no clock. A citation the tool cannot map (its line was rewritten) is
+    named in the detail but never refuses: only the suite can say whether the rail still
+    reads it. A check that cannot run is recorded and passes — it is an accelerator in
+    front of the `tests` rung, which still grades every rail.
+    """
+    mode = str(_gate_cfg("stale_citations", STALE_CITATIONS_DEFAULT) or "off").lower()
+    if mode not in ("enforce", "advisory"):
+        return None
+    try:
+        from scripts.automod import reanchor as RA
+        rep = RA.run(Path(worktree), base, head or "HEAD", apply=False)
+    except Exception as exc:  # noqa: BLE001 — the tests rung is still the verdict
+        return True, f"stale-citation check did not run ({type(exc).__name__}: {exc})", {
+            "stale_citations": {"status": "unevaluated", "error": str(exc)[:300]}}
+    rewrites = [f"{r.citation.citing}:{r.citation.lineno} `{r.citation.text}` -> "
+                f"{r.new_a}" + (f"-{r.new_b}" if r.new_b is not None else "")
+                for r in rep.rewrites]
+    unmapped = [f"{p.citation.citing}:{p.citation.lineno} `{p.citation.text}` "
+                f"({p.detail.reason})" for p in rep.blocking]
+    data = {"stale_citations": {"status": "evaluated", "mode": mode,
+                                "stale": len(rewrites), "unmapped": len(unmapped),
+                                "examples": rewrites[:10],
+                                "unmapped_examples": unmapped[:10]}}
+    command = f"python3 -m scripts.automod.reanchor --base {rep.base[:12]} --apply"
+    hand = (f"; {len(unmapped)} more cite a line this diff rewrote and need a hand "
+            f"re-point (first: {unmapped[0]})") if unmapped else ""
+    if rewrites and mode == "enforce":
+        return False, (f"{len(rewrites)} line citation(s) still point at lines this diff "
+                       f"moved (first: {'; '.join(rewrites[:3])}). Run `{command}` in "
+                       f"the worktree, commit, and gate again{hand}"), data
+    if rewrites:
+        return True, f"advisory: {len(rewrites)} stale line citation(s) — `{command}`{hand}", data
+    return True, (hand[2:] if hand else ""), data

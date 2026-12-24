@@ -2343,7 +2343,9 @@ def _diff_moved_cites(base: str) -> "dict[tuple[str, str], set[int]]":
     import subprocess
     diff = subprocess.run(["git", "-C", str(ROOT), "-c", "diff.noprefix=true", "diff", "-U0", base],
                           capture_output=True, text=True).stdout
+    mech = {rel: {i for i, _j in pairs} for rel, pairs in _mechanical_lines(base).items()}
     rel: "str | None" = None
+    oldno = 0
     out: "dict[tuple[str, str], set[int]]" = {}
     for line in diff.split("\n"):
         if line.startswith("diff --git"):
@@ -2352,12 +2354,38 @@ def _diff_moved_cites(base: str) -> "dict[tuple[str, str], set[int]]":
         if line.startswith("--- "):
             rel = line[4:].strip().removeprefix("a/")
             continue
+        if line.startswith("@@"):
+            m = re.match(r"@@ -(\d+)", line)
+            oldno = int(m.group(1)) - 1 if m else 0
+            continue
         if rel is None or not rel.endswith(".py"):
             continue
         if line.startswith("-") and not line.startswith("---"):
+            oldno += 1
+            if oldno in mech.get(rel, ()):
+                continue        # re-anchored by the tool: not a pointer this diff moved
             for tgt, start, _end, _c in _pointers_with_claims([line[1:]], 0):
                 out.setdefault((rel, _resolve_target(tgt) or tgt), set()).add(start)
     return out
+
+
+def _mechanical_lines(base: str) -> "dict[str, set[tuple[int, int]]]":
+    """`scripts.automod.reanchor.mechanical_lines` for this tree: lines whose only change is
+    their citations moved exactly where the diff moved the cited lines.
+
+    Such a number is the same claim about the same line it made at base, not one this diff
+    typed, so neither the deleted nor the added side of it is graded as authored: re-typed,
+    the corpus's existing pointers fail the re-point rule 78% of the time (measured over
+    `tests/*.py` on 2026-12-24), which would turn the re-anchor command every round is told
+    to run into a refusal for staleness the round did not cause. A number that differs from
+    the map by even one line is still graded. A reader that cannot run grades everything,
+    as before.
+    """
+    try:
+        from scripts.automod import reanchor
+        return reanchor.mechanical_lines(ROOT, base)
+    except Exception:  # noqa: BLE001 — fail toward grading
+        return {}
 
 
 def _span_holds(span: str, construct: str) -> bool:
@@ -2517,9 +2545,12 @@ def _authored_pointer_report(
     # number merely carried along by a re-wrapped comment is not, which is why the comparison is
     # per citing/cited pair rather than global.
     moved = _diff_moved_cites(base)
+    mech = {rel: {j for _i, j in pairs} for rel, pairs in _mechanical_lines(base).items()}
     cache: dict[str, list[str]] = {}
     problems, door_cites = [], 0
     for rel, lineno, _text in _diff_added_lines(base):
+        if lineno in mech.get(rel, ()):
+            continue            # re-anchored by `scripts.automod.reanchor`, not authored
         src = cache.setdefault(rel, (ROOT / rel).read_text(encoding="utf-8").splitlines())
         where = f"{rel}:{lineno}"
         for tgt, start, end, constructs in _pointers_with_claims(src, lineno - 1):

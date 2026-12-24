@@ -193,7 +193,9 @@ whole suite — the gate runs it — **from your worktree, never from `~/lloyd`*
 that tree is the running system, and on 2026-09-22 a suite run there deleted
 it. The suite refuses to start there now. A failure that looks pre-existing is
 already answered by the `tests` rung's `base_probe`. Commit before every gate:
-re-gating the same commit is answered from the ledger without a review. If a `<context>` or
+re-gating the same commit is answered from the ledger without a review. Before
+that commit run `python3 -m scripts.automod.reanchor --apply` in the worktree: it
+re-points the `path:NNN` citations your diff moved (`static` refuses stale ones). If a `<context>` or
 `<budget>` anchor fires, it is not advice — commit and gate, however late: a
 gate that passes after your turn ends is landed by the loop, a refused one
 comes back with its findings. When a gate passes, `automod_land` at once.

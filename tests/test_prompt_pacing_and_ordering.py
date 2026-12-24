@@ -70,8 +70,15 @@ def test_the_template_stays_bounded():
     the `tests` rung already answers, so the prompt has to say where that answer
     is. `tests/conftest.py` refuses the run as well — the prompt is what stops
     the attempt, the refusal is what stops the damage.
+
+    6.1k -> 6.3k on 2026-12-24 (+171), for the re-anchor command
+    (`scripts/automod/reanchor.py`): 59 of 216 failed `tests` rungs in 30 days
+    failed on doc-claims citation rails alone, found 25 minutes into the suite.
+    The command is contract on the same test as the 09-18 line — the `static`
+    rung now refuses the stale citations it fixes, and a turn that does not know
+    the command spends a gate learning it.
     """
-    assert len(I.PROMPT) < 6_100, f"{len(I.PROMPT)} chars"
+    assert len(I.PROMPT) < 6_300, f"{len(I.PROMPT)} chars"
 
 
 SKILL_PATH = Path.home() / "obsidian" / "skills" / "automod-change-own-code" / "SKILL.md"

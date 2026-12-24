@@ -1123,6 +1123,56 @@ price of the rails, not a count of false alarms. The classification is static an
 approximate: a `file:line` literal in a fixture string counts, a rail that builds
 its citation at run time does not.
 
+### Re-anchoring line citations
+
+A red rail is usually the rail working, but the round still owes the re-point, and a
+local model inside a 60-minute turn cannot chase line numbers by hand: in the 30 days
+to 2026-12-24, 112 of 216 failed `tests` rungs named a `*_doc_claims.py` node among
+their new failures and 59 failed on nothing else (85 of the 112 in
+`test_architecture_coverage_doc_claims.py`, 25 in `test_autonomy_jobs_doc_claims.py`,
+15 in `test_vllm_doc_claims.py`), each found 25+ minutes into the suite.
+
+`python3 -m scripts.automod.reanchor [--base <sha>] [--head <sha>] [--apply] [--check]
+[--scope rails|all]` re-points them from the diff alone. For every file the diff
+modifies, the old-line to new-line map comes from the `-U0` hunks: a line outside every
+hunk moves by the net size of the hunks above it; a line inside one was deleted or
+rewritten and is reported with its old text and the hunk's new text, never guessed
+(unless its exact, non-trivial text occurs once on each side of that hunk). It reads
+every citation form the rails read — a slash path with `:<N>` or `:<N>-<M>`, the
+`` `:<N>` `` continuation bound by the span rule's own paragraph rule and endpoint veto,
+a bare file name bound by a full path in the same paragraph (else reported), markdown
+`#L<N>` links, and `("<path>", <N>, <M>)` tuples in test code. Only a citation whose
+text is unchanged since `--base` is rewritten, so a number the change itself wrote is
+left as written, `--apply` is idempotent, and a base reached through several merged
+branches maps correctly (the map is the net tree diff). `--base` defaults to `git
+merge-base HEAD main`; without `--head` the head is the working tree.
+
+**Scope.** The default `rails` moves the docs, `CLAUDE.md`, the citation-rail test files
+(the four name patterns counted above) and any citation an ordinary test shares with a
+doc (a paired pin). An ordinary test's prose citation is graded by no rail and is
+usually stale already — of 2,515 pointers in `tests/*.py` probed at `0d460a774`, 78%
+would fail the authored-pointer rail's re-point rule if re-typed — so moving it is diff
+churn that buys no pass; `--scope all` moves those too.
+
+**The authored-pointer rail.** `tests/test_skill_lint_size.py`'s
+`test_every_line_pointer_a_diff_authors_resolves_and_names_its_construct` (53 failed
+rungs in the same 30 days, 50 on that one node) grades every pointer on a `.py` line the
+diff adds. A re-anchored line is an added line, so `reanchor.mechanical_lines` names the
+lines whose only change is a citation moved exactly where the diff moved its line, and
+the rail skips those on both the added and the deleted side. A number off the map by
+one line is still graded: the exemption removes the base's staleness from the round's
+account, not a number the round typed.
+
+**Where the loop runs it.** The implement prompt tells the author to run it with
+`--apply` before each commit it gates (`workers/sources/autocode.py`, Pacing). The
+`static` rung runs it as a dry run over base..head (`gate.py::_stale_citations_verdict`)
+and, under `automod.gate.stale_citations: "enforce"` (shipped), refuses in seconds a
+diff that leaves an in-scope citation pointing at a line it moved, naming the command.
+It reads the committed head and never changes the round's commit, reads no clock, never
+refuses on a citation it cannot map (only the suite can say whether the rail still reads
+it), and passes as `unevaluated` when it cannot run. `"advisory"` records only; undo is
+`"off"`. It sits in `static`, not `tests`, so the `tests` rung still grades every rail.
+
 ## See also
 
 [[automod]] for the rungs, the promoter and rollback · [[vault-protection]] for

@@ -1797,6 +1797,16 @@ automod:
       rails:
         - tests/test_skill_lint_size.py
         - tests/test_architecture_coverage_doc_claims.py
+    # Stale line citations, refused at `static` in seconds: the rung runs
+    # `python -m scripts.automod.reanchor` as a dry run over base..head and,
+    # under "enforce", refuses a diff that leaves a `path:NNN` citation in
+    # architecture/*.md, CLAUDE.md or a citation rail pointing at a line the
+    # diff moved, naming the command that fixes it. 59 of 216 failed `tests`
+    # rungs in the 30 days to 2026-12-24 failed on doc-claims nodes alone,
+    # 25+ minutes in (architecture/testing.md "Re-anchoring line citations").
+    # A citation the tool cannot map never refuses. "advisory" = record only;
+    # "off" = skip. Undo: "off". Read by each gate process at start.
+    stale_citations: "enforce"
   # The review rung's policy knobs. The rung refused 86% of the rounds it
   # graded over 2026-09-11 and the two largest contributors were both
   # findings that are real and usually unfixable INSIDE the round.
