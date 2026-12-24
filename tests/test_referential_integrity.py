@@ -1382,7 +1382,7 @@ def test_check_text_writes_no_state_and_leaves_the_nightly_sweep_alone(world, ca
     # Where the sweep's state lives, and the only places this node compares bytes.
     # The report is also the baseline carrier, so the dir it sits in is watched whole:
     # a report written elsewhere is still a report, and one written HERE is the exact
-    # artifact the 27-row figure is read back from. (A first draft digested every file
+    # artifact the 28-row figure is read back from. (A first draft digested every file
     # under all three roots; under the gate's whole-suite run that saw `_pipeline/
     # reflection/...` appear under the fixture's data root — a sibling test's write,
     # charged to this mode. State the check names is what the check is graded on.)
@@ -1420,16 +1420,16 @@ def test_check_text_writes_no_state_and_leaves_the_nightly_sweep_alone(world, ca
     # because a writer asked for a check.
     assert ri.CHECK_TEXT_SURFACES == ri.CORPUS + ("lloyd/reviews/declined-not-refiled.md",)
     assert ri.CORPUS == ("lloyd/USER.md", "lloyd/MEMORY.md", "memory/mental-models.md"), (
-        "the nightly baseline corpus changed; its standing 27 dangling rows move with "
+        "the nightly baseline corpus changed; its standing 28 dangling rows move with "
         "it, and that is the number this item exists to leave alone")
     # The standing figure, read from the PRODUCTION tree -- and "production" is NOT what
     # `Path.home()` means under a gate. The gate's tests rung runs pytest with HOME at the
     # round home, whose `lloyd-data` is a scaffold: measured 2026-12-17 in this round's own
-    # worktree, the same scan reads 27 dangling with HOME=/home/alansrobotlab and 50 with
+    # worktree, the same scan reads 28 dangling with HOME=/home/alansrobotlab and 50 with
     # HOME=<round home>, every extra row a `_pipeline/...` cite whose data root is missing
     # there. So the real home comes from the passwd entry, and HOME is pointed at it for
     # this block -- `vault_root()` and `Path.home()` then both mean the box's own tree,
-    # which is the tree the nightly job scans and the tree the 27 was measured in. (The
+    # which is the tree the nightly job scans and the tree the 28 was measured in. (The
     # first draft of this node also compared the worktree against the checkout: 29 from a
     # fresh worktree vs 27 from `~/lloyd`, the delta `agent-services/services/tts/qwen3-tts/`,
     # untracked so present in neither worktree -- a second reason to name the checkout.)
@@ -1440,10 +1440,13 @@ def test_check_text_writes_no_state_and_leaves_the_nightly_sweep_alone(world, ca
         pytest.skip(f"{production} is not a Lloyd checkout on this box")
     live = ri.scan(vault=ri.vault_root(), repo=production, home=Path.home())
     dangling = sorted(r["target"] for r in live if r["verdict"] == "dangling")
-    assert len(dangling) == 27, (
+    # Re-dated 2026-12-24: memory/mental-models.md:2701 added a real citation to a
+    # session spill directory whose owning autonomy session passed its 30-day archive
+    # window. It is a dead cite like the other 27, not a moved file to re-point.
+    assert len(dangling) == 28, (
         f"the standing three-file sweep reads {len(dangling)} dangling rows against the "
-        "27 measured 2026-12-17 by `~/lloyd/.venvs/lloyd/bin/python "
-        "scripts/maintenance/referential_integrity.py` (1131 cites, 28 exempt). Memory "
+        "28 measured 2026-12-24 by `~/lloyd/.venvs/lloyd/bin/python "
+        "scripts/maintenance/referential_integrity.py`. Memory "
         "prose gained or lost a dead cite, so the baseline this item exists to leave "
         "alone has moved and the figure below needs re-dating: "
         + "; ".join(dangling[:6]))
