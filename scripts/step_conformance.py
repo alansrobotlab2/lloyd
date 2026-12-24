@@ -111,6 +111,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.paths import PIPELINE_DIR, WORKERS_DB  # noqa: E402
+from app.tool_surface import TOOL_SURFACE_KEY  # noqa: E402
 
 DEFAULT_TRAJECTORIES = str(PIPELINE_DIR / "trajectories")
 DEFAULT_DB = str(WORKERS_DB)
@@ -831,6 +832,9 @@ class RunRecord:
     started_at: str | None = None
     completed_at: str | None = None
     session_ids: tuple[str, ...] = ()
+    #: The runner's dead-tool-surface marker (#4920, #4961). Read from the ledger row's
+    #: ``meta_json``; absence and ``false`` both mean the run was not marked.
+    tool_surface_unavailable: bool = False
 
 
 @dataclass
@@ -978,6 +982,9 @@ class RunReport:
     run_id: str
     session_key: str
     run_status: str | None
+    #: Copied from the joined ledger row. This is report evidence for the escalation gate,
+    #: not a scoring input: a marked run keeps its deviations and printed report lines.
+    tool_surface_unavailable: bool = False
     deviations: list[Deviation] = field(default_factory=list)
     pending: list[Deviation] = field(default_factory=list)
     late_steps: list[dict] = field(default_factory=list)
@@ -1000,6 +1007,7 @@ class RunReport:
             "run_id": self.run_id,
             "session_key": self.session_key,
             "run_status": self.run_status,
+            "tool_surface_unavailable": self.tool_surface_unavailable,
             "deviations": [d.to_json() for d in self.deviations],
             "pending": [d.to_json() for d in self.pending],
             "late_steps": list(self.late_steps),
@@ -1130,6 +1138,7 @@ def load_runs(db_path, *, source: str = DEFAULT_SOURCE, since: datetime | None =
                     started_at=row["started_at"],
                     completed_at=row["completed_at"],
                     session_ids=uniq,
+                    tool_surface_unavailable=bool(meta.get(TOOL_SURFACE_KEY)),
                 )
             )
         return out
@@ -1457,6 +1466,7 @@ def score_run(
         run_id=run_id,
         session_key=trace.session_key,
         run_status=status,
+        tool_surface_unavailable=bool(run.tool_surface_unavailable) if run is not None else False,
     )
     expected = baseline.expected_for(run_id, support=support)
     # Not `set(trace.steps)`: an artifact write counts only if it landed where that task's own
@@ -2064,6 +2074,12 @@ def escalation_targets(result: dict) -> list[dict]:
     out: list[dict] = []
     for report in result.get("reports") or []:
         if recorded_failure(report.get("run_status")):
+            continue
+        # #4961: a dispatch whose every tool call hit a dead surface cannot have dropped its
+        # artifact stage through the task's own behaviour. The runner already recorded that
+        # fact under TOOL_SURFACE_KEY (#4920); suppress only the draft, never the deviation.
+        # Missing/false markers remain genuine-miss candidates.
+        if report.get("tool_surface_unavailable"):
             continue
         for deviation in report.get("deviations") or []:
             step = str(deviation.get("step") or "")

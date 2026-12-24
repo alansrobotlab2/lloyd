@@ -55,6 +55,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import importlib.util
+import json
 import os
 import sqlite3
 import subprocess
@@ -65,6 +66,7 @@ from pathlib import Path
 import pytest
 
 import test_step_conformance as base  # tests/ is on sys.path, same as board_presence
+from app.tool_surface import TOOL_SURFACE_KEY
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -155,6 +157,33 @@ def _replay(root: Path, specs, **kwargs):
     """Score a corpus the way the nightly job does: the real loaders, the real `replay`."""
     traj, db = base._write_corpus(root, specs)
     return sc.replay(trajectory_dir=traj, db_path=db, **kwargs)
+
+
+def _replay_with_surface_marker(root: Path, specs, *, run_id: str, marker):
+    """Seed one real ledger row's surface marker, then use the production replay loaders.
+
+    ``marker=None`` leaves the fixture row unmarked; ``True`` and ``False`` write the key
+    explicitly. The trajectory and ledger are still written by ``base._write_corpus`` and read
+    by ``sc.replay``, so these tests cross the same loader boundary as the nightly job.
+    """
+    traj, db = base._write_corpus(root, specs)
+    if marker is not None:
+        conn = sqlite3.connect(db)
+        try:
+            row = conn.execute(
+                "SELECT meta_json FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            assert row is not None, run_id
+            meta = json.loads(row[0] or "{}")
+            meta[TOOL_SURFACE_KEY] = marker
+            conn.execute(
+                "UPDATE runs SET meta_json = ? WHERE run_id = ?",
+                (json.dumps(meta), run_id),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return sc.replay(trajectory_dir=traj, db_path=db)
 
 
 def _flagged(result) -> list[dict]:
@@ -279,6 +308,69 @@ def test_an_aborted_run_missing_its_artifact_files_no_draft_but_still_reports(tm
     assert sc.escalation_targets(result) == []
     assert sc.file_escalations(result, backlog_dir=backlog) == []
     assert _drafts(backlog) == []
+
+
+def test_a_tool_surface_marked_run_keeps_its_missing_artifact_deviation_in_replay_output(
+    tmp_path, capsys
+):
+    """#4961 clause 1: the marker suppresses filing, never the observation.
+
+    The faulty row is marked in the real fixture ledger. Its missing write remains a scored
+    deviation and appears in the printed replay, while the report carries the marker that the
+    escalation gate will read."""
+    result = _replay_with_surface_marker(
+        tmp_path / "corpus",
+        _specs(6, faulty_at=5, missing="write"),
+        run_id="run_ok_5",
+        marker=True,
+    )
+    flagged = _flagged(result)
+    assert len(flagged) == 1, [r["run_id"] for r in flagged]
+    assert flagged[0]["run_id"] == "run_ok_5"
+    assert flagged[0]["tool_surface_unavailable"] is True
+    assert _steps(flagged[0]) == ["write:report-latest.md"]
+    assert result["runs_flagged"] == 1
+    sc.print_replay(result)
+    output = capsys.readouterr().out
+    assert "run_ok_5" in output
+    assert "missing 'write:report-latest.md'" in output
+
+
+def test_a_tool_surface_marked_run_files_no_escalation_target_or_draft(tmp_path):
+    """#4961 clause 2: a marked dead-surface dispatch gets no backlog draft."""
+    corpus, backlog = tmp_path / "corpus", tmp_path / "backlog"
+    result = _replay_with_surface_marker(
+        corpus,
+        _specs(6, faulty_at=5, missing="write"),
+        run_id="run_ok_5",
+        marker=True,
+    )
+    assert _steps(_flagged(result)[0]) == ["write:report-latest.md"]
+    assert sc.escalation_targets(result) == []
+    assert sc.file_escalations(result, backlog_dir=backlog) == []
+    assert _drafts(backlog) == []
+
+
+@pytest.mark.parametrize("marker", [None, False], ids=["absent", "false"])
+def test_an_unmarked_faulty_run_still_produces_one_target_and_one_draft(tmp_path, marker):
+    """#4961 clause 3: absent or false markers preserve the genuine-miss control.
+
+    The corpus is otherwise identical to the marked one. One target and one draft must still
+    be produced, so the new suppression cannot hide a real dropped artifact."""
+    corpus, backlog = tmp_path / "corpus", tmp_path / "backlog"
+    result = _replay_with_surface_marker(
+        corpus,
+        _specs(6, faulty_at=5, missing="write"),
+        run_id="run_ok_5",
+        marker=marker,
+    )
+    assert _steps(_flagged(result)[0]) == ["write:report-latest.md"]
+    targets = sc.escalation_targets(result)
+    assert len(targets) == 1, targets
+    assert targets[0]["run_id"] == "run_ok_5"
+    filed = sc.file_escalations(result, backlog_dir=backlog)
+    assert len(filed) == 1, filed
+    assert len(_drafts(backlog)) == 1
 
 
 def test_a_green_run_missing_its_artifact_still_files_under_the_same_name(tmp_path):
