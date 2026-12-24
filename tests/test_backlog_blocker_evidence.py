@@ -4,8 +4,8 @@ An implement round may file one item of its own — a *blocker*, tagged
 `spawned-by-autocode` + `blocker`, first line "Blocks #N" — and the loop's own
 rule is that a **confirmed** blocker skips the depth gate and is taken before
 the rest of the implement pool (`workers/sources/autotriage.py` says so to the
-triage — the `a BLOCKER of #…` line at `:542-544`, re-pointed at `227858b1` by
-`grep -n "skips the depth gate" workers/sources/autotriage.py` — and `:1123-1124`
+triage — the `a BLOCKER of #…` line at `:566-568`, re-pointed at `227858b1` by
+`grep -n "skips the depth gate" workers/sources/autotriage.py` — and `:1194-1195`
 holds the blocked item's pool while one waits).
 So the authority a blocker carries is the authority of the item it blocks.
 

@@ -1551,7 +1551,7 @@ def bash_vault_write_denial(target: str, shape: str) -> str | None:
 # it never says how they got there.
 
 #: The vault subtree holding witness extracts, as a literal. Deliberately NOT imported
-#: from `scripts/automod/backlog.py:1426`'s `WITNESS_ARTIFACT_DIR`: `app` never imports
+#: from `scripts/automod/backlog.py:1439`'s `WITNESS_ARTIFACT_DIR`: `app` never imports
 #: `scripts` (`git grep -nE "^(from|import) scripts" -- 'app/**'` → 0 hits at this commit),
 #: and inverting that layering to build one refusal string is the worse trade. The copy is
 #: pinned against the constant it describes by

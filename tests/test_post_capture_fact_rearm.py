@@ -691,7 +691,7 @@ def test_the_session_extraction_route_tags_its_rows_with_the_entity(tmp_path, mo
 #
 # An inner-voice intervention and a background-task notification are both
 # persisted as `role="user"` rows (`app/routers/messages.py:1161-1167`,
-# `app/harness/turn_guards.py:236`), and the gate counted them. Measured
+# `app/harness/turn_guards.py:239`), and the gate counted them. Measured
 # 2026-09-27 across 24 user-platform sessions with mtime ≥ 09-23: 55 `role=user`
 # messages, 12 of them synthetic by the codebase's own screen
 # (`app/uptake.py`'s `_synthetic`), 4 sessions reaching the ≥3 threshold on

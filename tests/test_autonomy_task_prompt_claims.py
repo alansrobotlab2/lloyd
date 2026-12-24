@@ -21,7 +21,7 @@ Eight of the twenty-three tests read the live `~/obsidian` and carry `@live_vaul
 which the gate deselects (`pytest.ini:6-13`). The record, measured 2026-09-13: EVERY
 automated pytest invocation in the tree passes `-m "not live_vault"`
 (`gate.py:290`, `gate.py:918`, and the review rung's sandbox command at
-`review.py:573`), so no automated run executes those eight — they fire for a person,
+`review.py:622`), so no automated run executes those eight — they fire for a person,
 or for a review that writes its own command. That gap is not this item's to fix and
 is already owned, with a measured case list, by **backlog #979**
 (`~/obsidian/backlog/979-live-vault-tests-run-on-no-automated-rung-so-a-pin.md`);
@@ -69,7 +69,7 @@ deletion was undone.
 
 `CLAUSE_NODES` maps each machine-gradable acceptance clause to the node that
 pins it, because the review rung downgrades a `met` whose `test_node_id` is not
-in a file the diff changed (`review.py:924-937`). Clause 4 has no node: its
+in a file the diff changed (`review.py:973-986`). Clause 4 has no node: its
 deciding half is the sha the land commits, and `vault_round.py:314-346` grades
 the review before `git add`/`git commit`, so no diff can carry it. That half is
 the finalizer's, quoted after the land:
@@ -107,7 +107,7 @@ TOOL_DEFS = ROOT / "agent_mcp" / "facts.py"
 
 #: Repo-relative, because that is the form the gate compares a `test_node_id`
 #: against: `gate.py:1109` builds `changed_tests` from `git diff --name-only`, and
-#: `review.py:930-932` refuses a `met` whose node's file is not in that list. A bare
+#: `review.py:979-981` refuses a `met` whose node's file is not in that list. A bare
 #: filename here would look right and downgrade every clause it names.
 _FILE = f"tests/{Path(__file__).name}"
 

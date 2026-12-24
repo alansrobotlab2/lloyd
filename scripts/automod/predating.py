@@ -14,7 +14,7 @@ module cannot be resolved is reported as `unevaluated`, never as killed").
 Why provenance and not content: the implementer writes its own acceptance tests
 against a contract it also satisfies, so the tests that decide whether it lands
 are written by the party being tested. `honesty_prechecks`
-(`scripts/automod/review.py:1205`) already judges CONTENT and its own docstring
+(`scripts/automod/review.py:1254`) already judges CONTENT and its own docstring
 fixes its polarity -- "only an INCREASE is reported" -- so weakening a
 pre-existing assertion, which is a DECREASE, is invisible to it by construction.
 `_tests_pass`' removed-file check judges EXISTENCE, and a file that survives with

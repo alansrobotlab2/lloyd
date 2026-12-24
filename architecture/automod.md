@@ -3676,10 +3676,10 @@ ended early`, `suite_infra`.
 
 **A fast tier runs before the full suite, outside the lock** (`fast_tier`).
 The rung takes its queue ticket, then runs the direct affected-test selection
-(`affected_tests.select`) plus the always-run rails
-(`tests/test_skill_lint_size.py`, `tests/test_architecture_coverage_doc_claims.py`:
-18 of the 20 transitive shadow misses 2026-12-09..23 sat in those two) at 4
-workers, while queued. Why before the lock: the lock wait is where rounds lose
+(`affected_tests.select`) plus the always-run rail
+(`tests/test_skill_lint_size.py`; 18 of the 20 transitive shadow misses
+2026-12-09..23 sat in it and in `tests/test_architecture_coverage_doc_claims.py`,
+which is deliberately not a rail, see below) at 4 workers, while queued. Why before the lock: the lock wait is where rounds lose
 the most time, the tier's minutes overlap it, and a round the tier fails never
 takes the lock at all, which shortens every other round's queue. A failure there
 is believed only as a full-run failure is: red-set nodes are not the round's,
@@ -3693,9 +3693,14 @@ rows (2026-12-17..24): 30 were forced full; of 47 red rungs with blamed nodes,
 36 were eligible at ≤ 160 files and the tier would have caught a blamed node in
 35 of them (direct selection alone: 30), rungs whose holds summed 17.1 h
 (p50 1,691 s) plus 3.8 h of lock wait. The cost is the tier's own wall on a
-green round that would not have queued: not measured; estimated at 4–7 min,
-bounded below by the doc-claims rail (~370 s serially in the one junit report
-read). Undo: `fast_tier.enabled: false`. The `test_selection_shadow` rows keep
+green round that would not have queued. With both files as rails that was
+bounded below by the architecture doc-claims file, 365 s serially after the
+2026-12-24 test pass, paid by every green round to catch at most the 5 red
+rungs of 47 the rails added, about half of them pure line shifts that the
+`stale_citations` check now refuses at `static` in seconds. So the shipped rail
+list holds `test_skill_lint_size.py` alone (53 s in a loaded full run); the
+direct selection still brings the doc-claims file in when the diff touches
+what it imports. Undo: `fast_tier.enabled: false`. The `test_selection_shadow` rows keep
 flowing; from accounting 2 they also carry `tier_files` and `missed_tier` (the
 direct selection plus the rails), so the tier's miss count restarts there
 rather than inheriting misses a rail now covers.
@@ -5955,7 +5960,7 @@ cannot measure.
   for these docs on 2026-10-25 (`855c4865`, #3292), so those numbers are not
   claims about the tree. The `spec.py` fence
   tuples, the `round` subcommand set, the rung ladder in
-  `Gate.run` (`scripts/automod/gate.py:3059`), and the live
+  `Gate.run` (`scripts/automod/gate.py:3080`), and the live
   `/api/workers/health` and `/api/autonomy/health` at `days=7` —
   `window_clamped_to_hours` and `oldest_input` are both null on each, so those
   are genuine 7-day spans. The `Gate.run` ladder's number was re-typed the same

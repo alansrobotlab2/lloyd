@@ -344,7 +344,7 @@ def test_record_appends_exactly_one_row_per_call_and_never_touches_the_ledger(
 
 
 def test_the_record_path_is_the_state_dir_the_env_hook_names(tmp_path):
-    """`LLOYD_AUTOMOD_STATE` is how `scripts/automod/state.py:44` resolves its
+    """`LLOYD_AUTOMOD_STATE` is how `scripts/automod/state.py:46` resolves its
     directory, so it is how the record file has to be placed: a hard-coded
     `~/.local/state/...` would write into the live automod state from a test and
     ignore the one hook the module offers. Run as a subprocess because the

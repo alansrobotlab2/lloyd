@@ -45,7 +45,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "architecture" / "djev.md"
 
 #: The fixture title in `tests/test_backlog_dedupe.py:61` whose 32 rows the doc
-#: counts, and the one in `tests/test_backlog_spawn_loop.py:792` that accounts
+#: counts, and the one in `tests/test_backlog_spawn_loop.py:793` that accounts
 #: for 4 more. Both are asserted against those modules below, so a rename that
 #: would make the doc's counts unfalsifiable fails a test.
 FIXTURE_DEDUPE = "http_fetch error body says only the status code on a quarter of calls"
@@ -1251,7 +1251,7 @@ def test_the_dedupe_prose_check_refuses_the_paragraph_it_exists_to_refuse():
         "recovered afterwards: `meta` carries `name` and `candidates` and nothing else\n"
         "(measured 2026-09-21 — every `dedupe` row in the live log has the meta key set\n"
         "`('candidates', 'name')`), and the tags and `force` flag that decided\n"
-        "`mergeable` — the flag is `judged` at `backlog.py:613-616` today, and `forced`\n"
+        "`mergeable` — the flag is `judged` at `backlog.py:649-652` today, and `forced`\n"
         "sits beside it at `:613` — are never passed to the hook, though all three are in\n"
         "scope at its call site (`:617`). Filed as #934, and still open there as of\n"
         "2026-10-21: `_djev_shadow_dedupe(args, similar, target, cfg)` takes none of them,\n"

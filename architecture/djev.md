@@ -1795,7 +1795,7 @@ djev on Lloyd's traffic; the recall eval decides.
   §11 attributed the `samples` default to the client, which has none. §13 called
   #1477 open; it is closed `rejected`. Re-pointed two anchors that had moved
   (`app/djev_shadow.py`→`:83`, `:295`→`:313`, and `agent_mcp/backlog.py`→
-  `:613-616`, whose flag is `judged` now), refreshed the seam volumes from the
+  `:649-652`, whose flag is `judged` now), refreshed the seam volumes from the
   live log, added the rerank seam's two 2026-10-11 production rows and the
   name-prior probe's two monthly reproductions. Filed #3112 (`djev_decide`'s
   `samples` description), #3113 (`SchemaDrift` names a `--calibrate` that does

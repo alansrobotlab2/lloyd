@@ -347,7 +347,7 @@ def build_row(measured: dict, published: dict, ts: str) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    # Default is the ledger directory `scripts/automod/state.py:46` uses when
+    # Default is the ledger directory `scripts/automod/state.py:48` uses when
     # `LLOYD_AUTOMOD_STATE` is unset — read here rather than through that module
     # because the whole point of running this off-suite is to see the REAL ledger,
     # and an inherited `LLOYD_AUTOMOD_STATE` pointing at a scratch copy would make

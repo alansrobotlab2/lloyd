@@ -5414,7 +5414,7 @@ class Gate:
             # never by its own green run (red_tree.close_healed_red_tree).
             return B.close_healed_red_tree(self.base, self.round_id, self.live,
                                            touched=sorted(self._touched_paths()),
-                                           own_item=self.item_id or None)
+                                           own_item=getattr(self, "item_id", None) or None)
         except Exception as exc:  # noqa: BLE001
             print(f"[warn] could not close a healed red-tree item: {exc}")
             return []
@@ -5606,7 +5606,7 @@ class Gate:
         red_item = self._file_red_tree(to_file) if to_file else None
         if red_item:
             data["red_tree_item"] = red_item
-            if self.item_id and int(red_item) == int(self.item_id):
+            if getattr(self, "item_id", None) and int(red_item) == int(self.item_id):
                 # This round IS the red-tree item's round: the headline must not
                 # tell it to leave its own contract alone.
                 data["red_tree_item_is_own"] = True
@@ -7675,10 +7675,10 @@ FAST_TIER_DEFAULTS = {
     "workers": 4,
     "max_files": 160,
     "timeout_s": 900,
-    # 18 of the 20 transitive shadow misses (2026-12-09..23) sat in these two:
-    # one reads the round's diff, the other reads docs by glob.
-    "rails": ["tests/test_skill_lint_size.py",
-              "tests/test_architecture_coverage_doc_claims.py"],
+    # 18 of the 20 transitive shadow misses (2026-12-09..23) sat in two files. Only
+    # the cheap one (it reads the round's diff) is a rail; the architecture
+    # doc-claims file costs ~6 min serially per green round (config.yaml says why).
+    "rails": ["tests/test_skill_lint_size.py"],
 }
 
 

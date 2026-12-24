@@ -205,7 +205,7 @@ def test_backlog_write_task_refuses_the_collision_and_writes_neither_file(collid
     file for the id.
     """
     # No await: `_handle_write` is a SYNC handler returning a JSON string
-    # (`agent_mcp/backlog.py:333`, `def _handle_write(args: dict) -> str`), while the two
+    # (`agent_mcp/backlog.py:356`, `def _handle_write(args: dict) -> str`), while the two
     # board routes above it ARE coroutines. Awaiting a str is a TypeError — and the
     # refusal still fires behind it, which is how this node went red on the first gate
     # while the captured WARNING in its own log line proved the guard had answered.
@@ -221,7 +221,7 @@ def test_backlog_write_task_refuses_the_collision_and_writes_neither_file(collid
 def test_backlog_get_task_refuses_rather_than_quoting_a_phantom_as_the_item(colliding_board):
     """Reading is refused for the same reason: an answer from one of the pair is where
     the phantom becomes the item, and then gets written back as it."""
-    # Sync for the same reason as the write handler (`agent_mcp/backlog.py:303`).
+    # Sync for the same reason as the write handler (`agent_mcp/backlog.py:326`).
     result = json.loads(MCP._handle_get({"task_id": ID}))
     assert result["success"] is False, str(result)
     assert PHANTOM in result["error"] and REAL in result["error"], result["error"]

@@ -4208,7 +4208,7 @@ def test_worktree_line_count_counts_only_files_inside_the_worktree(wt_pair, tmp_
 def test_a_mispaired_citation_no_longer_sends_the_round_back_for_a_re_gate(
         monkeypatch, tmp_path):
     """The seam the whole item is about: `Gate.rung_review` is what consumes
-    `parse_review` in production (`scripts/automod/gate.py:2265`), and before
+    `parse_review` in production (`scripts/automod/gate.py:2274`), and before
     #2083 the mispaired clause came back through it as `unreliable` — an
     `external_blocker` that tells the author to re-gate and re-runs the grader
     for a number that was never wrong.
@@ -6022,7 +6022,7 @@ def _diverging_grader(counts):
     order, and the last entry repeats — the shrink asks more generations than there
     are entries whenever the contract is bigger than the list.
 
-    The marker goes in `error`, the key `ask` classifies on (review.py:1983), and in
+    The marker goes in `error`, the key `ask` classifies on (review.py:2059), and in
     `structured_error`, the key `_grade_once` fills when the finalizer is the thing
     that failed — on a real frame the two carry the same text.
     """
@@ -6087,7 +6087,7 @@ def test_grade_vault_without_an_out_param_still_returns_the_verdicts(
     Every grade_vault call in this file, in `tests/test_automod_gate.py`,
     `test_automod_vault_round.py`, `test_review_grader_determinism.py` and
     `test_automod_review_cli_rendering.py` unpacks three values, and
-    `agent_mcp/automod.py:924` hands `review.grade_vault` to
+    `agent_mcp/automod.py:936` hands `review.grade_vault` to
     `vault_round.GRADER` directly. This is the shape check for that: a call with no
     `usage_out` returns the same 3-tuple it always did, on the failing path too.
     """

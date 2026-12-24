@@ -760,7 +760,7 @@ def test_this_files_own_rationale_is_the_true_one():
     one edit that matters — a merge resolving this docstring back to the version
     that justified grepping a `.tsx` by claiming `web/` has no runner — would keep
     this whole file green while making every claim in it a lie about the tree. The
-    repo already has this shape elsewhere (`tests/test_arch_review_source.py:1584`
+    repo already has this shape elsewhere (`tests/test_arch_review_source.py:1588`
     asserts `'X' not in mod.__doc__`); it is the cheapest node in the suite and
     the only one that defends the reason all the others are written the way they
     are.

@@ -607,7 +607,7 @@ def _iso_of(event: dict) -> str:
     """The event's own stamp, or the one its `ts` would have been written with.
 
     `state.append_event` always sets `created_at` beside `ts`
-    (`scripts/automod/state.py:149-158`), so the derived form is only the
+    (`scripts/automod/state.py:151-160`), so the derived form is only the
     fallback that keeps a copied or hand-written row from surfacing with a blank
     time.
     """

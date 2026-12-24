@@ -8,7 +8,7 @@ floor from them". Its path is a `Path.home()` literal bound at import
 appended its fixtures' rows to the same file production writes. Re-measured
 2026-09-21 08:19Z over the live log, 96 rows spanning 01:55:15Z→08:19:15Z: 36
 of its 44 `dedupe` rows carried one of the two fixture titles in
-`tests/test_backlog_dedupe.py:61` and `tests/test_backlog_spawn_loop.py:792`,
+`tests/test_backlog_dedupe.py:61` and `tests/test_backlog_spawn_loop.py:793`,
 and 27 of its 32 `rerank` rows carried an empty `meta`. A floor read off that
 file is a floor set from fixtures.
 
@@ -446,7 +446,7 @@ def test_a_never_eligible_create_records_the_condition_that_excluded_it(
 def test_the_row_carries_the_normalized_tags_that_decided_eligibility(board, djev_answered,
                                                                      monkeypatch):
     """Clause 3: `meta.tags` is the list `_dedupe` computes at
-    `agent_mcp/backlog.py:607` — `normalize_tags` of the caller's `tags`, the
+    `agent_mcp/backlog.py:643` — `normalize_tags` of the caller's `tags`, the
     same value `judged` and `spawn_write` were tested against — not the raw
     argument.
 

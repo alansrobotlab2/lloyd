@@ -7,8 +7,8 @@ supervisord streak reaches `SUPERVISORD_DOWN_STREAK` (3) at
 `agent-services/guardian/guardian.py:1280-1236`, `_stop_sync` issues a real
 `pkill -f "sync --path …"` at `guardian.py:1054`, and the promoter reaches
 `systemctl --user daemon-reload` and `systemctl --user restart lloyd-guardian` at
-`scripts/automod/promote.py:770` and `:670` — the second through the thin `_run`
-wrapper at `promote.py:542`, which calls the module-global `subprocess.run`. Before this fixture the only protection
+`scripts/automod/promote.py:775` and `:675` — the second through the thin `_run`
+wrapper at `promote.py:547`, which calls the module-global `subprocess.run`. Before this fixture the only protection
 was each node remembering its own stub, so a new module re-inherited the trap.
 
 Every node here also prepends a directory of inert stand-ins for the three commands to
@@ -242,7 +242,7 @@ def test_the_promoter_is_refused_before_it_restarts_the_live_guardian(monkeypatc
                                                                       tmp_path):
     """`_apply_service_changes` with `_run` UNSTUBBED fails here, not on the unit.
 
-    `scripts/automod/promote.py:602` `_run` is a thin `subprocess.run` wrapper, and the
+    `scripts/automod/promote.py:607` `_run` is a thin `subprocess.run` wrapper, and the
     two nodes that exercise this function today (`tests/test_automod_hardening.py:1091`,
     `:1116`) defend the wrapper — a node that stubs neither would issue a real
     `systemctl --user restart lloyd-guardian` from inside the gate's pytest run. So the

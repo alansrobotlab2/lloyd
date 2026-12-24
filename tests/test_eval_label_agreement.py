@@ -119,7 +119,7 @@ def _sandbox_store(path: Path):
     `test_the_default_route_is_the_live_store_the_eval_scores_against` on all
     three attempts of round SM_20260924_063720, and the base probe filed them as
     PRE-EXISTING because the probe re-ran in that same poisoned data root (its
-    own shape is #1436). `tests/conftest.py:342` `_isolate_default_store` is the
+    own shape is #1436). `tests/conftest.py:346` `_isolate_default_store` is the
     precedent: reset, move `_default_path`, never provision on the way out.
     """
     from app import kg_store

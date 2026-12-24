@@ -9,9 +9,9 @@ finding); `scripts/automod/landed_outcomes.py` shipped a `record()` behind a `--
 that NOTHING called, so its journal did not exist on this box (#2378's own landed finding);
 and a rung whose every row is `seconds: 0.0` is not 554 fast healthy runs, it is 554 skips.
 None of those three was visible in any artifact this tree had, because every existing reader
-asks about ONE rung: `scripts/automod/scorecard.py:812` asks `rung == "review"`, `:1024` asks
-`rung == "tests" and ok`, `scripts/automod/backlog.py:3359,3365,3366,3427` ask about
-`preflight`/`tests`/`review`/`drill`, `workers/sources/autocode.py:404` asks `review`, and
+asks about ONE rung: `scripts/automod/scorecard.py:817` asks `rung == "review"`, `:1029` asks
+`rung == "tests" and ok`, `scripts/automod/backlog.py:3373,3365,3366,3427` ask about
+`preflight`/`tests`/`review`/`drill`, `workers/sources/autocode.py:423` asks `review`, and
 `eval/diagnosis_fanout_replay.py:275,315` asks `review`. Measured before writing this, those
 are ALL of the `get("rung")` sites outside `scripts/automod/gate.py` (one exception is noted
 in `--help`: `scripts/autonomy/checkpoint.py:53` matches on `rung` only because `GATE_RUNGS`
@@ -46,7 +46,7 @@ be one file or the other: 2026-09 lives in the gzip, where all 11 `rollback_succ
 are, while 2026-10's rows are still in the live file. A census reading only the live file
 loses whole RUNGS — `venv` has 0 live rows and 554 archived ones, so it would print
 `0/0 (never executed)` for a rung that ran 554 times. The same trap is already recorded in
-this tree at `scripts/autonomy/health.py:327-330` and `scripts/automod/review.py:1798-1801`.
+this tree at `scripts/autonomy/health.py:327-330` and `scripts/automod/review.py:1870-1873`.
 
 Cost is WALL-CLOCK ONLY. The promotions ledger has no token or dollar field, so no figure
 here may be labelled a spend or a GPU cost, and the addable field set is one named constant,

@@ -22,7 +22,7 @@ skips or vanishes moves `predating_passed`/`predating_total`, while deleting an
 assertion out of a test that still passes moves NEITHER count and only the
 `ast.Assert` base-vs-worktree comparison sees it. That second axis is why lineage is
 not redundant with `honesty_prechecks`, whose docstring fixes its own polarity —
-"only an INCREASE is reported" (`scripts/automod/review.py:1211`) — so weakening a
+"only an INCREASE is reported" (`scripts/automod/review.py:1260`) — so weakening a
 pre-existing assertion, a DECREASE, is invisible to it by construction.
 
 The refuse rule is NOT here. `predating_evidence` reports and, on a report it cannot
@@ -591,8 +591,8 @@ def test_an_unreadable_report_blanks_the_quarantined_share_rather_than_zeroing_i
 #
 # A loss floor is a set of node STRINGS and the `tests` rung grades a run by
 # subtracting it: `excused` is the floor's `loss_nodes` unioned with the newest green
-# run's hidden holes (`scripts/automod/gate.py:4542`) and `new_loss` is every node this
-# run left unexercised that is not in `excused` (`gate.py:4544`). The only producer of
+# run's hidden holes (`scripts/automod/gate.py:4622`) and `new_loss` is every node this
+# run left unexercised that is not in `excused` (`gate.py:4624`). The only producer of
 # the strings a floor must match is this module, which builds each id as
 # `f"{rel}::{name}"` (`predating.py:516`) out of a junit `<testcase>`'s own `name`.
 #

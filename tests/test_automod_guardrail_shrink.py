@@ -458,7 +458,7 @@ def test_a_later_unreadable_reassignment_hides_the_earlier_value(enforce):
 
 
 def test_one_side_of_the_diff_missing_refuses_not_skips(enforce):
-    """`Gate.rung_preflight`'s `contents` callable (`_both_sides`, gate.py:3258)
+    """`Gate.rung_preflight`'s `contents` callable (`_both_sides`, gate.py:3280)
     raises `FileNotFoundError` for a side that does not exist. Deleting
     `protected_paths.py` removes every root it names, so the call must refuse."""
     def missing(path: str) -> tuple[str, str]:

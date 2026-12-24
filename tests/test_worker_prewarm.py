@@ -181,7 +181,7 @@ def _job_post(monkeypatch, *, extra_disallowed=None, max_turns: int = 60,
     """Dispatch a real autotriage turn; return the body the worker POSTed.
 
     The dispatch is autotriage's own — `run_prompt_in_session`, which is what
-    `workers/sources/autotriage.py:1167` calls for a triage turn — with its
+    `workers/sources/autotriage.py:1238` calls for a triage turn — with its
     `extra_disallowed` argument (None for single triage, the sweep's list for
     re-triage) and its `max_turns` default of 60 (`_common.py:1146`). Nothing here
     re-derives the request: the body is read out of the socket the worker would have
@@ -219,7 +219,7 @@ def _backend_head(body: dict) -> str:
 
     `sessions_dir` is passed explicitly, and the reason is worth keeping: the test
     conftest redirects `app.sessions_io.SESSIONS_DIR` per test
-    (`tests/conftest.py:633`), while `turn_options` bound `SESSIONS_DIR` by value out
+    (`tests/conftest.py:637`), while `turn_options` bound `SESSIONS_DIR` by value out
     of `app.paths` at import (`app/routers/turn_options.py:64`), so `load`'s default
     reads a different directory from the one that wrote the session and answers
     "brand-new chat" — which is exactly the `mission-control` platform this assert
@@ -253,7 +253,7 @@ def test_warm_payload_is_the_head_the_real_job_sends(wp, tmp_path, monkeypatch):
     iteration-1 row never moves. So the comparison is against the job's own head read
     across the process boundary. `_worker_post_body` captures the JSON autotriage
     actually POSTs — built by `_run_turn` with the triage dispatch's own arguments
-    (`workers/sources/autotriage.py:1167-1173`: `max_turns=25`, `model="primary"`,
+    (`workers/sources/autotriage.py:1238-1244`: `max_turns=25`, `model="primary"`,
     `extra_disallowed=None`) — and `_backend_head` runs that POST through
     `build_turn_options`, the function `/api/messages/stream` composes the head with.
     Neither side of the equality is a builder call this test chose to make.
@@ -300,7 +300,7 @@ def test_warm_payload_is_the_head_the_real_job_sends(wp, tmp_path, monkeypatch):
         "the POST's user key is `text`, and the per-run item content is what follows "
         "the head — the part the warm must not contain")
     # The positive side, on the shape that does pass a list: the sweep dispatch
-    # (`workers/sources/autotriage.py:1507`, `extra_disallowed=list(SWEEP_DISALLOWED)`).
+    # (`workers/sources/autotriage.py:1585`, `extra_disallowed=list(SWEEP_DISALLOWED)`).
     # Without this leg the paragraph above would be an `if` that one real dispatch
     # never enters, which is the vacuity this node exists to avoid.
     from workers.sources.autotriage import SWEEP_DISALLOWED

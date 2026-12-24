@@ -1233,7 +1233,7 @@ def test_a_shared_id_also_drops_the_second_file_out_of_idle_tasks():
 #
 # The other half is worse, because nothing catches it at all. `git grep -n fleet_health`
 # at this base returns two hits, both prose or a fixture string
-# (`tests/test_skill_sibling_reachability.py:253`, `tests/test_workers_router.py:3445`):
+# (`tests/test_skill_sibling_reachability.py:253`, `tests/test_workers_router.py:3450`):
 # no node in this suite executes the script. So a regression in the print code is
 # invisible here, and the specific mutant is worse than printing nothing — with `sa=0`
 # substituted for the sum at `fleet_health.py:163` the script still prints

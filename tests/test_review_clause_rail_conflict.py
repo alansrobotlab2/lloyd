@@ -1,7 +1,7 @@
 """A clause whose own file list the gate's pin rail refuses.
 
 `preflight` refuses any diff that changes a non-test `.py` while carrying no
-file under a pytest testpath (`scripts/automod/gate.py:3309-3314`): code with
+file under a pytest testpath (`scripts/automod/gate.py:3331-3336`): code with
 no test in it cannot have pinned a clause. An acceptance clause can fence the
 diff to an explicit path list of exactly that shape, and then the two rails of
 one gate demand opposite diffs — obey the fence and `preflight` refuses, add
@@ -37,7 +37,7 @@ C5246_3 = ("The diff touches only architecture/memory.md and agent_mcp/fact_impr
 def test_the_fence_that_deadlocked_5246_is_reported_as_a_rail_conflict():
     assert RV.fence_rail_conflict(C5246_3) == ["architecture/memory.md",
                                                "agent_mcp/fact_improvement.py"]
-    assert RV.PIN_RAIL_SITE == "scripts/automod/gate.py:3309"
+    assert RV.PIN_RAIL_SITE == "scripts/automod/gate.py:3331"
 
 
 def test_the_conflict_note_names_the_rail_and_the_amendable_form():
@@ -45,7 +45,7 @@ def test_the_conflict_note_names_the_rail_and_the_amendable_form():
     # so the note carries the rail's file and line and the satisfiable form.
     note = RV.fence_conflict_note(["architecture/memory.md", "agent_mcp/fact_improvement.py"],
                                   "unmet", "the fence is not satisfied")
-    assert "scripts/automod/gate.py:3309" in note
+    assert "scripts/automod/gate.py:3331" in note
     assert "unsatisfiable" in note
     assert "no assertion, tolerance, regex" in note and "predating the round" in note
     assert "`unmet`" in note, "the grader's own word stays in the note"
@@ -82,7 +82,7 @@ def test_both_halves_are_read_through_the_rails_own_two_functions(monkeypatch):
     """The detector must measure what the rail measures, not its own idea.
 
     Flipping either of the rail's two booleans — `is_test_file` and
-    `is_test_path`, the pair scripts/automod/gate.py:3309-3311 evaluates —
+    `is_test_path`, the pair scripts/automod/gate.py:3331-3333 evaluates —
     flips the verdict, so the predicate cannot drift from the rail it reads.
     """
     calls = []

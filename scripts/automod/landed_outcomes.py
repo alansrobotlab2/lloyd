@@ -325,8 +325,8 @@ def population_line(pop: dict[str, Any]) -> str:
 def cause_keyed(events: list[dict]) -> dict[str, Any]:
     """How many `promoted` rows carry the `cause_class` key, and under which classes.
 
-    `round_cause` (`scripts/automod/promote.py:3276`, reached from both landing paths at
-    `:1862` and `:2809`) appends `cause_class` and `cause_rows` to a `promoted` row when
+    `round_cause` (`scripts/automod/promote.py:3424`, reached from both landing paths at
+    `:1887` and `:2921`) appends `cause_class` and `cause_rows` to a `promoted` row when
     the round's spec, or the backlog item that spec binds, names a class from
     `review_cause.FIXED_CAUSES` AND cites a whole
     `eval/review_calibration/cause_corpus.jsonl` `case_id` (#4026, #4281). The key shipped

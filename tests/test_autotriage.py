@@ -394,7 +394,7 @@ def test_a_two_item_sweep_render_carries_the_bullet_and_no_bigger_bound(backlog_
     """Clause 5, first half: the guidance reaches the sweep turn, not just the module.
 
     Rendered the way `_execute_sweep` renders it — `SWEEP_PROMPT.format` over
-    `_render_cluster` (`workers/sources/autotriage.py:1404`) — for a two-item batch.
+    `_render_cluster` (`workers/sources/autotriage.py:2034-2035`) — for a two-item batch.
     The millisecond set is #1738's guard carried over: exactly the 120000 default the
     bullet warns about, so no bigger bound entered the sweep text either, and the
     regex keeps an instruction like `timeout: 600000` out of it in prose form too.
@@ -441,7 +441,7 @@ def test_the_group_prompt_stays_without_the_bullet_and_the_ruling_is_in_code():
 # #4893: a review-area contract has to be authored with the cause declaration the
 # reader shipped in #4281 already looks for.
 #
-# `promote._cause_declared_in` (scripts/automod/promote.py:3220, reached through
+# `promote._cause_declared_in` (scripts/automod/promote.py:3368, reached through
 # `round_cause` at :3276 from both landing paths, :1862 and :2809) reads a cause
 # class plus a cited `cause_corpus.jsonl` `case_id` off the round's spec or its
 # bound item and appends `cause_class`/`cause_rows` to the `promoted` row. It
@@ -489,7 +489,7 @@ def test_the_prompt_names_its_trigger_and_both_halves_of_the_declaration():
 
     Both halves are pinned in one instruction because the reader demands both of the
     same text: `if not named or not cited: return {}`
-    (`scripts/automod/promote.py:3233`). A rule that asked only for a class would
+    (`scripts/automod/promote.py:3381`). A rule that asked only for a class would
     keep the ledger at zero and read as if filers were simply not naming classes.
     """
     rule = _cause_rule(M.PROMPT)
@@ -507,7 +507,7 @@ def test_the_prompt_names_its_trigger_and_both_halves_of_the_declaration():
 def test_the_classes_the_prompt_lists_are_the_ones_the_reader_accepts():
     """The five named classes plus `unknown`, and `unknown` only quoted.
 
-    `_CAUSE_TOKEN` (`promote.py:3215`) matches the five as bare tokens because each
+    `_CAUSE_TOKEN` (`promote.py:3363`) matches the five as bare tokens because each
     carries an underscore, but `unknown` is an English word and counts only inside
     backticks — a filer told to write the word unquoted produces a declaration the
     reader silently ignores. Enumerating the classes here, rather than only naming
@@ -526,7 +526,7 @@ def test_the_prompt_states_the_pairing_rule_the_reader_actually_applies():
     """Clause 2: the prose says what `cause = next(...)` does, and nothing stronger.
 
     The reader resolves several named classes by keeping the first that a cited row
-    also carries, ELSE the first named (`promote.py:3236`). The fallback is the half
+    also carries, ELSE the first named (`promote.py:3384`). The fallback is the half
     a filer has to know: name one class and cite rows carrying a different one and
     the ledger records YOUR class, so the instruction says cite rows that carry the
     class you name. Both arms are run through the shipped function, not paraphrased,
@@ -1298,7 +1298,7 @@ def _stub_write_surface(monkeypatch, backlog_dir, verdict, merge_into):
     the tool — and not a hand-written file that merely looks similar.
 
     That handler resolves its board through its OWN module-level `BACKLOG_DIR`
-    (`agent_mcp/backlog.py:38`), which conftest's autouse guard does not patch: the guard
+    (`agent_mcp/backlog.py:41`), which conftest's autouse guard does not patch: the guard
     moves `scripts.automod.backlog.BACKLOG_DIR`, the global the loop's writers and
     `refuse_live_board_write` are wired to, so an unpatched call here would append into
     the house vault's #4743 and #4804 rather than the fixture. `tests/test_backlog_id_collision.py::colliding_board`
@@ -1429,7 +1429,7 @@ def test_a_paused_target_is_declined_and_booked_not_half_armed(backlog_dir, ledg
     arm is decline-plus-demand, never an arm.
 
     The mechanism, probed rather than reasoned about. `reopen_item` books its
-    `phase: reopened` ledger row (`scripts/automod/backlog.py:6456`) *before* anything that
+    `phase: reopened` ledger row (`scripts/automod/backlog.py:6555`) *before* anything that
     can fail, and the two writers that would move or annotate the file — `set_status` and
     `note_item` — both look their target up through `open_items`, which keeps only
     `OPEN_STATUSES` = `PIPELINE_STATUSES - {"done"}` (`app/backlog_status.py:43,56`);
@@ -1646,7 +1646,7 @@ def test_a_triaged_target_with_no_attempt_on_record_is_booked_not_armed(backlog_
     """The second refusal arm, reached through a real verdict: a `draft` item that WAS
     confirmed — so it is past the triage pool's reader test and genuinely needs an arm —
     but has never had an implement attempt. `reopen_item` raises `ValueError` on exactly
-    that record (`scripts/automod/backlog.py:6453`), because with no spend on file the
+    that record (`scripts/automod/backlog.py:6552`), because with no spend on file the
     ledger can hold no `phase: reopened` row, and `desired_statuses` would therefore still
     read the item as parked and walk a bare status write back on the next poll.
 
@@ -1746,7 +1746,7 @@ def test_the_clause_prompt_forbids_the_fence_the_pin_rail_refuses():
     assert head in M.PROMPT, "the rule must be in the prompt, not a tail beside it"
     rule = M.PROMPT[M.PROMPT.index(head):M.PROMPT.index(head) + 1200]
     assert "non-test `.py`" in rule, rule
-    assert "scripts/automod/gate.py:3309" in rule, "it has to name the rail it conflicts with"
+    assert "scripts/automod/gate.py:3331" in rule, "it has to name the rail it conflicts with"
     # The satisfiable form is clause 3's own second half, which the fence had
     # buried: bound the tests, not the file list.
     assert "no assertion, tolerance, regex" in rule and "predating the round changes" in rule, rule

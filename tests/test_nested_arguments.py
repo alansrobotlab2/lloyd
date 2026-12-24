@@ -70,7 +70,7 @@ from app.harness.tool_schema import (ARGUMENT_ENVELOPE_KEYS,
 
 EDIT_WITNESS = '{"arguments": "{\\"summary\\": \\"Adding quarantine counting to the node loop\\", \\"file_path\\": \\"/home/alansrobotlab/lloyd-work/SM_20261128_222105/home/lloyd/scripts/automod/predating.py\\", \\"new_string\\": \\"    known = set(predating_files) | touched_tests\\\\n    total = passed = authored = failed = quarantined = 0\\\\n    base_names: dict[str, set[str] | None] = {}\\\\n    predating_hit: set[str] = set()\\", \\"old_string\\": \\"    known = set(predating_files) | touched_tests\\\\n    total = passed = authored = failed = 0\\\\n    predating_hit: set[str] = set()\\"}"}'
 
-BASH_WITNESS = '{"arguments": "{\\"summary\\": \\"Checking nodes that read other doc rows\\", \\"command\\": \\"grep -rn \\\\\\"191\\\\\\\\|NAMED_SYMBOL_UNNAMED_CEILING\\\\\\" tests/*.py | grep -v test_architecture_coverage_doc_claims | head -5; echo \'=== threat-model.md cited by workers source? ===\'; grep -rn \\\\\\"191 anchors\\\\\\\\|gate.py:3553\\\\\\\\|gate.py:2648\\\\\\" workers/ scripts/ 2>/dev/null | head -5; echo done\\"}"}'
+BASH_WITNESS = '{"arguments": "{\\"summary\\": \\"Checking nodes that read other doc rows\\", \\"command\\": \\"grep -rn \\\\\\"191\\\\\\\\|NAMED_SYMBOL_UNNAMED_CEILING\\\\\\" tests/*.py | grep -v test_architecture_coverage_doc_claims | head -5; echo \'=== threat-model.md cited by workers source? ===\'; grep -rn \\\\\\"191 anchors\\\\\\\\|gate.py:3575\\\\\\\\|gate.py:2657\\\\\\" workers/ scripts/ 2>/dev/null | head -5; echo done\\"}"}'
 
 #: The four keys the `Edit` witness composed before it was double-encoded, and
 #: the destination it named. Asserted against, not assumed.
@@ -87,7 +87,7 @@ BASH_COMMAND = (
     'grep -rn "191\\|NAMED_SYMBOL_UNNAMED_CEILING" tests/*.py | grep -v '
     'test_architecture_coverage_doc_claims | head -5; echo '
     "'=== threat-model.md cited by workers source? ==='; grep -rn "
-    '"191 anchors\\|gate.py:3553\\|gate.py:2648" workers/ scripts/ '
+    '"191 anchors\\|gate.py:3575\\|gate.py:2657" workers/ scripts/ '
     "2>/dev/null | head -5; echo done")
 
 

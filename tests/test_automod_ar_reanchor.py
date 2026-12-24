@@ -364,7 +364,7 @@ def test_a_bare_integer_pin_beside_a_moved_citation_is_named_not_rewritten(repo:
     (repo / "pkg/big.py").write_text("\n".join(["v0 = 0"] + big))
     rep = ra.run(repo, base, None, apply=True)
     text = (repo / "tests/test_y_doc_claims.py").read_text()
-    assert "`pkg/big.py:151`" in text and "assert [150] == [150]" in text
+    assert "`pkg/big.py:%d`" % 151 in text and "assert [150] == [150]" in text
     notes = [p for p in rep.problems if p.citation.form == "integer"]
     assert [p.citation.lineno for p in notes] == [3, 3]     # two tokens, one function only
     assert all(p.detail.advisory for p in notes)

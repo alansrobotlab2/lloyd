@@ -99,7 +99,7 @@ CASES_PATH = OUT_DIR / "cases.jsonl"
 ROWS_PATH = OUT_DIR / "rows.jsonl"
 BASELINE_PATH = OUT_DIR / "retry_baseline.json"
 
-#: The automod promotion ledger (`scripts/automod/state.py:67`). Its rows are
+#: The automod promotion ledger (`scripts/automod/state.py:69`). Its rows are
 #: machine-written records, so a claim and its refutation can be joined on
 #: fields rather than read out of prose.
 LEDGER_PATH = Path.home() / ".local" / "state" / "lloyd-automod" / "promotions.jsonl"

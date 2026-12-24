@@ -978,7 +978,7 @@ def _attach_counterfactual(rec: dict, spec: dict, result: dict, seeds: list[str]
 #: the root. Until #4404 this file knew exactly two roots, the vault and the code
 #: checkout, and sent everything else to the checkout. That is wrong for every
 #: deployed collection rooted in neither, and the case that mattered is `sessions`:
-#: the episodic floor (#1485, ON in production via `config.yaml:2888`) returns
+#: the episodic floor (#1485, ON in production via `config.yaml:3130`) returns
 #: `sessions/<date>/<run>.md`, and that collection is rooted at
 #: `~/lloyd-data/_pipeline/vault-derived/sessions` (278 transcripts measured
 #: 2026-11-20) while `~/obsidian/sessions` EXISTS and holds 0 `.md` files (same

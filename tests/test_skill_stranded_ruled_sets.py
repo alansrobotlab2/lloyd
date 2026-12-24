@@ -959,7 +959,7 @@ def _section_citing(*numbers: str) -> str:
 
 
 def test_the_witness_ceiling_cite_resolves_in_the_tree_it_names():
-    """`backlog.py:1240` was 28 lines off; the cite must land on a line derived from here.
+    """`backlog.py:1253` was 28 lines off; the cite must land on a line derived from here.
 
     Every number is DERIVED from the tree — the constant's assignment, the read-only-URI
     open `_rederive_command` builds, and the applying check as it already was — rather than
@@ -990,7 +990,7 @@ def test_a_witness_ceiling_cite_of_both_derived_lines_passes():
     """Falsifier leg (b) of #3228: a second cite naming the real emitter must be ADMITTED.
 
     `aaa98599` (#3225) added exactly this — a TRUE cite for the read-only-URI branch of
-    `_rederive_command`, at `scripts/automod/backlog.py:1437-1441` — and the one-cite rule
+    `_rederive_command`, at `scripts/automod/backlog.py:1450-1454` — and the one-cite rule
     could not hold it: the guard red-ed the base probe of round `SM_20261024_035952` at
     `cade1351`, which filed #3226, and #3226's fix was pure prose (name the function, drop
     the line range). This node is the half that fix never had: with the section carrying
@@ -1010,7 +1010,7 @@ def test_a_witness_ceiling_cite_of_an_underived_number_reds():
     The pair to the node above — same rule, same fixture, opposite verdict — so neither leg
     is satisfied by a check that simply never fires. Two underived numbers are tried,
     because the guard holds two things over the bullet: a fully-qualified cite that is
-    neither derived line (`backlog.py:1240`, 28 lines off the constant, the error that made
+    neither derived line (`backlog.py:1253`, 28 lines off the constant, the error that made
     this guard necessary) must red, and the bullet's companion cite to the check that
     APPLIES the ceiling — the shorthand `:1473`, spelled without the filename and so
     invisible to `RULED_CITE_RE` — must not be replaceable by one either.

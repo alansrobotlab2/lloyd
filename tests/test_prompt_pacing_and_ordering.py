@@ -136,7 +136,7 @@ def test_the_item_body_is_capped_well_under_the_old_thirty_thousand():
     import inspect
 
     src = inspect.getsource(I)
-    assert "body=candidate.body[:12_000]" in src
+    assert "body=B.body_view(candidate.body, 12_000)" in src  # head plus newest tail, same cap
     assert "body[:30_000]" not in src
 
 

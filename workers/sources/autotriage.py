@@ -449,7 +449,7 @@ pulling opposite ways.
 - **Never fence a diff to an explicit path list.** "The diff touches only \
 architecture/memory.md and agent_mcp/fact_improvement.py" bounds the round's \
 file list, and on an item whose acceptance changes a non-test `.py` that fence \
-has no satisfying diff: the gate's pin rail (scripts/automod/gate.py:3309) \
+has no satisfying diff: the gate's pin rail (scripts/automod/gate.py:3331) \
 refuses any diff that changes a non-test `.py` while carrying no file under a \
 pytest testpath, so obeying the fence and pinning the clause are opposite \
 diffs and the round can only abort — two of #5246's rounds were aborted that \

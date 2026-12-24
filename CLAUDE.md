@@ -240,6 +240,8 @@ python -m scripts.automod.review_tools calibrate    # the review grader against 
 python -m scripts.automod.review_tools backfill     # grade past landings → review_backfill.jsonl
 python -m scripts.automod.rehearse --yes-i-mean-it  # prove rollback still works
 python -m scripts.automod.fitness report           # behaviour benches vs noise (testing.md)
+python -m scripts.automod.reanchor --base <sha> --apply  # re-point path:NNN cites a diff moved
+python -m scripts.automod.hygiene plan             # what the work root holds; read-only
 ```
 
 ### Rules before touching it
@@ -282,6 +284,13 @@ python -m scripts.automod.fitness report           # behaviour benches vs noise 
   the live backend; severity decides, a `met` needs evidence (§4.5–4.5e).
 - **A round that never reached a verdict has not spent the item**; a
   promotion is a verdict however the turn ended (§4.2c).
+- **A rung that could not run is an external blocker with a `blocker_kind`**
+  (`tests_lock_timeout`, `suite_infra`, `grader_timeout`, `operator_hold`), never
+  the round's failure; the reaper waits `retry_after_s` and does not charge it
+  (§4.2g, §4.5g, §3.2g.1).
+- **Line citations move with `reanchor`, not by hand**; the `static` rung
+  refuses a citation left on a moved line (`automod.gate.stale_citations`,
+  `architecture/testing.md` "Re-anchoring line citations").
 
 ### qmd fork
 
@@ -375,6 +384,11 @@ in every test. `architecture/infrastructure.md` "Alerts", "The spoken channel", 
   own parent; a regression must reproduce before a rollback is requested.
   Anything that restarts djev or the qmd daemon holds `regression.lock`
   (§8.1a–8.1b).
+- **Lock order: land-queue, automod, gate-tests, gate-canary.** The chase holds
+  only the queue lock; the automod lock is taken for the merge (§3.2i.1).
+- **A turn is 9000 s** (`workers.sources.autocode.max_duration_seconds`), and a
+  gate that refuses after the turn ended resumes the author's session, at most
+  `resume_max_per_round` times (§3.2g.1).
 - **One commit on `main` per landing**: the promoter squashes
   (`automod.landing.squash`), keeping history at `refs/automod/rounds/<round>`
   (§6.1). **A landing credits Alan (author) and Lloyd (`automod.landing.coauthor`)
@@ -389,7 +403,8 @@ squashed commit, `git fetch` + `git merge --ff-only` (never `pull`), followed
 by `round restart` (`--only lloyd-backend` when `agent_mcp/` is untouched) —
 or say that the next landing's restart will pick it up. Afterwards
 `/health.commit` must equal `git rev-parse HEAD`. A rule, never a refusal in
-code (§3.3a).
+code (§3.3a). A scratch checkout that removes itself:
+`python -m scripts.automod.hygiene checkout <rev> -- <cmd>` (§11.1).
 
 ### arch-review
 

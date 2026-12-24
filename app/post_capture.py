@@ -76,7 +76,7 @@ def _machine_user_row(msg: dict) -> bool:
 
     Inner-voice interventions and background-task notifications are persisted as
     `role="user"` rows (`app/routers/messages.py:1161-1167`,
-    `app/harness/turn_guards.py:236`), so the flat `role == "user"` count in
+    `app/harness/turn_guards.py:239`), so the flat `role == "user"` count in
     `_extract_facts_past_watermark` treated them as human turns: measured
     2026-09-27, 12 of 55 user rows across 24 user-platform sessions were
     synthetic, and 4 sessions reached the ≥3 threshold on fewer than 3 human

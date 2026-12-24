@@ -1680,10 +1680,10 @@ def test_a_second_interpreter_admits_the_tts_patch_the_way_rung_0_does():
 
     `automod_gate` is spawned detached against the live tree — `gate_detached`
     builds the argv and `S.spawn_detached(argv, log, cwd=LIVE_ROOT)` runs it
-    (`scripts/automod/round.py:535-555`) — so rung 0 grades with the `spec`
+    (`scripts/automod/round.py:535-556`) — so rung 0 grades with the `spec`
     module *that* interpreter imported: rung 0 calls
     `spec.check_scope` at `scripts/automod/gate.py:1296` and the drill rung asks
-    `spec.requires_drill` at `gate.py:2846`. A widening that read as admitted only
+    `spec.requires_drill` at `gate.py:2867`. A widening that read as admitted only
     inside the pytest process would certify a grant the gate never sees — and
     #1878's whole wait is a rung-0 verdict, so this node runs the fresh
     interpreter over #1878's own diff and takes the child's answer as the truth.
@@ -1904,7 +1904,7 @@ def test_the_reconcile_diff_clears_scope_in_an_interpreter_that_imported_the_tup
     arrived through this file's `sys.path.insert` (:31) — so all of them would keep
     passing on an entry that reached only an already-imported module and not a
     fresh import of the file. Rung 0 is that other kind of process: the gate ladder
-    is spawned detached (`round.py:642`) and its preflight calls
+    is spawned detached (`round.py:691`) and its preflight calls
     `spec.check_scope(changed, contents=…)` (`gate.py:1381`) on a `spec` it imported
     itself. So ask a fresh interpreter the same question about the exact diff a
     reconcile round commits — the template plus the test that covers the reconciled
@@ -2182,7 +2182,7 @@ def test_the_timeline_diff_clears_scope_in_an_interpreter_that_imported_the_tupl
     arrived through this file's own import — so all of them would keep passing on
     an entry that reached only an already-imported module and not a fresh import of
     the file. Rung 0 is that other kind of process: the gate ladder is spawned
-    detached (`round.py:527-555`) and its preflight calls `spec.check_scope(changed)`
+    detached (`round.py:527-556`) and its preflight calls `spec.check_scope(changed)`
     (`gate.py:1296`) on a `spec` that interpreter imported itself. So a fresh
     interpreter is asked about the exact diff #2273's next round commits, and the
     child's answer is the truth here, pinned both by equality with the parent (two
@@ -2728,7 +2728,7 @@ def test_the_3161_diff_clears_rung_0_in_a_fresh_interpreter():
 
     Same seam as the #2779 node, for the same reason — this grant exists only inside
     a classification done in a process this test does not own: the gate ladder is
-    spawned detached with `cwd=LIVE_ROOT` (`round.py:611/642/668`) and
+    spawned detached with `cwd=LIVE_ROOT` (`round.py:612/642/668`) and
     `gate.py:108` imports `spec` from there, so a round can never widen its own
     scope and the authority granted here takes effect for the NEXT round. The
     subprocess is launched without `PYTHONPATH` or `cwd` and inserts `REPO_ROOT`

@@ -1706,7 +1706,7 @@ def refresh_stale_floor() -> dict | None:
     # remembers — ~44 h at the 89.8 rows/hour measured on 2026-09-29 — whatever
     # the published floor's age said. That is a retry rhythm nobody chose, and
     # it fights the interval below. `read_events` decodes the entire file and
-    # slices the tail afterwards (scripts/automod/state.py:331-347), so widening
+    # slices the tail afterwards (scripts/automod/state.py:333-349), so widening
     # the limit buys the slice, not another parse.
     spent = [e for e in S.read_events(limit=_FLOOR_LEDGER_SCAN_ROWS)
              if e.get("event") == "noise_refreshed" and e.get("queries_fingerprint") == live

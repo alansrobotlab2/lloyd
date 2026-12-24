@@ -255,7 +255,7 @@ def test_a_constant_mirroring_precheck_is_advisory_and_passes_a_met_round(
 
 def test_the_mirror_advisory_reaches_the_ledger_text_before_the_cut(
         tmp_path, monkeypatch):
-    """The seam the review rung named on the previous round: `gate.py:2204`
+    """The seam the review rung named on the previous round: `gate.py:2213`
     computes the prechecks, `RV.decide` merges them into ONE findings string,
     and the gate event persists `findings[:2000]` (`gate.py:2012`) — so a
     precheck advisory has no field of its own on that event and survives by its
@@ -264,7 +264,7 @@ def test_the_mirror_advisory_reaches_the_ledger_text_before_the_cut(
     grader's own advisory entries, so it is inside the first 2000 characters
     even when twenty grader advisories push the string well past the cut. (The
     `review` event does carry the whole precheck list structured, as
-    `prechecks` at `gate.py:2230`; giving the gate event its own field is the
+    `prechecks` at `gate.py:2239`; giving the gate event its own field is the
     owed follow-up #1678 names, not this round's.)
     """
     (tmp_path / "tests").mkdir()

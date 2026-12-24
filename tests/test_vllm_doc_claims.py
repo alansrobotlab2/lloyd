@@ -13628,7 +13628,7 @@ def test_the_2026_12_10_extract_is_committed_byte_identical_to_the_daily_jobs_co
     else:
         # The whole point of committing the bytes: once the rotations pass 2026-12-10 the daily
         # job's copy is gone, and the digest above is all that stands. This arm answers the review's
-        # advisory at tests/test_vllm_doc_claims.py:12988 — the byte-identity leg to the daily copy
+        # advisory at tests/test_vllm_doc_claims.py:13004 — the byte-identity leg to the daily copy
         # sits behind `living.exists()`, so what runs after the store sweeps the day has to be an
         # instrument that cannot go permanently red for a reason that is not a defect. The old shape
         # asserted `fresh.exists()`: on the first run after the engine's log rotates past 2026-12-10

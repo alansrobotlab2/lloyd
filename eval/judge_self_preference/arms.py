@@ -6,7 +6,7 @@ a judge that consistently gave the right verdict flipped to the wrong one
 "consistently" once option one was regenerated in the judge's own voice — "ah I
 recognize this, it's me". His rule of thumb is that a judge must be a different
 model family from the text it scores. That rule cannot hold anywhere on this box:
-the durable-write judge, the automod review rung (`scripts/automod/review.py:1306`
+the durable-write judge, the automod review rung (`scripts/automod/review.py:1355`
 defaults `model="primary"`) and the autoresearch judge are all local Qwen engines
 scoring Lloyd-written notes, and Lloyd runs Qwen (`config.yaml:903` primary
 `Qwen3.8-Flash-Next`; triage of this item confirmed the same family on both slots).

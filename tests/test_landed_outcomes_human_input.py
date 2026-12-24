@@ -21,7 +21,7 @@ neither is an absence the block prints instead of dropping silently.
 
 The ledger fixtures use the record shapes their live writers emit, because the
 answered-escalation join is graded on whether it reads records that exist:
-`review_escalated` comes from `workers/sources/autocode.py:1625` with `item_id`,
+`review_escalated` comes from `workers/sources/autocode.py:1753` with `item_id`,
 `round_id`, `reason` and sometimes `decider`; `human_paths` from `backlog.py:724` with
 `item_id` always and `round_id` on 18 of its 24 live rows; `hand_settle` from
 `scripts/automod/owed_check.py` with `item_id` and `outcome` — never `decision` — and
@@ -182,7 +182,7 @@ def _fixture(root: Path, ledger: Path) -> Path:
                    "reviews of #2401; a human decides"),
         _ev("status_moved", "2026-10-07 09:30:00", item_id=2401, to="draft"),
         # Escalated after its item's last disposition, so it stays unanswered. Real
-        # writer, real `decider` field (`autocode.py:1586`).
+        # writer, real `decider` field (`autocode.py:1714`).
         _ev("review_escalated", "2026-10-09 09:00:00", item_id=2403,
             round_id="SM_20261008_100000", decider="retriage",
             reason="review disagreement: clause 2 came back unmet on two consecutive "

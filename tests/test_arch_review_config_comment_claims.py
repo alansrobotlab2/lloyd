@@ -264,7 +264,7 @@ def test_the_unrun_experiment_ban_is_not_vacuous():
     ban's own search function, so this cannot report a hit the ban would miss.
 
     The positive text is the line config.yaml actually shipped, quoted verbatim off
-    `config.yaml:1991` as it stood at #5325's triage, and the expectation is exactly
+    `config.yaml:2140` as it stood at #5325's triage, and the expectation is exactly
     ONE hit: the ban fires on the claim, not on the sentence around it.
 
     The negative half is the part that matters most here. `architecture/subliminal.md`

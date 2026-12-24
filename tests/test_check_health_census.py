@@ -584,7 +584,7 @@ def test_record_never_journals_to_the_default_when_a_state_dir_was_given(
 TASK_105 = "autonomy/105-check-health-census-weekly.md"
 
 #: The automod state dir spelled as the tail a description can name without knowing whose
-#: home it is in — the three segments `scripts/automod/state.py:45-47` joins onto
+#: home it is in — the three segments `scripts/automod/state.py:47-49` joins onto
 #: `Path.home()` for its default. The BASENAME is never spelled here: it is `CHC.JOURNAL_NAME`.
 STATE_DIR_TAIL = ".local/state/lloyd-automod"
 

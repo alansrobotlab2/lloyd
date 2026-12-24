@@ -1588,7 +1588,7 @@ def test_a_diverged_tick_still_returns_the_record_it_returned_before(board, monk
 
 def test_a_ledger_or_state_write_failure_cannot_replace_the_failed_record(board, monkeypatch):
     """Clause 4's other half: `S.append_event` RAISES by design
-    (`scripts/automod/state.py:176-177`), and #3088 puts a call to it on the
+    (`scripts/automod/state.py:178-179`), and #3088 puts a call to it on the
     failure path — so a ledger that will not take the row has to leave the queue
     with the same `failed` record rather than an exception out of `execute`.
     """
@@ -3461,9 +3461,9 @@ def _flip_ledger(tmp_path, *, applied=REVERT_APPLIED, moved_to=REVERT_TO,
     Every row goes through the REAL writer, `S.append_event(entry, path=…)`, with the
     payload copied from the two writers verbatim: `steward_move` from
     `workers/sources/board_steward.py:1606` (`from`/`to`/`note`/`tick`) and `status_moved`
-    from `scripts/automod/backlog.py:6062` (`from`/`to`/`reason`/`needs_human`/`owed`).
+    from `scripts/automod/backlog.py:6161` (`from`/`to`/`reason`/`needs_human`/`owed`).
     Writing through the writer is the point: `append_event` is what supplies the stamp
-    (`scripts/automod/state.py:187` builds `{..., "created_at": now_iso(), **entry}`), so a
+    (`scripts/automod/state.py:189` builds `{..., "created_at": now_iso(), **entry}`), so a
     row carries `created_at` and never `at`, and the entry's own keys win — which is how
     only the stamp is back-dated here (the machine's row 15 minutes after the apply: one
     `autocode .interval_seconds: 900` poll, the delay a real revert has). #4147's first
@@ -3503,7 +3503,7 @@ def _flip_ledger(tmp_path, *, applied=REVERT_APPLIED, moved_to=REVERT_TO,
         return led
     # The invented shape is written RAW, because that is exactly what round 1's fixture did:
     # `append_event` CANNOT produce it — it injects `created_at` into every payload
-    # (state.py:187), so a hand-rolled line is the only way to hold a ledger whose stamp is
+    # (state.py:189), so a hand-rolled line is the only way to hold a ledger whose stamp is
     # named `at`. That is the store round 1 believed it was testing, and the reader must be
     # silent on it.
     led.parent.mkdir(parents=True, exist_ok=True)
@@ -3516,10 +3516,10 @@ def test_the_pair_is_found_only_in_the_field_names_the_writers_actually_stamp(tm
 
     #4147's first round got this wrong in the direction that HIDES rather than the one that
     crashes: `reverted_moves` read `at` for the stamp and `to_status` for the reverted
-    status, while the stamp is `created_at` on EVERY row (`scripts/automod/state.py:187`,
+    status, while the stamp is `created_at` on EVERY row (`scripts/automod/state.py:189`,
     injected by `append_event`, never passed by a writer) and BOTH kinds write the status
     pair as `from`/`TO` (`workers/sources/board_steward.py:1606`;
-    `scripts/automod/backlog.py:6010`, `:6046`, `:7202` — `from_status`/`to_status` appear
+    `scripts/automod/backlog.py:6109`, `:6145`, `:7304` — `from_status`/`to_status` appear
     on neither). The cause was reading this module's own `_event`, which does add `at` to a
     `board_steward_disagreement` row, and assuming it described the rows this leg reads.
 
@@ -3547,7 +3547,7 @@ def test_the_pair_is_found_only_in_the_field_names_the_writers_actually_stamp(tm
     assert D.reverted_moves(_post_flip_window(), invented) == []
 
 
-#: The machine's own abstention echo, copied from `scripts/automod/backlog.py:5738-5740`
+#: The machine's own abstention echo, copied from `scripts/automod/backlog.py:5837-5839`
 #: (`desired_statuses`, the #3467 handover) and from the live row the store carries for
 #: #4240 at 2026-11-18T02:27:28Z. It is stamped `status_moved` — the very kind the revert
 #: leg reads — while saying the opposite of a put-back, which is #4409's second false pair.
@@ -3588,7 +3588,7 @@ def _applied(item, at, frm, to, note):
 
 
 def _machine_moved(item, at, frm, to, reason):
-    """A `status_moved` row with the payload `scripts/automod/backlog.py:6062` writes."""
+    """A `status_moved` row with the payload `scripts/automod/backlog.py:6161` writes."""
     return {"event": "status_moved", "item_id": item, "from": frm, "to": to,
             "reason": reason, "needs_human": False, "owed": False, "created_at": at}
 
@@ -4497,7 +4497,7 @@ def _row_fields(row):
     """A disagreement row minus the three stamps that differ on every run.
 
     `ts` and `created_at` are prepended by `append_event`
-    (`scripts/automod/state.py:181` builds `{"ts": …, "created_at": now_iso(), **entry}`) and
+    (`scripts/automod/state.py:183` builds `{"ts": …, "created_at": now_iso(), **entry}`) and
     `at` is this filer's own `_stamp()`, so all three move with the wall clock. Every OTHER
     key is a value a test can pin, which is what makes a whole-dict comparison the instrument
     for "nothing else about this row changed".
@@ -7340,9 +7340,9 @@ def test_a_confirmed_item_the_steward_parks_is_still_scored_as_a_disagreement(
 # recover, because a bare `confirmed` is not one observation but two machine
 # branches wearing one word. `desired_statuses` asks a second question of a
 # confirmed verdict — `elif iid in confirmed and not is_human_only(...)`
-# (scripts/automod/backlog.py:5955) — and a human-only confirmation falls past
+# (scripts/automod/backlog.py:6054) — and a human-only confirmation falls past
 # it into `("draft", "triaged confirmed; not for the unattended loop")`
-# (scripts/automod/backlog.py:5969), while a plain one goes to `up_next`.
+# (scripts/automod/backlog.py:6068), while a plain one goes to `up_next`.
 # `_triage_map` never asked that second question: it mapped every confirmed id to
 # `confirmed`, and the prompt's `up_next` -> `draft` bullet in
 # workers/sources/board_steward.py:305-308 then orders the model to answer a
@@ -8599,7 +8599,7 @@ def test_both_abstentions_are_published_in_the_same_block_and_the_same_row(board
 
 # ── #4381: the reply the model gave has to reach the run record ───────────
 #
-# `pool.py:2426` writes `response_json=norm["response"]` for every source, and
+# `pool.py:2427` writes `response_json=norm["response"]` for every source, and
 # `pool.py:526` defaults a missing key to `""` — so a source that never sets the
 # key stores an empty string and nothing ever complains. That is how all 913
 # board-steward rows came to hold no reply (`workers/pool.py`'s writer vs
@@ -8853,7 +8853,7 @@ def _steward_row(led, *, disagree=(), session_id="tick-prior", agreement=_NO_BLO
                  moves=None):
     """One `board_steward` LEDGER row, written the way a tick writes it.
 
-    The payload is copied from `workers/sources/board_steward.py:1903-1915` — the same
+    The payload is copied from `workers/sources/board_steward.py:1906-1918` — the same
     keys, the real `S.append_event` writer, and `agreement` built by the house `_agree()`
     helper — because every failure mode of this guard is a mismatch between what THAT
     writer puts on the row and what the reader asks for. Not `_steward_tick`, which runs a
@@ -9096,7 +9096,7 @@ def test_a_tick_with_no_usable_preceding_tick_files_exactly_as_before(tmp_path):
 
 
 def test_the_current_tick_s_own_ledger_row_is_not_the_preceding_tick(tmp_path):
-    """The seam across `workers/sources/board_steward.py:1903`.
+    """The seam across `workers/sources/board_steward.py:1906`.
 
     The tick appends its OWN `board_steward` row and only then files (`:1929`), so the newest
     steward event when `file_or_update` runs is the filing tick itself. Read naively, the
@@ -9300,7 +9300,7 @@ def test_a_steward_move_back_to_draft_after_a_re_triage_is_booked_as_agreement(b
 # printed the row (#4714) asking "which side is wrong". The prompt at
 # `workers/sources/board_steward.py:326` already forbids the move in prose; prose is what
 # the model does not obey, which is the whole reason the ruling demanded a rail that reads
-# LEDGER ROWS (`config.yaml:2173-2174`: "the guard reads rows, not the model's 'no round
+# LEDGER ROWS (`config.yaml:2322-2323`: "the guard reads rows, not the model's 'no round
 # live' note").
 #
 # These nodes build that rail for the spent class only. The ruling's other class — a store
@@ -9309,22 +9309,22 @@ def test_a_steward_move_back_to_draft_after_a_re_triage_is_booked_as_agreement(b
 # owed-check's to rule, so the score is left exactly as it was: the rail gates the WRITE and
 # never the MEASURE, which is the same ordering #3547 pinned for the `round_flag` rail.
 
-#: The machine's spent-park reason, verbatim off `scripts/automod/backlog.py:6082`
+#: The machine's spent-park reason, verbatim off `scripts/automod/backlog.py:6181`
 #: (`desired_statuses`'s else-branch), the same string `MACHINE_PARK_REASON` above copies
 #: from the live #4151 row. 24 rows of it in the live ledger, including #4697's.
 SPENT_PARK = MACHINE_PARK_REASON
 
 #: The OTHER spelling of spent, matched by the second half of `_SPENT_MARK`
 #: (`"attempt is spent"`) and not by the first: `desired_statuses`'s second-life park
-#: (`backlog.py:6078-6080`). 42 of the 66 spent `status_moved` rows in the live ledger on
+#: (`backlog.py:6177-6179`). 42 of the 66 spent `status_moved` rows in the live ledger on
 #: 2026-11-30 carry this spelling and 24 carry the other, so a rail keyed to one of them
 #: would refuse 24 of the class and silently let 42 through.
 SPENT_SECOND_LIFE = ("its one unattended attempt is spent; the loop's own second life "
                      "(re-triage, or the umbrella's unfold) is owed before a person is")
 
 #: A non-spent machine line, the control: `desired_statuses`'s re-offer reason
-#: (`backlog.py:6125`: `f"offered again — {verdict}: {detail[:120]}"`) for the
-#: `rolled_back` outcome, whose detail is `backlog.py:3900`. The item's attempts were NOT
+#: (`backlog.py:6224`: `f"offered again — {verdict}: {detail[:120]}"`) for the
+#: `rolled_back` outcome, whose detail is `backlog.py:3920`. The item's attempts were NOT
 #: spent — the loop is putting it back in the pool itself — so the rail must stand down.
 ROLLED_BACK_REOFFER = ("offered again — rolled_back: round SM_20261120_045429 landed as "
                        "`deadbeefcafe` and the guardian reverted it; that commit still "
@@ -9335,7 +9335,7 @@ ROLLED_BACK_REOFFER = ("offered again — rolled_back: round SM_20261120_045429 
 
 def _status_move(led: Path, iid: int, *, ts: float, reason: str,
                  frm="up_next", to="draft"):
-    """One `status_moved` row, shaped as `backlog.py:6232` writes it (item, the two
+    """One `status_moved` row, shaped as `backlog.py:6331` writes it (item, the two
     statuses, the machine's `reason`, `needs_human`, `owed`), appended through the real
     writer with an explicit `ts` so a test can say which row is the item's NEWEST."""
     S.append_event({"event": "status_moved", "item_id": iid, "from": frm, "to": to,
@@ -9507,7 +9507,7 @@ def test_the_spent_rail_refuses_the_move_but_never_the_score(board, monkeypatch)
     Two moves, proposed by the same answer, ruled on two ways by the ledger:
 
       #5  on the board at `draft`, and its newest `status_moved` row is the machine's
-          spent park (`backlog.py:6082` verbatim). The steward proposes `up_next` with a
+          spent park (`backlog.py:6181` verbatim). The steward proposes `up_next` with a
           note saying the outcome looks recoverable — #4151's row and #4697's row exactly.
           The move must NOT reach the board.
       #1  on the board at `draft` with a `rolled_back` re-offer as its newest machine row,

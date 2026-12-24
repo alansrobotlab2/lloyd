@@ -9,7 +9,7 @@ threshold is `CERT EXPIRING` even while HTTP answers 200; a plain-HTTP probe of
 a TLS port is a scheme mismatch and **never** DOWN. The last three of those are
 the false-"frontend is down" class #575 and #1044 exist to stop, and until this
 file nothing in `tests/` pinned any of them: the only hit for the cert words
-anywhere in the suite is `tests/test_degradation_contract.py:588`, which asserts
+anywhere in the suite is `tests/test_degradation_contract.py:589`, which asserts
 `CERTIFICATE_VERIFY_FAILED` on a raw `HTTPSConnection` to prove
 `FixtureListener(tls=True)` really injected a trust fault — a pin on the
 fixture, never on the verdict the script prints.

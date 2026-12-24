@@ -15,7 +15,7 @@ GGUF slot at :8091 has answered nothing since 2026-09-20 (`551e9044`). That is t
 condition the intersection method needs — different pedigrees, different priors —
 and it is why the open second-reader designs (#708 side-effect judging, #1903 a
 confirm pass on every automod review refusal, #2254 judge self-preference) have been
-judged on faith rather than on a number: `scripts/automod/review.py:3954-3957` says
+judged on faith rather than on a number: `scripts/automod/review.py:4100-4103` says
 of its own second pass "Same weights as the first pass, so agreement is not
 independent evidence", and `config.yaml` keeps `automod.review.confirm: off`.
 

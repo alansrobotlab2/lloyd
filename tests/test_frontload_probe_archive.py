@@ -78,7 +78,7 @@ ARTIFACT = "frontload-probe-4375-20261121-014037.json"
 RUNTIME_HOME = "/home/alansrobotlab/lloyd-data/eval/baselines/" + ARTIFACT
 
 #: Where the copy lives, relative to the vault root — `WITNESS_ARTIFACT_DIR`
-#: (`scripts/automod/backlog.py:1426`), the directory the `--witness-artifact` route writes
+#: (`scripts/automod/backlog.py:1439`), the directory the `--witness-artifact` route writes
 #: into and the route that landed these bytes, at the bare basename `_witness_artifact` hands
 #: out for a free slot (`scripts/automod/witness.py:172`).
 ARCHIVED_REL = f"backlog/data/{ARTIFACT}"

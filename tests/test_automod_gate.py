@@ -3275,7 +3275,7 @@ def test_a_refusal_whose_entries_are_all_retired_is_a_pass_that_spent_no_attempt
     """Clause 4, the overturn half, on the field the charging walk keys on.
 
     Every blocking entry is retired: the rung returns a pass, its row carries
-    `blocking: false` — the field the walk at `gate.py:2485-2496` counts — and
+    `blocking: false` — the field the walk at `gate.py:2494-2505` counts — and
     the vote with its one-line reason is on that same row. The detail says which
     kind of pass it is, so "1 met of 2" is not the same sentence as the round
     that was never refused.
@@ -3600,7 +3600,7 @@ def test_the_shapes_the_parser_pinned_before_the_anchor_still_parse():
     whatever the text looks like — it is the run's only channel for "a pin did not
     execute", and `rung_tests` returns this dict as its data on every branch (the
     green rung's own check is tests/test_dashboard_responsive.py, and
-    tests/test_gate_parallel_tests.py:553 and :856 read the same key off this parse).
+    tests/test_gate_parallel_tests.py:555 and :856 read the same key off this parse).
     """
     reported = G._parse_pytest_summary(
         "collected 1250 items\n\n1247 passed, 3 xfailed in 30.20s")
@@ -6836,9 +6836,9 @@ def test_a_rung_with_no_lineage_dimension_writes_no_lineage_keys(tmp_path, monke
 #
 # Clause 5: no line of `gate.py` changed for this lane. Preflight already hands
 # `check_scope` a `contents` callable — `_both_sides` at
-# `scripts/automod/gate.py:3231`, which reads `git show <base>:<path>` and
+# `scripts/automod/gate.py:3253`, which reads `git show <base>:<path>` and
 # `git show HEAD:<path>`, and the one call that consumes it at
-# `scripts/automod/gate.py:3243` — so widening the tuple and registering a judge
+# `scripts/automod/gate.py:3265` — so widening the tuple and registering a judge
 # in `spec` is all that reaches the live gate. That is also why both sides here
 # come out of two git revs rather than a lambda: the pair is what the rung
 # actually reads, and a lambda over two strings would be testing `check_scope`,
@@ -6977,7 +6977,7 @@ def test_the_scorer_changes_no_rung_verdict_order_or_number(tmp_path, monkeypatc
     keyed = [e for e in with_scorer[3] if e.get("rung") == "preflight"]
     assert keyed and "merge_risk" in keyed[0], (
         "the run with the scorer present recorded no axes in the ledger ROW. This is "
-        "also the falsifier for the row's key handling at gate.py:2797: a score that "
+        "also the falsifier for the row's key handling at gate.py:2806: a score that "
         f"reached only the rung's `data` would be invisible to it: {sorted(keyed[0])}")
     unkeyed = [e for e in without[3] if e.get("rung") == "preflight"]
     assert unkeyed and "merge_risk" not in unkeyed[0], (
@@ -7017,11 +7017,11 @@ def _tests_rung_row(tmp_path, monkeypatch, name, *, hold_for: float = 0.0):
     """The real `tests` rung through the two wrappers `run` composes; its ledger row.
 
     `run` builds `ladder = [(n, self._serialized(n, f)) for n, f in ladder]`
-    (`scripts/automod/gate.py:3060`) and walks it with `self._rung(name, fn)`; only
+    (`scripts/automod/gate.py:3081`) and walks it with `self._rung(name, fn)`; only
     `_rung` writes the row. That composition is what is reproduced here, because the
     first version of these two nodes called `_serialized` alone and then asserted on a
     dict the test itself assembled with `**data` — deleting `lock_wait_s` from the key
-    list at `scripts/automod/gate.py:2788` left all of them green, since the assertion
+    list at `scripts/automod/gate.py:2797` left all of them green, since the assertion
     held for the rung's return value and never read a row.
 
     With `hold_for`, the lock is held by another file description and released on a
@@ -7063,7 +7063,7 @@ def test_the_tests_rung_row_separates_queue_time_from_run_time(tmp_path, monkeyp
     carried it — which left a 1392-second median that conflated `gate-tests.lock`
     queueing with execution and nothing to tell contention apart from rung choice.
 
-    The falsifier is the key list at `scripts/automod/gate.py:2788`: drop
+    The falsifier is the key list at `scripts/automod/gate.py:2797`: drop
     `lock_wait_s` from that tuple and the row below comes back without the key,
     because the row is written by `_rung` into the round's own ledger and not by this
     test.
@@ -7072,7 +7072,7 @@ def test_the_tests_rung_row_separates_queue_time_from_run_time(tmp_path, monkeyp
     assert ok is True, row
     assert "lock_wait_s" in row, (
         "the rung measured a queue wait and the row does not carry it — the key list "
-        "at gate.py:2788 has lost `lock_wait_s`, so `tests` rows would again conflate "
+        "at gate.py:2797 has lost `lock_wait_s`, so `tests` rows would again conflate "
         f"queueing with execution: {sorted(row)}")
     # The other file description holds the lock for 0.6s; the rung reaches the queue a
     # few ms after that clock starts, so 0.4 is the floor this round's own wait clears
@@ -7092,7 +7092,7 @@ def test_a_zero_queue_time_is_recorded_too(tmp_path, monkeypatch):
 
     A row that omits `lock_wait_s` when the wait was zero is indistinguishable, 90
     days later, from a row that never measured it — the same absence clause 4 refuses
-    for a risk axis. The `val == 0` arm at `scripts/automod/gate.py:2790` is what keeps
+    for a risk axis. The `val == 0` arm at `scripts/automod/gate.py:2799` is what keeps
     the zero, and this row comes from `_rung`, so weakening that arm to a bare
     truthiness test reddens this node instead of only the comment above it.
     """

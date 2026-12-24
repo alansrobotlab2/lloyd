@@ -142,10 +142,10 @@ def test_the_tier_is_skipped_when_it_cannot_save_time(tmp_path, monkeypatch):
     assert calls == []
 
 
-def test_the_shipped_config_names_the_two_rails_where_the_shadow_misses_sat():
+def test_the_shipped_config_names_the_cheap_rail_and_not_the_six_minute_one():
     rails = G.FAST_TIER_DEFAULTS["rails"]
     assert "tests/test_skill_lint_size.py" in rails
-    assert "tests/test_architecture_coverage_doc_claims.py" in rails
+    assert "tests/test_architecture_coverage_doc_claims.py" not in rails
     import yaml
     cfg = yaml.safe_load((Path(__file__).resolve().parents[1] / "config.yaml").read_text())
     shipped = cfg["automod"]["gate"]["fast_tier"]

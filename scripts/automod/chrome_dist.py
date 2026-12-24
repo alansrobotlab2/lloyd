@@ -3,9 +3,9 @@
 One caller: `scripts/automod/gate.py`'s `chrome_bundle_provenance`, which #4171 widened
 from the worker bundle to the panel half of the same build. It lives here rather than
 inline because `gate.py` carries six architecture-doc anchors that resolve by LINE
-NUMBER — `Gate.run` at :2618 (cited by `architecture/automod.md:4534` and
+NUMBER — `Gate.run` at :2618 (cited by `architecture/automod.md:4995` and
 `architecture/threat-model.md:106`, and hardcoded as `GATE_LADDER_SPAN` in the doc-claim
-rail), :3511 (`measurement.md:297`), :3566 and :3595 (`testing.md:302` and `:300`), and
+rail), :3511 (`measurement.md:297`), :3566 and :3595 (`testing.md:310` and `:300`), and
 `rung_review` at :4320 (`threat-model.md:155` and `:156`). Every one of them is below the
 chrome section at :613-806, so a round that grew that section in place would silently
 rot all six, and the rail that re-checks them by number and by content

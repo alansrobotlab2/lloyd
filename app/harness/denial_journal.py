@@ -327,7 +327,7 @@ def summarize(entries: list[dict[str, Any]]) -> dict[str, Any]:
 #:
 #: 1200 and not the 4000 the item suggested. This file is store 26 of the retention sweep,
 #: whose fold (#3789, `scripts/groundskeeper/retention-sweep.py`) copies it whole under
-#: `WITNESS_MAX_BYTES = 1_048_576` (`scripts/automod/backlog.py:1450`). Worst case over
+#: `WITNESS_MAX_BYTES = 1_048_576` (`scripts/automod/backlog.py:1463`). Worst case over
 #: that same real window — all 326 at-cap rows also carrying a field of the maximum — the
 #: window is 984,657 B at a 1200 ceiling (93.9 % of the bound) and 1,897,457 B at 4000
 #: (181.0 %), so 4000 crosses the ceiling the fold exists to stay under and 1200 does not.

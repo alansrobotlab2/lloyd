@@ -535,7 +535,7 @@ def _landing_seen(round_id: str | None, events: list[dict]) -> bool:
 
     Reading the ledger *after* the marker is safe because of the landing's own
     ordering: `round.land` appends `promoted` inside `P.promote`
-    (`scripts/automod/promote.py:1564`) and clears the marker in its `finally`
+    (`scripts/automod/promote.py:1581`) and clears the marker in its `finally`
     (`scripts/automod/round.py:383`), so the row exists by the time the marker is
     gone — the two sources cannot both be empty on a completed landing.
     """
@@ -566,7 +566,7 @@ def _landing_seen(round_id: str | None, events: list[dict]) -> bool:
 def _gate_reached(round_id: str | None, events: list[dict]) -> bool:
     """Did this round's gate ladder run at all? One `gate` row carrying the
     round's id is enough: `gate.py` writes a row per rung
-    (`scripts/automod/gate.py:2112`, `:2130`, `:4178`), so a round that was
+    (`scripts/automod/gate.py:2112`, `:2130`, `:4216`), so a round that was
     never gated has none and a round that was has at least one — whatever the
     rungs decided.
 
@@ -2861,7 +2861,7 @@ def _build_prompt(candidate, triage, budget: int, reoffer: str,
         # window spent before the first tool call. Three rounds died at the
         # wall on 2026-09-11. A body longer than this is a sign the item
         # needs splitting, which the triage pass does.
-        name=candidate.name, body=candidate.body[:12_000],
+        name=candidate.name, body=B.body_view(candidate.body, 12_000),
         # The budget the model actually has, so the pacing block is about
         # this turn rather than about a number nobody passed in.
         max_turns=budget,

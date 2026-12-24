@@ -2034,7 +2034,7 @@ async def test_a_mixed_naive_and_aware_directory_lists_in_instant_order(tmp_path
 # Nothing in the tree could catch that. The architecture span rail keeps a
 # citation only `if hit.suffix == ".py"`
 # (`tests/test_architecture_coverage_doc_claims.py:1994`, and the file says so at
-# `:8304-8307`), and the seven Python-comment sites are outside the doc corpus by
+# `:8327-8330`), and the seven Python-comment sites are outside the doc corpus by
 # construction. So this is the rail: a symbol name is the only spelling of a
 # TypeScript citation that cannot go stale, and these nodes resolve every symbol
 # the prose names against the file as it stands.

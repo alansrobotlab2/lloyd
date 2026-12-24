@@ -237,3 +237,13 @@ def test_a_free_lock_runs_the_rung_and_records_the_wait(tmp_path, monkeypatch):
         fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)   # released after
     finally:
         held.close()
+
+
+def test_a_probe_that_never_slept_reports_no_queue_wait():
+    """The ticket's bookkeeping takes real milliseconds; that is not a queue."""
+    from scripts.automod import vault_guards as VG
+    assert VG._queued_seconds(0.0) == 0.0
+    assert VG._queued_seconds(VG.PROBE_LOCK_POLL_S - 0.1) == 0.0
+    assert VG._queued_seconds(VG.PROBE_LOCK_POLL_S) == VG.PROBE_LOCK_POLL_S
+    assert VG._queued_seconds(12.34) == 12.3
+

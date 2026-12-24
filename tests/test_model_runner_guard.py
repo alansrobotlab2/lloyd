@@ -94,8 +94,8 @@ def _session_files(root: Path, slug: str) -> list[str]:
 def test_the_guard_stands_in_the_seam_the_triage_sources_resolve_through():
     """An unstubbed call on the seam `autotriage` et al. resolve through is a red test.
 
-    `autotriage.py:1051`, `autocode.py:2895`, `board_steward.py:1794` and
-    `owed_check.py:399` import the runner INSIDE the function body, so at call time they
+    `autotriage.py:1110`, `autocode.py:3076`, `board_steward.py:1794` and
+    `owed_check.py:403` import the runner INSIDE the function body, so at call time they
     read `_common.run_prompt_in_session` — which is why every triage test on main patches
     `C`, and why the guard's first copy has to live there.
 

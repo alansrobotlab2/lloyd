@@ -444,7 +444,7 @@ def test_the_code_rung_threads_the_policy_and_its_own_attempt():
 #
 # Item #5246 clause 3 fenced its diff to two paths, architecture/memory.md and
 # agent_mcp/fact_improvement.py — the exact shape the pin rail measures in
-# scripts/automod/gate.py:3309-3314. No diff satisfied both rails: the round
+# scripts/automod/gate.py:3331-3336. No diff satisfied both rails: the round
 # that carried the pin the rail demands was refused for carrying it, and the
 # round that obeyed the fence was refused by the rail.
 #
@@ -484,7 +484,7 @@ def test_a_fenced_clause_is_re_verdicted_unsatisfiable_and_names_the_rail(monkey
     clause = data["clauses"][0]
     assert clause["verdict"] == "unsatisfiable", "the rung overrode the grader's word"
     assert RV.PIN_RAIL_SITE in clause["note"], clause["note"]
-    assert RV.PIN_RAIL_SITE == "scripts/automod/gate.py:3309", RV.PIN_RAIL_SITE
+    assert RV.PIN_RAIL_SITE == "scripts/automod/gate.py:3331", RV.PIN_RAIL_SITE
     assert "unmet" in clause["note"], "the grader's own word stays in the note"
     assert "spends no attempt" in detail and "automod_amend_clause" in detail, detail
     # The marker's own `how_verified` is `inferred`, which by the honesty rule
@@ -495,7 +495,7 @@ def test_a_fenced_clause_is_re_verdicted_unsatisfiable_and_names_the_rail(monkey
            and e.get("source") != "policy_verdict"][-1]
     # ok True is the CALL succeeding; the refusal is kind/blocking. The verdicts
     # are what the next gate's attempt count is read off (scripts/automod/
-    # gate.py:6000 replays these rows), so they have to be on the row and not
+    # gate.py:6157 replays these rows), so they have to be on the row and not
     # only in the detail string a round reads once.
     assert row["kind"] == "retry" and row["blocking"] is True, row
     assert [c["verdict"] for c in row["clauses"]] == ["unsatisfiable"]
@@ -538,7 +538,7 @@ def test_a_fence_that_admits_a_test_file_is_graded_unmet(monkeypatch, tmp_path):
          contract=_contract(FENCED_WITH_TEST))
     ok, detail, data = _Gate(7, ["app/x.py", "tests/test_x.py"], tmp_path).rung_review()
     assert data["clauses"][0]["verdict"] == "unmet"
-    assert "gate.py:3309" not in data["clauses"][0]["note"]
+    assert "gate.py:3331" not in data["clauses"][0]["note"]
     assert data["review_attempt"] == 1
 
 

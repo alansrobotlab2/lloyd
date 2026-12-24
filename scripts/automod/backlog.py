@@ -3265,9 +3265,9 @@ def _round_bound_item(rid: str) -> int | None:
     `round.start` writes `run_spec["item"] = {"id": int(item_id)}` only `if
     item_id` (`scripts/automod/round.py:123-124`), so an item-less round has no
     mapping and holds no item — the half that keeps `live_rounds_by_item`
-    bounded. The same join `autocode._orphan_round` (`workers/sources/autocode.py:1239`),
+    bounded. The same join `autocode._orphan_round` (`workers/sources/autocode.py:1366`),
     `round._run_gate` (`scripts/automod/round.py:328`) and `promote._regate_after_move`
-    (`scripts/automod/promote.py:1322`) already walk. Unreadable or unparseable
+    (`scripts/automod/promote.py:1333`) already walk. Unreadable or unparseable
     means None: a spec that cannot be read cannot name an item.
     """
     from scripts.automod import state as S
@@ -9174,8 +9174,8 @@ def new_item(name: str, body: str = "", *, priority: str = DEFAULT_PRIORITY,
 # ── #4230: a runtime-data-root head that ASSERTS the loop may not run it is a guard ──
 #
 # Appended at the END of the module, and that placement is load-bearing, not laziness.
-# Prose in this repo cites `scripts/automod/backlog.py:1426` (`WITNESS_ARTIFACT_DIR`)
-# and `:1450` (`WITNESS_MAX_BYTES`) by ABSOLUTE line number, and
+# Prose in this repo cites `scripts/automod/backlog.py:1439` (`WITNESS_ARTIFACT_DIR`)
+# and `:1463` (`WITNESS_MAX_BYTES`) by ABSOLUTE line number, and
 # `tests/test_architecture_coverage_doc_claims.py` plus
 # `tests/test_skill_stranded_ruled_sets.py` grade those cites against the file as it
 # stands: five of their nodes went red when this rule first went in beside
@@ -9585,8 +9585,8 @@ from scripts.automod import witness as _witness  # noqa: E402,F401
 #
 # These live at the END of the module — below every line this file is cited by — on
 # purpose, and that is a measured constraint, not tidiness. Prose in four other files
-# names `scripts/automod/backlog.py:1426` (`WITNESS_ARTIFACT_DIR`), `:1450`
-# (`WITNESS_MAX_BYTES`) and `:5034` (the `_O.hand_run_pending` read inside
+# names `scripts/automod/backlog.py:1439` (`WITNESS_ARTIFACT_DIR`), `:1463`
+# (`WITNESS_MAX_BYTES`) and `:5133` (the `_O.hand_run_pending` read inside
 # `_close_settled_items`)
 # as ABSOLUTE numbers, and `tests/test_skill_stranded_ruled_sets.py` DERIVES three
 # further line numbers from this tree for the ceiling's prose. The first attempt at
@@ -9954,7 +9954,7 @@ LANDING_REVERIFY_EVENT = "landing_reverify"
 def _landing_claim_of(row: dict) -> dict:
     """The finalizer's outcome as recorded on a `backlog_implement` row.
 
-    The finalizer NESTS it: `workers/sources/autocode.py:2905` writes
+    The finalizer NESTS it: `workers/sources/autocode.py:3086` writes
     `"outcome": outcome` and flattens only three siblings beside it
     (`outcome_error`, `outcome_refused`, `outcome_landing_mismatch`). So a live
     green row carries its claim at `outcome.landed` and its demotion text at

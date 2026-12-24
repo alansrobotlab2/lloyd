@@ -394,7 +394,7 @@ def test_a_failure_row_carries_the_verdicts_it_rescued_beside_its_failure_kind(
 def test_a_whole_chunk_failure_credits_only_the_indices_that_chunk_asked_for():
     """Recovery may credit an index this generation was ASKED about, and nothing else.
 
-    The rescue's own docstring (`review.py:1956-1958`) promises that an entry outside
+    The rescue's own docstring (`review.py:2032-2034`) promises that an entry outside
     `chunk` is dropped, and the drop is implemented at `:1987` — but every recorded
     transcript in the fixture file above is passed with the chunk that produced it
     (d9a9 answers `n` 1,2,3; 40c8 answers 4,5; 0f73 answers 5; d5a3 answers 1), so

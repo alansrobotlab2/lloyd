@@ -59,7 +59,10 @@ def test_an_append_is_seen_on_the_next_ask():
     assert B._last_gate_per_round(S.LEDGER_PATH)["SM_a"]["rung"] == "preflight"
     _ev(event="gate", round_id="SM_a", rung="tests", ok=False, ts=2000.0)
     assert B._last_gate_per_round(S.LEDGER_PATH)["SM_a"]["rung"] == "tests"
-    assert B.implement_outcomes(S.LEDGER_PATH)[7][0] == "spent"
+    # The refusal landed after the turn had stopped, which reads as `incomplete`
+    # (not `spent`) since the reaper learned to resume such a round; either way
+    # the verdict moved off `external`, so the append was seen.
+    assert B.implement_outcomes(S.LEDGER_PATH)[7][0] == "incomplete"
 
 
 def test_a_caller_mutating_the_answer_cannot_poison_the_memo():

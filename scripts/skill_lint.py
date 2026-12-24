@@ -1805,7 +1805,7 @@ def default_unit_roots() -> list[Path]:
     """Where a unit can exist on this box: the repo's tracked install list, and
     the user's systemd directory.
 
-    The same pair `scripts/automod/round.py:751` reads when it restarts a service
+    The same pair `scripts/automod/round.py:800` reads when it restarts a service
     (and `tests/test_automod_hardening.py:752` asserts on), so this check and the
     restart path agree about what is installed. A unit in neither is one no
     `systemctl` on this machine can start.
@@ -4453,7 +4453,7 @@ def record_char_cap_crossings(skill_rows: Sequence[dict]) -> int:
 # and `tests/test_autonomy_jobs_doc_claims.py` grades the second, so nothing new may
 # land above line 392 — including the `import os / platform / shutil` this block
 # needs, which are therefore function-local, the pattern the sibling scripts already
-# use (`scripts/step_conformance.py:2408`, `scripts/automod/round.py:1149`).
+# use (`scripts/step_conformance.py:2408`, `scripts/automod/round.py:1203`).
 
 #: The states a scanned skill resolves to. Exactly one each, and `undeclared` is a
 #: state rather than the absence of one — see `skill_capability`.

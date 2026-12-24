@@ -133,7 +133,7 @@ EVENT_KIND_APPLIED = "steward_move"
 EVENT_KIND_REVERT = "status_moved"
 
 #: The two halves of the reason the state machine stamps on its OWN abstention, and why
-#: neither one of them is a revert. `scripts/automod/backlog.py:5738-5740`
+#: neither one of them is a revert. `scripts/automod/backlog.py:5837-5839`
 #: (`desired_statuses`, the #3467 handover) writes, for an item whose latest
 #: `steward_move` still stands: `the board steward moved it to {claim[1]}
 #: (`steward_move`: {claim[2]}); the machine abstains until this item lands, is promoted or
@@ -234,7 +234,7 @@ def reverted_moves(window: dict, ledger: Path) -> list[dict]:
     costs no real finding and removes a source of re-firing.
 
     THE FIELD NAMES ARE MEASURED, NOT ASSUMED (#4147's first round died here). The stamp
-    is `created_at` on EVERY row because `scripts/automod/state.py:187` prepends
+    is `created_at` on EVERY row because `scripts/automod/state.py:189` prepends
     `{"ts": …, "created_at": now_iso()}` before the entry's own keys — it is not a key any
     writer passes, so reading `at`, which this module's OWN `_event` does add for
     `board_steward_disagreement` rows, finds nothing on these two kinds and the leg is
@@ -243,7 +243,7 @@ def reverted_moves(window: dict, ledger: Path) -> list[dict]:
     "its one unattended attempt is spent; …", "needs_human": false, "owed": false}`. And
     BOTH kinds write the status pair as `from`/`TO`: `steward_move` at
     `workers/sources/board_steward.py:1606` and all three `status_moved` writers
-    (`scripts/automod/backlog.py:6010`, `:6046`, `:7202`); `from_status`/`to_status` appear
+    (`scripts/automod/backlog.py:6109`, `:6145`, `:7304`); `from_status`/`to_status` appear
     on neither. The cause that put the wrong spellings here was reading this module's
     `_event` — the disagreement filer's own writer — and assuming it described the rows
     this leg has to read. `test_the_pair_is_found_only_in_the_field_names_the_writers_
@@ -764,7 +764,7 @@ def prior_tick_disagree(ledger: Path | None = None,
         tick and there is nothing to compare against — the trap #3651 documents at
         `_window_pairs`, where the same fix is applied.
       - THIS tick's row is excluded by `session_id`, not by position, because the tick
-        appends its own `board_steward` event (`workers/sources/board_steward.py:1903`) and
+        appends its own `board_steward` event (`workers/sources/board_steward.py:1906`) and
         files only afterwards. Read by position the newest row IS the current tick, so the
         comparison would be the tick against its own answer and every id would pass. A row
         whose session cannot be read is never taken for the current one: an unreadable head
@@ -1271,7 +1271,7 @@ def _create(B: Any, ids: list[int], moves: list[dict], expected: dict[int, tuple
         f"move the machine put back — the second is the one the 7-day stop condition is "
         f"watched for, and a reader cannot tell them apart from the counts alone.\n"
     )
-    # `new_item` (host:scripts/automod/backlog.py:8504) returns the loaded Item and
+    # `new_item` (host:scripts/automod/backlog.py:8611) returns the loaded Item and
     # takes no activity line — the create's record is this body plus the ledger
     # row below, which is exactly one write and no second chance to fail.
     it = B.new_item(NAME, body, priority="medium", tags=[TAG], status="draft",

@@ -8,7 +8,7 @@ every live-tree guard that reads the vault starts demanding code that has not
 landed, and `main` is red for every later round's base probe. Nothing on the
 landing route can see it: the code gate's diff never contains the vault, and
 `review.grade_vault` abstains for any surface that is not `vault`
-(`scripts/automod/review.py:1433` returns `("skipped", "surface is mixed, not
+(`scripts/automod/review.py:1483` returns `("skipped", "surface is mixed, not
 vault: the clauses are graded at the code gate", [])`). Each rung is blind to
 exactly the half it does not own.
 
@@ -405,8 +405,8 @@ def _wait_for_tests_slot(max_wait_s: float | None = None,
     ceiling = probe_queue_ceiling(max_wait_s, ledger)
     lock = S.Lock(path, owner=f"vault-probe pid={os.getpid()}")
     started = time.time()
-    lock.acquire_wait(max(0.0, ceiling), poll=2.0)
-    return lock, round(time.time() - started, 1)
+    lock.acquire_wait(max(0.0, ceiling), poll=PROBE_LOCK_POLL_S)
+    return lock, _queued_seconds(time.time() - started)
 
 
 def _copy_vault(dest: Path, live_vault: Path) -> str | None:
@@ -1164,7 +1164,7 @@ def probe_wall_bound(budget: float, max_wait_s: float | None = None,
     `max_wait_s` is what the caller ASKED the queue for; a smaller ask narrows the bound
     and a larger one never widens it past the ceiling. `agreement` clamps the run
     allowance to this ceiling, so it is a bound and not a description:
-    `agent_mcp/automod.py:953` calls `land()` synchronously with no outer timeout, which
+    `agent_mcp/automod.py:965` calls `land()` synchronously with no outer timeout, which
     makes unbundling the queue a longer call, and that is only acceptable while the
     longest it can be is a figure someone can read here. It is also why the derived hold
     is capped by `Gate.SERIAL_MAX_WAIT` and not left to grow with the ledger: the widest
@@ -2554,3 +2554,15 @@ def _known_env_split(node_ids: list[str]) -> dict:
     if out["known_env_failed"]:
         out["known_env_failed_nodes"] = out["known_env_failed"][:KNOWN_ENV_NODES_ON_ROW]
     return out
+
+
+#: The probe polls the tests lock at this interval. A wait shorter than one poll never
+#: slept: the lock was free, and the elapsed time is the FIFO ticket's own bookkeeping
+#: (`state.LockTicket`, a few ms and more under load), not a queue. Before the queue
+#: was ordered (2026-12-24) a free lock was one flock call and rounded to 0.0 by itself.
+PROBE_LOCK_POLL_S = 2.0
+
+
+def _queued_seconds(elapsed: float) -> float:
+    """Seconds a probe queued for the tests lock; 0.0 when it never had to sleep."""
+    return round(elapsed, 1) if elapsed >= PROBE_LOCK_POLL_S else 0.0

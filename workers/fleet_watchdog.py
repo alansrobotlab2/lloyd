@@ -1351,8 +1351,8 @@ def _outranked_clause(
     `owed-check`'s 72 — every one of their rows beats it, because max(priority) is below 72
     for all eleven and NO source spans the 72 line at all (so this is not the min()
     projection outranking on one lucky row), and no row in the store sits at priority 1 or 2
-    (the `priority=1` / `priority=2` arguments at `workers/sources/autotriage.py:1169` and
-    `workers/sources/owed_check.py:355` are `run_prompt_in_session`'s model-request
+    (the `priority=1` / `priority=2` arguments at `workers/sources/autotriage.py:1240` and
+    `workers/sources/owed_check.py:358` are `run_prompt_in_session`'s model-request
     priority, not a queue row's, so they are not in this ranking):
     `scheduled-task` 20-50, `autocode` 40, `autotriage` 40-55, `youtube-digest` 45,
     `autoresearch` 60, `arch-review` 62, `backlog-cluster` 65, `board-steward` 68, and

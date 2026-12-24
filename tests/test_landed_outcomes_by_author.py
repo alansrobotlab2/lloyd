@@ -1195,7 +1195,7 @@ def test_read_ledger_decodes_each_file_once_and_record_appends_one_row(tmp_path)
 
 # ── #4893: the cause_class key gains the reader the #4802 owed-check ruling named ──
 #
-# `round_cause` (scripts/automod/promote.py:3276) has appended `cause_class`/`cause_rows`
+# `round_cause` (scripts/automod/promote.py:3424) has appended `cause_class`/`cause_rows`
 # to a `promoted` row since #4281, and nothing read them: measured 2026-12-05, 0 of 105,935
 # rows over the live ledger and its three archives carried the key, and no ledger reader
 # looked for it — so a keyed row, once one finally appeared, would have been read by nobody.

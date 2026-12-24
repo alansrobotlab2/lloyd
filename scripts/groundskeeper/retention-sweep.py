@@ -3097,12 +3097,12 @@ LEDGER_REWRITE_ATTEMPTS = 5
 #: The `board_health()` keys the neutrality proof may let move, and the only ones (#3650).
 #:
 #: What the proof exists to catch is a fold that changes what the board panel ANSWERS.
-#: `board_health()` (`scripts/automod/backlog.py:8284`) is what the dashboard's backlog
+#: `board_health()` (`scripts/automod/backlog.py:8390`) is what the dashboard's backlog
 #: panel, the scorecard's net-flow row and the board steward's prompt all read, so a
 #: rewrite of the audit ledger that moved any other figure of its payload would be this
 #: sweep editing the board rather than bounding a file — that is the difference a refusal
 #: is for. The two arms below are the exception, and the exception belongs to one reader:
-#: `triaged_ids` (`scripts/automod/backlog.py:3162`) is handed a ledger file and reads
+#: `triaged_ids` (`scripts/automod/backlog.py:3176`) is handed a ledger file and reads
 #: nothing else, so an open `draft` item whose ONLY `backlog_triage` row is past
 #: `LEDGER_ARCHIVE_AGE_DAYS` reads as never-triaged on the folded side and moves from
 #: `draft.triaged` into `draft.pool`. Its item file is not in this write and its status
@@ -3113,7 +3113,7 @@ LEDGER_REWRITE_ATTEMPTS = 5
 #:
 #: Exact dotted paths in a `frozenset`, compared with membership — not a prefix, not a
 #: subtree: `draft` is a partition that counts each item once
-#: (`scripts/automod/backlog.py:8296`), so a fold that changed how many items sit in `draft`
+#: (`scripts/automod/backlog.py:8402`), so a fold that changed how many items sit in `draft`
 #: would move `.draft.total` with it, and that key stays refused. Spelling this `"draft"` or
 #: `draft.*` would excuse every arm and the total along with them, which is a guard that
 #: refuses nothing; `tests/test_retention_sweep.py` pins this value by equality and pins a
@@ -3687,7 +3687,7 @@ def sweep_provenance_journal(apply: bool, now: float, *, journal: Path | None = 
     Two things this never does:
 
     * **It does not remove the live journal.** Report row 17's `recorded` flag is
-      `path.exists()` (scorecard.py:729), and its `no journal yet` branch (scorecard.py:1187)
+      `path.exists()` (scorecard.py:734), and its `no journal yet` branch (scorecard.py:1202)
       prints only for an ABSENT file, so an `unlink` here would turn a shorter journal into
       a machine with no journal at all. When every row is archived the file stays, empty.
       An absent journal is left absent, and nothing is created for it either.
@@ -3779,7 +3779,7 @@ def _provenance_line(p: dict) -> str:
 
     An absent journal says so rather than printing 0 bytes: an empty store and an absent
     one are different facts, and row 17 of the scorecard prints a different sentence for
-    each of them (`scorecard.py:729`, `scorecard.py:1187`). The `undated` tail is the one
+    each of them (`scorecard.py:734`, `scorecard.py:1202`). The `undated` tail is the one
     bucket that must never be readable off the archived count — three undated rows beside
     one archived row printed as `1 archived` is a number that hides a whole class of row.
     """
@@ -6033,7 +6033,7 @@ SAFETY_DENIALS_JOURNAL = DATA_ROOT / "safety" / "denials.jsonl"
 #: intact, and says so on the store's line. Read at call time, so a test lowers it with
 #: `monkeypatch.setattr(rs, "SAFETY_DENIALS_LIVE_MAX_BYTES", ...)` instead of writing a
 #: 786 KB fixture.
-SAFETY_DENIALS_LIVE_MAX_BYTES = 786_432    # 0.75 * WITNESS_MAX_BYTES (backlog.py:1450)
+SAFETY_DENIALS_LIVE_MAX_BYTES = 786_432    # 0.75 * WITNESS_MAX_BYTES (backlog.py:1463)
 
 #: Days after which one denial row is past every reader's window and moves into its own
 #: month's gzip. The store's own rule, imported from nobody — the writer prunes nothing —

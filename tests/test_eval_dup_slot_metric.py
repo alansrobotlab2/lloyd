@@ -504,7 +504,7 @@ def test_the_committed_threshold_is_the_lowest_highest_agreement_on_the_grid():
 # The metric above counts a slot as unreadable when `_slot_text` cannot open it,
 # and until #4404 `_eval_corpus_root` knew exactly two roots — the vault and the
 # code checkout — so a `sessions/<date>/<run>.md` path returned by the episodic
-# floor (ON in production, `config.yaml:2888`) was joined onto
+# floor (ON in production, `config.yaml:3130`) was joined onto
 # `~/obsidian/sessions`, a directory that EXISTS and holds 0 `.md` files, while
 # the qmd collection of the same name is rooted at
 # `~/lloyd-data/_pipeline/vault-derived/sessions` (278 transcripts measured

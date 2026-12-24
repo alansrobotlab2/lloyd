@@ -2511,7 +2511,7 @@ def grade_vault(*, item_id: int, paths: list[str], diff: str,
     fourth return value because one `grade_vault` call can issue several
     generations (#2341's shrink), so a single `usage` slot cannot say which one ran
     out, and because the 3-tuple is `vault_round.GRADER`'s contract, which a
-    64-caller test corpus and `agent_mcp/automod.py:924` all unpack. A caller that
+    64-caller test corpus and `agent_mcp/automod.py:936` all unpack. A caller that
     passes nothing loses nothing.
 
     The `kind` is `pass`, `retry`, `unsound`, `skipped` — and, since #2263,
@@ -3992,7 +3992,7 @@ def _node_rail(node: str, *, worktree: Path, changed: set[str], how: str,
 # ── the fence/rail conflict ───────────────────────────────────────────────
 #
 # `preflight` refuses any diff that changes a non-test `.py` while carrying no
-# file under a pytest testpath (`scripts/automod/gate.py:3309-3314`): a code
+# file under a pytest testpath (`scripts/automod/gate.py:3331-3336`): a code
 # change with no test in it cannot have pinned a clause. An acceptance clause
 # can fence the diff to an explicit path list of exactly that shape — #5246
 # clause 3 reads "The diff touches only architecture/memory.md and
@@ -4013,7 +4013,7 @@ def _node_rail(node: str, *, worktree: Path, changed: set[str], how: str,
 # clause text: the fence shape is machine-decidable, and both halves are read
 # through the same two `testpaths` functions the rail itself calls, so this
 # detector cannot drift from the rail it reads and never weakens it.
-PIN_RAIL_SITE = "scripts/automod/gate.py:3309"
+PIN_RAIL_SITE = "scripts/automod/gate.py:3331"
 
 # The body of a path token: at least one directory and a known source
 # extension. A bare `gate.py` with no directory is deliberately not one — half
@@ -4101,7 +4101,7 @@ def _fence(clause: str) -> tuple[str, list[str]]:
 def fence_rail_conflict(clause: str, root: Path | None = None) -> list[str]:
     """The fenced path list when it conflicts with the pin rail; [] otherwise.
 
-    The two booleans are `gate.py:3309-3311`'s, verbatim, evaluated over the
+    The two booleans are `gate.py:3331-3333`'s, verbatim, evaluated over the
     clause's own list instead of the diff's: a `.py` the suite does not own,
     and no path under any testpath in `pytest.ini`. So a fence whose list
     admits a test file (the rail is satisfiable), a fence over `.md` files only

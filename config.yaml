@@ -1783,12 +1783,13 @@ automod:
     # else proceeds to the full suite, which stays the verdict. Skipped on a
     # forced-full selection, over max_files, or a delta-only run. The rails are
     # also counted by the selection shadow (accounting 2). Undo: enabled: false.
-    # A node that failed only under parallel load, in a file this round touched,
-    # with no flinch in the last 20 full runs, is named as the round's own
-    # (`parallel_only_owned`). "advisory" records and passes; "enforce" fails the
-    # rung (replay: 10 of 18 such rounds were one-off flinches, so not enforced);
-    # "off" computes nothing.
-    own_parallel_flinch: "advisory"
+    # The other file the shadow's misses sat in,
+    # tests/test_architecture_coverage_doc_claims.py, is deliberately not a rail:
+    # it runs ~6 min serially (365 s, 2026-12-24) on every green round to catch at
+    # most 5 of 47 red rungs a week, about half of them pure line shifts that
+    # `stale_citations` below now refuses at `static` in seconds. The direct
+    # selection still brings it in when the diff touches what it imports. List it
+    # here again if its red rungs come back.
     fast_tier:
       enabled: true
       workers: 4
@@ -1796,7 +1797,12 @@ automod:
       timeout_s: 900
       rails:
         - tests/test_skill_lint_size.py
-        - tests/test_architecture_coverage_doc_claims.py
+    # A node that failed only under parallel load, in a file this round touched,
+    # with no flinch in the last 20 full runs, is named as the round's own
+    # (`parallel_only_owned`). "advisory" records and passes; "enforce" fails the
+    # rung (replay: 10 of 18 such rounds were one-off flinches, so not enforced);
+    # "off" computes nothing.
+    own_parallel_flinch: "advisory"
     # Stale line citations, refused at `static` in seconds: the rung runs
     # `python -m scripts.automod.reanchor` as a dry run over base..head and,
     # under "enforce", refuses a diff that leaves a `path:NNN` citation in

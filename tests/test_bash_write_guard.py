@@ -907,7 +907,7 @@ def test_the_guard_names_the_witness_directory_by_literal_and_agrees_with_the_ro
 
     `app` imports `scripts` nowhere — `git grep -nE "^(from|import) scripts" -- 'app/**'`
     returned 0 hits at this round's base — so the guard spells the directory as a literal
-    instead of importing `WITNESS_ARTIFACT_DIR` from `scripts/automod/backlog.py:1426`.
+    instead of importing `WITNESS_ARTIFACT_DIR` from `scripts/automod/backlog.py:1439`.
     That buys the layering and pays with a second copy of one string, so the copy is
     pinned against the constant it describes, read through the same route that names it.
     """

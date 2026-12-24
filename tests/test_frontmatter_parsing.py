@@ -328,7 +328,7 @@ def fence_item_text() -> str:
     fm["activity_log"] = [
         "**2026-09-13T00:00:00** — created",
         "**2026-09-14T00:00:00** — autotriage: **confirmed**. The parser at "
-        "`agent_mcp/backlog.py:30` does " + QUOTED_RULE + ", which cuts anywhere",
+        "`agent_mcp/backlog.py:33` does " + QUOTED_RULE + ", which cuts anywhere",
         "**2026-09-15T00:00:00** — a rule line of its own: before\n---\nafter",
     ]
     block = yaml.dump(fm, default_flow_style=False, allow_unicode=True,

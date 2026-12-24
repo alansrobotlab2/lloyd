@@ -2846,7 +2846,7 @@ async def test_a_source_that_reports_its_own_count_keeps_it(q, monkeypatch, work
 
     Six sources already write `num_turns` into the meta they return
     (`workers/sources/youtube_digest.py:901`, `bench_mine.py:920`,
-    `session_distill.py:342`, `arch_review.py:1946`, `deep_research.py:639` and the
+    `session_distill.py:342`, `arch_review.py:1957`, `deep_research.py:639` and the
     autonomy path at `app/autonomy.py:4393`), and some report a subset of the job's
     turns — youtube_digest reports one turn's count, not a sum. Overwriting those
     with the collected aggregate would silently change the meaning of every row they
@@ -4009,7 +4009,7 @@ async def test_a_run_killed_under_a_fallback_cap_names_the_fallback(q, monkeypat
 # #4381: a source's reply has to reach `runs.response_json`
 # ---------------------------------------------------------------------------
 #
-# `pool.py:2426` books `response_json=norm["response"]`, and `normalize_result`
+# `pool.py:2427` books `response_json=norm["response"]`, and `normalize_result`
 # defaults a missing key at `pool.py:526` with `str(result.get("response") or "")`, so
 # a source that never sets the key is stored as an empty string and nothing anywhere
 # errors. That is how all 913 board-steward rows came to hold nothing, and why

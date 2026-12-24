@@ -271,7 +271,7 @@ def check_trash_root(trash: Path, root: Path) -> Path:
     return trash
 
 
-def journal_path() -> Path:
+def hygiene_journal() -> Path:
     from app.paths import AUTOMOD_HYGIENE_JOURNAL
     return Path(AUTOMOD_HYGIENE_JOURNAL)
 
@@ -1141,7 +1141,7 @@ def _tick_body(now: float, cfg: dict, state, plan_kw: dict) -> str:
             return "refused"
         row = {"event": LEDGER_EVENT, "ok": True, **plan.summary()}
         if cfg.get("apply_unattended"):
-            res = apply_plan(plan, journal_to=journal_to or journal_path(), confirm=True)
+            res = apply_plan(plan, journal_to=journal_to or hygiene_journal(), confirm=True)
             row["applied"] = {"actions": len(res),
                               "done": sum(1 for r in res if r.get("result") in
                                           ("trashed", "removed", "deleted"))}
@@ -1216,7 +1216,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
         res = empty_trash(trash_root_for(root),
                           older_than_days=float(args.older_than_days or cfg["trash_age_days"]),
-                          journal_to=args.journal or journal_path(), confirm=args.confirm)
+                          journal_to=args.journal or hygiene_journal(), confirm=args.confirm)
         for r in res:
             print(f"{r['result']:>14}  {r['name']}  {_fmt_size(r['bytes'])}  {r['reason']}")
         print(f"{len(res)} trash dir(s) {'removed' if args.confirm else 'due'}")
@@ -1246,7 +1246,7 @@ def main(argv: list[str] | None = None) -> int:
             print("hygiene: the saved plan is for another root or repo", file=sys.stderr)
             return 2
         only = [i for i in saved.get("items", []) if i.get("action")]
-    res = apply_plan(plan, journal_to=args.journal or journal_path(), only=only, confirm=True)
+    res = apply_plan(plan, journal_to=args.journal or hygiene_journal(), only=only, confirm=True)
     for r in res:
         print(f"{r['result']:>10}  {r['action']:<16} {r['name']}")
     return 0

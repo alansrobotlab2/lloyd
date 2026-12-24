@@ -1191,7 +1191,7 @@ def _foreign_landing_turn(item_id: int):
     """#2039's turn as the worker records it: a `vault` item that opened no
     round, a session that landed two OTHER items, and the `vault_commits` the
     finisher actually persists — produced by the same call `_run_and_record`
-    makes at autocode.py:2149, not a hand-typed list."""
+    makes at autocode.py:2324, not a hand-typed list."""
     _ev(event="backlog_triage", item_id=item_id, verdict="confirmed", surface="vault",
         check="ls", evidence="e", acceptance="a", acceptance_clauses=["clause a"])
     _ev(event="vault_land", **{k: v for k, v in _land_row(2027, commit="a1a1a1a1").items()

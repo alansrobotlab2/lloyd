@@ -795,7 +795,7 @@ def test_writer_and_reader_agree_on_what_a_trailer_row_is(isolated):
 # satisfy — and #4951 has now spent a review attempt on two consecutive rounds
 # while its grader wrote that the substance it measured met.
 #
-# The tempting fix is the shared filter, and it is the wrong one: `review.py:638-646`
+# The tempting fix is the shared filter, and it is the wrong one: `review.py:687-695`
 # recites what an item with no clauses costs (#392, #447, #544, all refused as
 # `item #N has no acceptance to grade against`), and for THIS item the prose
 # fallback is the same sentinel, so filtering at read time would leave the
@@ -1384,7 +1384,7 @@ def test_a_clause_stored_whole_over_the_cap_still_names_its_file_when_read():
     #2796 c1 at 1082, #2180 c5 at 1935), so they are shortened only at READ time —
     and the read path is the grader's: the reviewer's clause list comes from
     `scripts/automod/review.py`'s `clauses = B.acceptance_clauses_of(ev, fm)`. Named by
-    symbol and call text, not by number — this sentence used to cite `review.py:649` for
+    symbol and call text, not by number — this sentence used to cite `review.py:698` for
     a call that sat at :650, which is the exact brittleness clause 5 exists to stop. A
     write-side-only fix left those three clauses graded with no tail."""
     over = _padded(150, POINTER)                           # 1117 characters
@@ -1594,9 +1594,9 @@ def test_the_clause_helpers_are_defined_below_the_witness_block_the_prose_cites(
     # node in `tests/test_architecture_coverage_doc_claims.py` re-reads all three by
     # number. A drifted hunk moves one of these off its number, and the node that
     # trusts the number cannot see it — only this can.
-    for line, needle in ((1397, "the two shapes that must not match"),
-                         (1426, "WITNESS_ARTIFACT_DIR = "),
-                         (1450, "WITNESS_MAX_BYTES = ")):
+    for line, needle in ((1410, "the two shapes that must not match"),
+                         (1439, "WITNESS_ARTIFACT_DIR = "),
+                         (1463, "WITNESS_MAX_BYTES = ")):
         assert needle in lines[line - 1], (
             f"backlog.py:{line} is {lines[line - 1][:70]!r}; the construct cited for it "
             "has moved, so that cite now points at a different statement")

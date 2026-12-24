@@ -419,7 +419,7 @@ def reduction(before_text: str, after_text: str,
 def _both(contents, path: str) -> tuple[bool, str, str, str]:
     """`(ok, before, after, why-not)` for one path. A missing side is unreadable.
 
-    `Gate.rung_preflight`'s `contents` callable (`_both_sides`, gate.py:3258)
+    `Gate.rung_preflight`'s `contents` callable (`_both_sides`, gate.py:3280)
     raises `FileNotFoundError` for a side that does not exist — a newly added or
     deleted file. On this judge that is a refusal, not a skip: a round that
     deletes `app/harness/protected_paths.py` wholesale has removed every root it

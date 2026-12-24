@@ -390,7 +390,7 @@ def opens_kg_store(ctx: "_FileCtx") -> list[tuple[int, str]]:
     binders `_kg_store_names` can see, because a store path handed to `connect`
     through a name is the same open as one typed in: since #3357 the two live
     read-only witnesses (`agent-services/guardian/guardian.py:3265`,
-    `scripts/automod/promote.py:562`) are both of that shape, so before this arm the
+    `scripts/automod/promote.py:567`) are both of that shape, so before this arm the
     rule could not report either of them and so could not require either to carry an
     exemption. What stays out is what always stayed out — a path that crossed a file
     or a function boundary to reach the name, which is cross-file flow and out of

@@ -2090,7 +2090,7 @@ def test_the_2265_vault_land_witness_re_derives_the_quoted_counts():
         "each of these is a pre-land run that could not have changed the verdict"
 
 
-#: `scripts/automod/review.py:1433`'s own abstention for a surface that is not
+#: `scripts/automod/review.py:1483`'s own abstention for a surface that is not
 #: `vault` — #2036's blindness site, and the sentence three `vault_land` rows for
 #: #1975 carry verbatim. `test_a_mixed_surface_items_vault_land_is_checked_too`
 #: gets it by calling `review.grade_vault` for real rather than reciting it, and the
@@ -2112,7 +2112,7 @@ def test_a_mixed_surface_items_vault_land_is_checked_too(vault, guard_tree, prob
     """Clause 4. The review rung abstained on this surface and that exempted nothing.
 
     `review.grade_vault` runs FOR REAL here: a confirmed triage row names the
-    surface, the branch at review.py:1433 executes, and the abstention quoted in
+    surface, the branch at review.py:1483 executes, and the abstention quoted in
     the ledger is that function's own sentence. Stubbing the grader would stay
     green through any change to the condition that produces it — which is exactly
     how a future widening of that skip would hide. The land is refused regardless,
@@ -2159,7 +2159,7 @@ def test_the_code_agreement_call_carries_no_surface_and_no_item(vault, monkeypat
     containment is what stops a third one arriving quietly.
 
     A route that decides per surface is a route that eventually exempts one: the
-    #551 history inside review.py:1426-1430 is what a surface-scoped refusal did
+    #551 history inside review.py:1475-1480 is what a surface-scoped refusal did
     last time, and #2036's own triage refuses to re-break it. So this walks every
     surface a triage row can carry — including the absent field, which is most of
     the ledger's history — and refuses a call that names one. A probe told which
@@ -2418,7 +2418,7 @@ def test_a_vault_surface_items_land_is_checked_by_the_same_call(vault, guard_tre
 #
 # `grade_vault` called `parse_review` without `changed_paths`, so `evidence_of_absence`'s
 # "the first path token is one the diff touched and is not on disk" arm was unreachable
-# on this surface while `gate.py:2274` and `review_tools.py:159` both pass it. #2038 spent
+# on this surface while `gate.py:2283` and `review_tools.py:159` both pass it. #2038 spent
 # both attempts on it: clauses [1 partial, 2 partial, 3 met, 4 met, 5 met] twice, the
 # refusal text naming the rail and not the diff, over a staged deletion whose witness is
 # the file's absence. Those two rows are the witness committed at
@@ -7053,7 +7053,7 @@ def test_a_probe_that_queued_reports_a_wall_clock_inside_the_stated_bound(
         tmp_path, monkeypatch, vault, guard_tree, probed):
     """#2743 clause 4: unbundling the queue leaves a STATED total, not an open one.
 
-    `land()` is called synchronously by `agent_mcp/automod.py:945` with no outer timeout
+    `land()` is called synchronously by `agent_mcp/automod.py:957` with no outer timeout
     of its own, so moving the queue off the runs raises the worst-case call from one
     budget to a budget plus a queue: the bound is therefore part of the change, and these
     three legs pin it at the three levels it means something.
@@ -9030,7 +9030,7 @@ async def test_the_witness_finding_survives_the_mcp_tool_boundary(vault, tmp_pat
                                                                   monkeypatch):
     """The process boundary the rung's text has to cross to be worth writing.
 
-    `agent_mcp/automod.py:946` calls `VR.land(...)` and hands the agent
+    `agent_mcp/automod.py:958` calls `VR.land(...)` and hands the agent
     `json.dumps(out)`: the finding is either in that string or it is in a ledger a
     week away, and the writer with the drift in front of it is the one that can act.
     The sibling node above (`test_the_landing_fields_survive_the_mcp_tool_boundary`)
@@ -10357,7 +10357,7 @@ def test_a_round_may_land_the_first_arm_of_a_never_run_unparked_task(tmp_path, m
     (r / TASK_REL).write_text(ARMED_TASK_BODY, encoding="utf-8")
     # `GRADER` is None at import, and this node asks only whether the LANE lets the
     # arm through — so the second reader must be the module's own default, not
-    # whatever a node earlier in this file left behind. `agent_mcp/automod.py:923`
+    # whatever a node earlier in this file left behind. `agent_mcp/automod.py:935`
     # wires `RV.grade_vault` onto the shared module on the first `automod_vault_land`
     # call and never unwinds it, so from that node on every later node in this file
     # is graded by the real reader, which reaches for the live backend that
@@ -12299,7 +12299,7 @@ def test_a_slug_whose_three_keeps_vanished_lands_with_all_three_through_the_door
     import scripts.skill_lint as sl
 
     slug = "nightly-reflection-signals"
-    vanished = [("scripts/automod/review.py", 1645),
+    vanished = [("scripts/automod/review.py", 1717),
                 ("app/routers/automod.py", 68),
                 ("workers/pool.py", 796)]
     assert not sl.LINE_CITE_EXEMPT.get(slug), \

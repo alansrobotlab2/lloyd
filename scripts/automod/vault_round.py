@@ -1949,7 +1949,7 @@ def _witness_findings() -> list[str]:
     the answer that keeps this readable: one path in the whole vault has a fixture.
 
     Report-only, and it rides the returned dict rather than stdout. `land()` answers
-    its caller with one JSON document — `agent_mcp/automod.py:946` hands the agent
+    its caller with one JSON document — `agent_mcp/automod.py:958` hands the agent
     `json.dumps` of this dict, `main()` prints it — so a printed warning would corrupt
     the only channel the writer reads, and refusing would let one job's drift block
     every later land. Those are the wrapper's two reasons for not blocking, unchanged
@@ -2256,7 +2256,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
     # `tests/test_retention_sweep.py` has been red on every later round's base
     # probe since. Neither rung could see it, because each is blind to the half it
     # does not own — the code gate's diff never contains the vault, and
-    # `review.grade_vault` abstains on a `mixed` surface at review.py:1433 for the
+    # `review.grade_vault` abstains on a `mixed` surface at review.py:1483 for the
     # #551 reason. So this check is consistency-scoped and never surface-scoped: a
     # `mixed` item's vault land and a plain `vault` land run the identical probe,
     # and the review-rung skip exempts the land from nothing.
@@ -2379,7 +2379,7 @@ def _land(paths: list[str], message: str, *, item_id: int | None = None,
         # Nothing downstream moves. `backlog.held_by_head_landing` takes its grading
         # from the `vault_review` event and says so in its own docstring, and
         # `vault_review_outcome` reads per-clause rows off an **ok** land row keyed by
-        # commit (`scripts/automod/backlog.py:4453-4455`), so a row with no commit
+        # commit (`scripts/automod/backlog.py:4552-4554`), so a row with no commit
         # never reaches it. This is instrument accuracy, not a rescue.
         graded = clauses if review == "pass" else []
         S.append_event({"event": "vault_land", "ok": False, "item_id": item_id,
@@ -3445,7 +3445,7 @@ def _census_row(paths: list[str]) -> dict:
 
 # ── #4974: a first arm across the vault→repo boundary ─────────────────────────
 # The two halves of a self-modification round do not land together. `automod_vault_land`
-# commits to the vault the moment it is called (`scripts/automod/backlog.py:1085-1090`
+# commits to the vault the moment it is called (`scripts/automod/backlog.py:1098-1103`
 # names "half-landing" as the failure this is), while the repo half waits for its gate —
 # measured at 8 minutes and 34 minutes in the one observed case, #115. A task whose file
 # first moves to `up_next` is DUE ON SIGHT: `_is_task_due` (app/autonomy.py:3224) reads

@@ -27,7 +27,7 @@ Three boundaries, and each is crossed by a node here rather than argued:
     read-only dataset, not a database to operate on: every node here opens it
     `file:…?mode=ro`, which is also what forbids a `-wal`/`-shm` sidecar appearing beside
     an artifact the vault's `.gitignore:48-49` hides from `git status`.
-  * **ceiling.** `WITNESS_MAX_BYTES = 1_048_576` (`scripts/automod/backlog.py:1450`) caps
+  * **ceiling.** `WITNESS_MAX_BYTES = 1_048_576` (`scripts/automod/backlog.py:1463`) caps
     what an owed-witness clause may order from a runtime store; the source measured
     32,935,936 B, 31.4× over it, so the *extract* is the thing that must be small. Pinned
     against the constant's own value, not a copy in a comment.
@@ -51,7 +51,7 @@ DATA = VAULT / "backlog" / "data"
 DB_PATH = DATA / "2026-11-06.3547-lloyd-data-workers.db"
 NOTE_PATH = DATA / "2026-11-06.3547-lloyd-data-workers.md"
 
-#: The ceiling a witness artifact may not exceed — `scripts/automod/backlog.py:1450`.
+#: The ceiling a witness artifact may not exceed — `scripts/automod/backlog.py:1463`.
 WITNESS_MAX_BYTES = 1_048_576
 
 #: The window the premise was measured over, and the cut this extract is. Text

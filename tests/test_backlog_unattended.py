@@ -585,7 +585,7 @@ def test_a_closed_item_is_never_implemented(isolated):
     # Under the loop's own root: a registration anywhere else is a stray a
     # model or a human left behind, and since 2026-09-13 it is logged, not
     # counted (/tmp/wt484 blocked the loop for eleven hours).
-    (dict(worktrees=["/live", str(Path.home() / "lloyd-work" / "SM_1" / "home" / "lloyd")]),
+    (dict(worktrees=["/live", str(Path.home() / "lloyd-work" / "SM_20260913_101500" / "home" / "lloyd")]),
      "round is already open"),
 ])
 def test_every_gate_the_loop_enforces_stops_the_implementer(monkeypatch, block, why):
@@ -1799,7 +1799,7 @@ def test_the_runtime_root_exception_is_documented_and_sits_below_the_cited_lines
     (`SM_20261117_193757`, whose `tests` rung printed `5 of 12 failures are new in this
     round`, all of them citation-liveness nodes in `test_architecture_coverage_doc_claims.py`
     and `test_skill_stranded_ruled_sets.py`). Prose elsewhere in the repo names
-    `scripts/automod/backlog.py:1426` (`WITNESS_ARTIFACT_DIR`) and `:1450`
+    `scripts/automod/backlog.py:1439` (`WITNESS_ARTIFACT_DIR`) and `:1463`
     (`WITNESS_MAX_BYTES`) as ABSOLUTE line numbers and those nodes grade the cites against
     the file as it stands; the first cut of this rule went in beside `is_human_only`
     (`backlog.py:304`), more than a thousand lines above them, and reddened five of their
@@ -1821,14 +1821,14 @@ def test_the_runtime_root_exception_is_documented_and_sits_below_the_cited_lines
         return min(hits)
 
     cited = _line_of("WITNESS_MAX_BYTES = ")
-    assert cited == 1450, (
+    assert cited == 1463, (
         f"the witness ceiling moved to {cited}, so the two prose cites this node defends "
         "need re-pointing and the ordering claim below is no longer the guard")
     helper = _line_of("def _runtime_root_assertion_holds(")
     assert helper > cited, (
         f"`_runtime_root_assertion_holds` is defined at {helper}, above the "
         f"witness-constant block at {cited} that prose cites by absolute line number — "
-        "moving it up shifts `backlog.py:1426`/`:1450` and reddens five "
+        "moving it up shifts `WITNESS_ARTIFACT_DIR`/`WITNESS_MAX_BYTES` and reddens five "
         "citation-liveness nodes unrelated to this rule (#4230)")
 
 
@@ -4516,7 +4516,7 @@ def test_a_stray_worktree_does_not_block_the_loop(monkeypatch):
     monkeypatch.setattr(W, "prune_orphans", lambda root: [str(I.LIVE_ROOT), "/tmp/wt484"])
     assert I._loop_is_free() == (True, "free")
     monkeypatch.setattr(W, "prune_orphans", lambda root: [
-        str(I.LIVE_ROOT), str(I._LOOP_WORKTREE_ROOT / "SM_1" / "home" / "lloyd")])
+        str(I.LIVE_ROOT), str(I._LOOP_WORKTREE_ROOT / "SM_20260913_101500" / "home" / "lloyd")])
     ok, why = I._loop_is_free(1)
     assert ok is False and "1 worktree" in why
 
@@ -6797,7 +6797,7 @@ def test_a_reaped_round_with_no_other_live_round_still_returns_its_item(isolated
 def test_the_orphan_reap_loop_moves_an_item_with_no_other_live_round(isolated, monkeypatch,
                                                                     tmp_path):
     """Clause 4's second call site. The guard sits inside `_reap_round`, which the
-    finished-turn loop (autocode.py:629) and the tool-opened-orphan loop (:646) both reach,
+    finished-turn loop (autocode.py:649) and the tool-opened-orphan loop (:646) both reach,
     so the common case has to be alive at both — a guard written in the first loop instead
     would have left the orphan path moving items unguarded, and that path is the one that
     closes the rounds no implement row names."""

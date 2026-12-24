@@ -77,9 +77,9 @@ PREWARM_TRIGGERS = ("engine-ready", "prompt-surface-write", "head-sha-changed")
 #: ``runs`` table), which is most of the worker platform's 1839 iteration-1
 #: samples. Warming a second source is #3771's owed ruling, not this module's to
 #: take. Its plain triage turn passes no ``extra_disallowed``
-#: (``workers/sources/autotriage.py:1169``), which is why the head built here with
+#: (``workers/sources/autotriage.py:1240``), which is why the head built here with
 #: the default envelope is the head that turn sends; the sweep path at
-#: ``workers/sources/autotriage.py:1504`` adds ``SWEEP_DISALLOWED`` and so has a
+#: ``workers/sources/autotriage.py:1582`` adds ``SWEEP_DISALLOWED`` and so has a
 #: different head, and a different head simply does not hit this warm.
 DEFAULT_SOURCE = "autotriage"
 
@@ -98,7 +98,7 @@ PLATFORM = "worker"
 
 #: The ``source`` half of the identity the warm has to answer with. It is the
 #: name autotriage hands ``run_prompt_in_session``
-#: (`workers/sources/autotriage.py:1168`, whose ``NAME`` is ``"autotriage"`` at
+#: (`workers/sources/autotriage.py:1239`, whose ``NAME`` is ``"autotriage"`` at
 #: that module's :34) and which therefore lands in the session file the run's
 #: iteration 1 is built from. It matters because the automod ban
 #: (`messages._ban_automod_for_workers`, #709) carves out exactly one source —
@@ -252,7 +252,7 @@ def _worker_fallback_payload(src: str | None) -> tuple[str, Any]:
 def warm_payload(src: str | None = None) -> tuple[str, Any]:
     """``(the stable head, the options that send it)``, from the builder the job uses.
 
-    Autotriage is a session-backed source: `workers/sources/autotriage.py:1167`
+    Autotriage is a session-backed source: `workers/sources/autotriage.py:1238`
     dispatches through ``run_prompt_in_session``, and `_common._run_turn` POSTs the
     contract to ``/api/message/stream`` with **no system prompt in the body**. The
     head the job actually sends is therefore built in the backend, by

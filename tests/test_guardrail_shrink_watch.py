@@ -90,7 +90,7 @@ def _round(state_dir: Path, round_id: str, *, shrink="absent", flat=True,
 
     `shrink` is `"absent"` (no key anywhere — `_shrink()`'s `{}` return, which is the
     shape of 3,171 of the live corpus's 3,204 rounds), `"empty"`
-    (`buckets.guardrail_shrink == []`, what `spec.check_scope` leaves at spec.py:802),
+    (`buckets.guardrail_shrink == []`, what `spec.check_scope` leaves at spec.py:806),
     or a finding string/list (a recorded reduction, plus the `_shrink_note` phrase in
     the rung detail exactly as the gate appends it).
     """

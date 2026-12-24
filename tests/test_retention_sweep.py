@@ -4002,7 +4002,7 @@ def test_a_registered_non_round_dir_is_reclaimed_past_the_registration_window_an
     second half of that sentence is the half nobody completes: at filing the rung printed
     `0 reclaimed … 36 registered`, and `git -C ~/lloyd worktree list` named 38 linked
     worktrees totalling 3,191 MiB, 12 to 18 days old. `prune_orphans`
-    (`automod/worktree.py:422-426`) could not reach one of them either — it only
+    (`automod/worktree.py:448-452`) could not reach one of them either — it only
     deregisters a worktree whose directory is ALREADY gone, so `git worktree prune
     --dry-run --verbose` printed nothing over all 38. The two rails excluded each
     other's case exactly: the registered rail answered before the age window, and the
@@ -6884,7 +6884,7 @@ def _open_draft(board: Path, item_id: int) -> None:
     """One open `draft` item on the board the proof reads.
 
     A `draft` with no triage row is the pool; the same draft WITH a terminal triage row is
-    `draft.triaged` instead (`backlog.py:8341`), and that flip is the change owed clause 3
+    `draft.triaged` instead (`backlog.py:8448`), and that flip is the change owed clause 3
     says the fold can cause. So this is the fixture both directions are measured against.
     """
     (board / f"{item_id}-an-open-draft.md").write_text(
@@ -8363,9 +8363,9 @@ def test_a_provenance_trim_leaves_the_journal_in_place_and_the_scorecard_still_r
 
     The process boundary this node is across: the sweep rewrites a file that
     `scripts/automod/scorecard.py` renders. Row 17's `recorded` flag is
-    `path.exists()` (scorecard.py:729), so an `unlink` here is not a smaller number on
+    `path.exists()` (scorecard.py:734), so an `unlink` here is not a smaller number on
     the card — it flips a documented store from "20 decisions" to the
-    `no journal yet` branch scorecard.py:1187 prints for an ABSENT file, and the card
+    `no journal yet` branch scorecard.py:1202 prints for an ABSENT file, and the card
     then reports a machine with no journal at all. So the node reads the REAL reader: it
     calls `scorecard._provenance` over the trimmed file and renders row 17 through
     `scorecard._render_provenance`, the same function the card prints.

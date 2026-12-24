@@ -1411,7 +1411,7 @@ PATH_CITATION_EXEMPTIONS: dict[str, dict[str, str]] = {
   'graphify-out/':
    ("generated: graphify's own output directory, written by a hand"
     'run or a cadence job and left unanchored on purpose'
-    '(automod.md:2088)'),
+    '(automod.md:2291)'),
   'scripts/a.py:224':
    ("historical: the 2026-11-11 review-log sweep of the doc's own"
     "backticked paths quotes the invented path §4.5's worked example"
@@ -1729,7 +1729,7 @@ PATH_CITATION_EXEMPTIONS: dict[str, dict[str, str]] = {
   'graphify-out/':
    ("generated: graphify's own output directory, written by a hand"
     'run or a cadence job and left unanchored on purpose'
-    '(automod.md:2088)'),
+    '(automod.md:2291)'),
  },
  'vllm.md': {
   '.archive/':
@@ -2192,7 +2192,7 @@ def test_a_dollar_name_is_only_an_invented_root_when_no_doc_assigns_it():
     the two live spans must go on being skipped. A name nothing assigns is a
     different matter: it is the same invention under a different spelling, and
     reported. `$HOME/` is in neither camp: it is a root the extractor answers for
-    (the account home, same as `~/`), which is why `automod.md:3115`,
+    (the account home, same as `~/`), which is why `automod.md:3415`,
     `djev.md:1421` and `skills.md:425` are untouched.
     """
     assigned = ("FH=$(mktemp -d); HOME=$FH\n"
@@ -2214,7 +2214,7 @@ def test_a_dollar_name_is_only_an_invented_root_when_no_doc_assigns_it():
     # Corpus leg, measured from the docs rather than from this node's own fakes, so
     # clause 5's five spans are pinned where they are written. Each is a different
     # reason to be left alone, and the node says which: `djev.md:1421`'s span IS a
-    # citation, on the account home, and the file is real; `automod.md:3115`'s
+    # citation, on the account home, and the file is real; `automod.md:3415`'s
     # `$HOME/obsidian` and `skills.md:425`'s `$HOME/…` are not citations at all —
     # one path segment, and a literal ellipsis — so the grammar never claims them;
     # `workers.md:988`'s `AUTONOMY_RUNS_DIR/**/run_*.md` is a glob, which the
@@ -3731,7 +3731,7 @@ def test_the_unbound_continuation_residue_is_the_endpoint_veto_not_a_missing_pat
     """#5313 clause 5: the residue above is a ruled-on census, so its figures are measured.
 
     Three claims, all of them the comment's. The set is SEVEN docs now that `backlog.md`'s
-    single continuation is spelled `scripts/automod/backlog.py:1450`, and every member still
+    single continuation is spelled `scripts/automod/backlog.py:1463`, and every member still
     grades nothing — a member that started grading has to leave the set, which is the same
     rule `test_continuation_coverage_is_compared_doc_by_doc` enforces from the table side.
     Then the split the ruling rests on: of the 45 spans the seven spell, 44 have a number
@@ -4891,7 +4891,7 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     graded spans are re-typed to satisfy that — the five the item names
     (`app/paths.py:121`, `eval/run_eval.py:2947` — the number the doc carried until
     #4399's `skills_search` arm moved that write to 3097, which is what the doc cites
-    and what the seed below replaces — `scripts/automod/gate.py:3435`,
+    and what the seed below replaces — `scripts/automod/gate.py:3457`,
     and the stale pair) plus `eval/run_tool_choice_eval.py:498`, which the item's
     count missed because it appears twice and named nothing either time.
     `EVAL_BASELINES_DIR`, `main` and `rung_prompt_surface` now stand beside their
@@ -4970,7 +4970,7 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     # so the seed moves with the doc's number, onto the assignment that picks the label.
     seeded = seeded.replace(
         # the `label = f"item{…}" …` assignment inside `Gate.rung_prompt_surface`
-        "scripts/automod/gate.py:4011",
+        "scripts/automod/gate.py:4042",
         "scripts/automod/gate.py:1590",  # the seed's bogus target: a `Gate` probe docstring
     )
     assert seeded != text, "the seed found nothing to replace — the doc was re-typed"
@@ -5015,10 +5015,10 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
 #: 3463 since #5254, whose base-probe rewrite put 66 lines above `rung_preflight`
 #: (`_MISSING_NODE_RE`, the `ERROR: not found:` readers `_note_unresolved` and
 #: `_unresolved_from_note`, and the `unattributed_failures` key on the event row),
-#: moving `Gate.rung_code_rules` 3389->3455: 3397 — eight lines into it —
-#: fell back under `Gate.rung_preflight`, and the control is re-measured eight lines
-#: into the rung again, not re-typed to a number that happens to sit somewhere else.
-_PRE_3770_PROMPT_SURFACE_ANCHOR = 3463
+#: moving `Gate.rung_code_rules` 3389->3455: 3397 fell back under `rung_preflight`, and
+#: the control is re-measured into the rung, not re-typed elsewhere. 3485 since the
+#: 2026-12-24 integration moved `rung_code_rules` 3459->3481: the same docstring line.
+_PRE_3770_PROMPT_SURFACE_ANCHOR = 3485
 
 
 def test_a_round_that_shifts_prompt_surface_shifts_the_anchors_too():
@@ -5617,14 +5617,14 @@ def test_the_ceiling_s_own_comment_gives_advice_and_names_what_forces_a_shrink()
         "be the one node #4424 clause 2 asks for")
 
 
-#: The anchor #4061 re-typed out of the unreadable `gate.py:2584` spelling, and the
+#: The anchor #4061 re-typed out of the unreadable `gate.py:2593` spelling, and the
 #: definition the rewritten sentence names beside it. 2584 until #4074 put the
 #: `pre_replay` field and its loader into `gate.py` above `run` and moved it down 34;
 #: 2685 until #4649's touched-file attribution sat its own insertions above `run`; 2731
 #: until #4678's predating wiring landed the `predating as PR` import, the published caps,
 #: `_predating_baseline`, `_predating_ledger_tail` and `_predating_floor` above `run` and
 #: moved it down 180 — the number `architecture/automod.md` and the B11 row cite now.
-GATE_LADDER_SPAN = "scripts/automod/gate.py:3059"  # the `GateReport` ladder: def run(self)
+GATE_LADDER_SPAN = "scripts/automod/gate.py:3080"  # the `GateReport` ladder: def run(self)
 GATE_LADDER_SYMBOL = "run"
 
 
@@ -5632,13 +5632,13 @@ def test_the_re_typed_ladder_anchor_is_graded_by_the_symbol_it_names():
     """#4061: the re-pointed ladder number has to be READ, and read by its symbol.
 
     The 2026-11-11 `doc:automod` pass wrote the rung ladder's line as
-    ``(`gate.py:2584`)``, and `cited_citations` drops any path with no directory to
+    ``(`gate.py:2593`)``, and `cited_citations` drops any path with no directory to
     resolve — so that number read as checked and never was, which is the spelling
     `test_the_corpus_writes_no_line_citation_a_rail_cannot_read` refuses. Typing the
     directory in front of the basename is necessary and not enough: `_symbol_before`
     admits a named symbol only across `_SYMBOL_GAP`'s punctuation, so the wording the
     prose wanted one word away from it — "the `Gate.run` ladder
-    (`scripts/automod/gate.py:2584`)" — leaves the anchor unnamed, the containment
+    (`scripts/automod/gate.py:2593`)" — leaves the anchor unnamed, the containment
     fallback decides it, and `unnamed_anchor_rows` gains a 192nd row against
     `NAMED_SYMBOL_UNNAMED_CEILING` (191): a fresh red node in the very file the fix
     was for. Both wordings were measured this round, and they come back
@@ -5695,21 +5695,21 @@ THREAT_AUTOMOD_ANCHORS = (
     # T-24 and T-25 cells carry the same number this tuple grades, so a move owes both the
     # cells and this line in the same commit; #4742's first attempt moved the two cells to
     # 5225 and left THIS line on 5202, which is what the next round's suite caught.
-    ("scripts/automod/spec.py:766", "check_scope"),     # what classifies the diff
+    ("scripts/automod/spec.py:770", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5595", "rung_review"),    # the second reader: `rung_review`
+    ("scripts/automod/gate.py:5726", "rung_review"),    # the second reader: `rung_review`
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.
-STALE_THREAT_ANCHORS = ("scripts/automod/gate.py:3553", "scripts/automod/gate.py:2648")
+STALE_THREAT_ANCHORS = ("scripts/automod/gate.py:3575", "scripts/automod/gate.py:2657")
 
 
 def test_the_two_automod_threat_rows_are_anchored_on_the_definitions_that_decide_them():
     """#4045: T-24 and T-25 must cite what actually decides the capability.
 
     Both rows carried a `scripts/automod/gate.py` number that had drifted far from the
-    mechanism in the row: T-24's `:3553` is a line inside `_test_workers`, which sizes
-    pytest-xdist workers, and T-25's `:2648` is `self._canary_lock.release()` in
+    mechanism in the row: T-24's `:3575` is a line inside `_test_workers`, which sizes
+    pytest-xdist workers, and T-25's `:2657` is `self._canary_lock.release()` in
     `Gate.run`'s teardown. They graded green the whole time because a table cell names
     a path and never a symbol, so `fallback_decision` decided both by containment — and
     containment inside a 3,131-line `class Gate` is a verdict no line of it can fail. The boundary row B11 repeated T-24's number beside `spec.py::check_scope`.
@@ -5736,7 +5736,7 @@ def test_the_two_automod_threat_rows_are_anchored_on_the_definitions_that_decide
             f"threat-model.md no longer cites `{span}`; the automod rows have to keep "
             "an anchor on the definition that decides the capability they name")
         # Per OCCURRENCE, not per span: `named_symbol` and `fallback_decision` union
-        # `_symbol_before` across every citation of a span, and `gate.py:4244` is cited
+        # `_symbol_before` across every citation of a span, and `gate.py:4282` is cited
         # by both automod rows — so a span-level read lets T-25 drop its symbol while
         # T-24 still names it and the row that drifted once drifts again green. Each
         # cell carries its own name, so each cell is asked for it.
@@ -9873,11 +9873,11 @@ def test_a_forwarding_shim_resolves_to_the_module_it_forwards_to():
 
     `scripts/automod/regression_runner.py` is 16 lines and 701 bytes: it imports
     `workers.sources.automod_regression` and calls its `main`. The verb lives at
-    `workers/sources/automod_regression.py:2226`
+    `workers/sources/automod_regression.py:2233`
     (`add_argument("command", choices=("run", "pending", "latest", "noise"))`)
-    and `:2233` (`if args.command == "noise":`), so a check that read only the
+    and `:2240` (`if args.command == "noise":`), so a check that read only the
     file the span names would report a correct doc as invented — the exact
-    mistake #1792's triage names at `architecture/automod.md:3602`. The control
+    mistake #1792's triage names at `architecture/automod.md:4031`. The control
     below proves the hop is not a free pass.
     """
     shim = ROOT / "scripts/automod/regression_runner.py"
@@ -18759,7 +18759,7 @@ def test_editing_safeguards_reports_the_retired_pyflakes_figure_only_in_the_past
 # walks `ARCH`, the span rule walks `slug`s, the gap rail at `_line_citation_gaps` walks
 # doc text. None of them has ever read a citation inside a code COMMENT, and that is why
 # four of them had silently drifted by the time #4158 measured them. The guard named 1397
-# for `WITNESS_ARTIFACT_DIR`, and that constant is at `scripts/automod/backlog.py:1426`; it
+# for `WITNESS_ARTIFACT_DIR`, and that constant is at `scripts/automod/backlog.py:1439`; it
 # named 1735 for the vault-relative path rule, whose refusal is raised at
 # `scripts/automod/vault_round.py:2006`. It named 264 of this file for the header stating the
 # convention, which is at 300 here, and a backlog line 139 for a criticism of the vault_write
@@ -18788,7 +18788,7 @@ _MOVER_RULING_CITATIONS: tuple[tuple[str, int, str, re.Pattern[str]], ...] = (
     ("app/harness/protected_paths.py", 300, "the header that states the tail-placement rule "
      "for documents citing this file by line number",
      re.compile(r"cite this file by line number")),
-    ("scripts/automod/backlog.py", 1426, "the witness-artifact directory constant",
+    ("scripts/automod/backlog.py", 1439, "the witness-artifact directory constant",
      re.compile(r"^WITNESS_ARTIFACT_DIR\s*=")),
     ("scripts/automod/vault_round.py", 2006, "the refusal of a path that is not "
      "vault-relative", re.compile(r"not a safe vault-relative path")),
@@ -18888,7 +18888,7 @@ def _mover_citation_problems(found: dict[tuple[str, int], set[str]],
 def test_the_citations_in_the_mover_ruling_comments_land_on_the_claims_they_name():
     """#4158 clause 5: the four citations the mover blocks make resolve where they say.
 
-    The measured drift this replaces: `protected_paths.py` cited `backlog.py:1397` for a
+    The measured drift this replaces: `protected_paths.py` cited `backlog.py:1410` for a
     constant at 1426, `vault_round.py` 1735 for a refusal then at 1934 (now 2006), its own
     264 for a
     header at :300, and `backlog/3686-…md:139` for a criticism at :169 — four dead
@@ -18913,7 +18913,7 @@ def test_the_citations_in_the_mover_ruling_comments_land_on_the_claims_they_name
 #: the claim it names. Data for the control below, never a live claim.
 _DRIFTED_MOVER_CITATIONS: tuple[tuple[str, int, str], ...] = (
     ("app/harness/protected_paths.py", 264, "the cite-by-line-number header, at :300"),
-    ("scripts/automod/backlog.py", 1397, "WITNESS_ARTIFACT_DIR, at :1426"),
+    ("scripts/automod/backlog.py", 1410, "WITNESS_ARTIFACT_DIR, at :1426"),
     ("scripts/automod/vault_round.py", 1735, "the vault-relative refusal, at :2006"),
     ("backlog/3686-commit-the-gate-to-land-lag-witness-bytes-for-3541.md", 139,
      "the vault_write-content criticism, at :169"),
@@ -19917,9 +19917,9 @@ _NUMERIC_TEST_CITE = re.compile(r"test_[a-z_0-9]*\.py:[0-9]")
 #: `architecture/ambient-context-injection.md` are the same reading). A `test_…`
 #: shape does not end the ambiguity, it only moves it: this tree writes `test_`-shaped
 #: strings that are not nodes at all — `test_node_id` and `test_honesty` are
-#: review-payload keys (`scripts/automod/review.py:462`, `:475`) and
+#: review-payload keys (`scripts/automod/review.py:511`, `:524`) and
 #: `test_selection_shadow` is a ledger event name
-#: (`scripts/automod/affected_tests.py:52` `EVENT = "test_selection_shadow"`) — and no
+#: (`scripts/automod/affected_tests.py:57` `EVENT = "test_selection_shadow"`) — and no
 #: `def` of any of them exists in tracked Python. Module-versus-node and
 #: node-versus-non-node are one bound stated twice, not two rulings still owed: a doc's
 #: `test_…` name is prose, and no name-shape rule can tell a node from a payload key or
@@ -20034,8 +20034,8 @@ def test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_i
     pairs, every one of them a cite #4737 re-pointed. What bounds that scope is that a
     doc's `test_…` name is prose, not a lookup: `architecture/**` writes `test_`-shaped
     strings that are not nodes at all — `test_honesty` and `test_node_id` are
-    review-payload keys (`scripts/automod/review.py:475`, `:462`), `test_selection_shadow`
-    a ledger event name (`scripts/automod/affected_tests.py:52`) — and no `def` of any of
+    review-payload keys (`scripts/automod/review.py:524`, `:511`), `test_selection_shadow`
+    a ledger event name (`scripts/automod/affected_tests.py:57`) — and no `def` of any of
     them exists in tracked Python, so a rule that widened to every backticked name beside
     a test path would grade a payload key as a definition. `RETRY_SECONDS` is the same
     bound read the other way, the module-vs-node reading above; the two are one
@@ -21142,9 +21142,9 @@ def test_the_new_clause_helpers_live_below_the_last_graded_cite():
     """#5120 clause 5: the absolute cites into `backlog.py` still resolve after a change
     to the clause cap, because everything that change adds is appended at module END.
 
-    The corpus cites `scripts/automod/backlog.py` by ABSOLUTE line number — `:1397` is
-    the comment naming the two path shapes `WITNESS_PATH_RX` must not match, `:1426` is
-    `WITNESS_ARTIFACT_DIR`, `:1450` is `WITNESS_MAX_BYTES` — and citation-liveness nodes
+    The corpus cites `scripts/automod/backlog.py` by ABSOLUTE line number — `:1410` is
+    the comment naming the two path shapes `WITNESS_PATH_RX` must not match, `:1439` is
+    `WITNESS_ARTIFACT_DIR`, `:1463` is `WITNESS_MAX_BYTES` — and citation-liveness nodes
     in this file and `test_skill_stranded_ruled_sets.py` grade those numbers against the
     file as it stands. A helper inserted above the witness block moves all three out from
     under their numbers and reddens nodes about witnesses over a diff about clauses:
@@ -21165,11 +21165,11 @@ def test_the_new_clause_helpers_live_below_the_last_graded_cite():
         return hits[0] > cited
 
     cited = [n for n, line in enumerate(lines, 1) if line.startswith("WITNESS_MAX_BYTES = ")]
-    assert cited == [1450], f"`WITNESS_MAX_BYTES` is at {cited}, not 1450"
+    assert cited == [1463], f"`WITNESS_MAX_BYTES` is at {cited}, not 1463"
     last = cited[0]
-    assert lines[1426 - 1].startswith("WITNESS_ARTIFACT_DIR = "), lines[1426 - 1]
-    assert lines[1397 - 1].lstrip("#: ").startswith("the two shapes that must not match"), (
-        f":1397 is {lines[1397 - 1]!r}; the witness comment block the corpus cites moved")
+    assert lines[1439 - 1].startswith("WITNESS_ARTIFACT_DIR = "), lines[1439 - 1]
+    assert lines[1410 - 1].lstrip("#: ").startswith("the two shapes that must not match"), (
+        f":1410 is {lines[1410 - 1]!r}; the witness comment block the corpus cites moved")
 
     added = ("CLAUSE_POINTER_RX = ", "CLAUSE_CHARS_DROPPED_KEY = ", "REASON_CHARS_DROPPED = ",
              "def clause_pointer(", "def fit_clause(", "def clause_overflow(",
@@ -21203,7 +21203,7 @@ def test_the_new_clause_helpers_live_below_the_last_graded_cite():
         "never checked for sitting below the witness cites (#5120 clause 5)")
     for prefix in added:
         assert _below_last_cite(prefix, last), (
-            f"{prefix!r} sits at or above the witness block prose cites at :1450 — "
+            f"{prefix!r} sits at or above the witness block prose cites at :1463 — "
             "every line below the insertion moved, and the nodes that grade those "
             "cites fail on a diff that never touched the witness constants (#5120)")
 

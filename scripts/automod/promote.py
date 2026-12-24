@@ -40,8 +40,8 @@ LIVE_ROOT = Path(__file__).resolve().parent.parent.parent
 IDLE_POLL_SECONDS = 2.0
 IDLE_QUIET_POLLS = 3
 IDLE_MAX_WAIT = 900.0
-# The ceiling on the whole wait, however it is extended. Above the longest
-# worker `max_duration_seconds` (3600): once the pool is paused nothing new
+# The ceiling on the whole wait, however it is extended. Above the longest worker
+# `max_duration_seconds` (config.yaml: 9600 over autocode's 9000): once the pool is paused nothing new
 # starts, so what is in flight is finite and waiting it out always ends.
 IDLE_HARD_MAX_WAIT = 4500.0
 DRAIN_TTL = 180.0
@@ -3388,7 +3388,7 @@ def _spec_bound_item_id(spec_text: str) -> "int | None":
 
     `round.start` writes that key only when it was given an `item_id`
     (`scripts/automod/round.py:123-124`), so an item-less round has no second source. The
-    same join `backlog._round_bound_item` (`scripts/automod/backlog.py:3091`) makes, read
+    same join `backlog._round_bound_item` (`scripts/automod/backlog.py:3105`) makes, read
     off the text in hand rather than off disk: a caller that handed `round_cause` a
     `spec_text` gets the item THAT text names, not whatever the state dir holds. A spec
     that will not parse binds nothing.
@@ -3431,7 +3431,7 @@ def round_cause(round_id: str, spec_text: str | None = None) -> dict:
     `objective` is the goal it was started with) and, when the spec declares no complete
     pair, the markdown of the backlog item the spec binds. The item is the source that has
     a producer: `objective` is the free-text goal the round-opener typed
-    (`agent_mcp/automod.py:1122` → `scripts/automod/round.py:144`) and nothing copies item
+    (`agent_mcp/automod.py:1134` → `scripts/automod/round.py:144`) and nothing copies item
     text into it, while the item is exactly where the class a round set out to fix and the
     corpus rows it came from are written (#4802). The round's own report is the implement
     turn's finished row, appended after `promoted`, so it cannot feed this one.

@@ -623,8 +623,8 @@ def _model_runner_binders(real):
     """Every loaded module holding `real` under `MODEL_RUNNER_NAME`.
 
     Two seams bind the runner and the guard has to stand in both. Sources that import it
-    inside the function body (`workers/sources/autotriage.py:1051`, `autocode.py:2895`,
-    `board_steward.py:1794`, `owed_check.py:399`) resolve it through `_common` at call
+    inside the function body (`workers/sources/autotriage.py:1110`, `autocode.py:3076`,
+    `board_steward.py:1794`, `owed_check.py:403`) resolve it through `_common` at call
     time, which is why their tests patch `C`. Three others bind it into their own
     namespace at import — `arch_review.py:112`, `deep_research.py:41`,
     `youtube_digest.py:77` — which is why THEIR tests patch the source module instead,
@@ -711,7 +711,7 @@ def _no_test_reaches_the_model_through_the_session_runner(monkeypatch):
     `tests/conftest.py` `_refuse` inside the review-backend guard — "raises BaseException
     so a caller's broad `except Exception` cannot swallow the refusal" — which exists
     because the sources around a turn are written broad: `workers/sources/autotriage.py`
-    carries `except Exception` with a `# noqa: BLE001` at `:998` and `:1064`, and
+    carries `except Exception` with a `# noqa: BLE001` at `:1057` and `:1132`, and
     `workers/sources/board_steward.py` and `workers/sources/owed_check.py` carry the same
     shape. A guard that raised an ordinary exception could therefore be turned into a
     logged warning by the code surrounding the call, and the suite would report
@@ -799,9 +799,9 @@ def _no_live_service_control_in_tests(monkeypatch):
     soon as `sup_down_streak` passes `policy.SUPERVISORD_DOWN_STREAK` (3) —
     `agent-services/guardian/guardian.py:1280-1236`, `policy.py:54` — `_stop_sync`
     issues a real `pkill -f "sync --path …"` at `guardian.py:1054`, and the promoter
-    reaches `systemctl --user daemon-reload` (`scripts/automod/promote.py:770`) and
-    `systemctl --user restart lloyd-guardian` (`:719`) through its own thin `_run`
-    wrapper (`promote.py:542`), which calls the module-global `subprocess.run`.
+    reaches `systemctl --user daemon-reload` (`scripts/automod/promote.py:775`) and
+    `systemctl --user restart lloyd-guardian` (`:724`) through its own thin `_run`
+    wrapper (`promote.py:547`), which calls the module-global `subprocess.run`.
 
     Until #1853 the only protection was each test remembering its own
     `monkeypatch.setattr(subprocess, "run", fake_run)`, so it existed exactly where
@@ -1059,7 +1059,7 @@ def _entity_seeding_off_in_tests(monkeypatch):
 
 
 # Placed here rather than beside `_isolate_backlog_dedupe` forty lines above
-# because prose elsewhere in the repo names `tests/conftest.py:815` — the line
+# because prose elsewhere in the repo names `tests/conftest.py:819` — the line
 # above — as an ABSOLUTE number, and the citation-liveness nodes grade the file as
 # it stands. `tests/test_backlog_unattended.py::
 # test_the_runtime_root_exception_is_documented_and_sits_below_the_cited_lines`
@@ -1129,7 +1129,7 @@ def _isolate_djev_shadow(tmp_path_factory):
     shadow rows accumulate, then set the floor from them" — a corpus that is
     mostly fixtures yields a floor set from fixtures. Its three paths are
     `Path.home()` literals bound at import (`app/djev_shadow.py:68-71`), and
-    three seams (`agent_mcp/backlog.py:529`, `agent_mcp/vault.py:1289`,
+    three seams (`agent_mcp/backlog.py:561`, `agent_mcp/vault.py:1289`,
     `scripts/memory/entity_semantic_gate.py:225`) call the recorder from code
     that has no idea a test is running. Re-measured 2026-09-21 08:19Z over the
     live log: 36 of its 44 `dedupe` rows carried one of two fixture titles and

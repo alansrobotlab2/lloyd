@@ -13,7 +13,7 @@ skill and an autonomy task can fire.
 The lock, precisely. This waits on ``~/.local/state/lloyd-automod/primary.lock`` because
 every eval driver's docstring says to and it is the only guard against two eval runs on
 one engine. It is NOT what an automod round holds — the round lock is ``STATE_DIR /
-"lock"`` (``scripts/automod/state.py:68``), a different file — so the standing theory that
+"lock"`` (``scripts/automod/state.py:70``), a different file — so the standing theory that
 "a ``flock -n`` one-shot exits silently while a round holds it" was never the reason
 nothing ran (measured 2026-10-18: ``git grep -n "primary.lock" -- app/ scripts/
 workers/`` returns one hit, a docstring at ``scripts/skill_pseudo_queries.py:23``, and

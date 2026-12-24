@@ -703,7 +703,7 @@ def test_the_full_command_constant_is_1200_and_is_what_the_writer_uses():
 
     Store 26 of the retention sweep (#3789, `scripts/groundskeeper/retention-sweep.py`)
     copies this file whole into `backlog/data/` up to `WITNESS_MAX_BYTES = 1_048_576`
-    (`scripts/automod/backlog.py:1450`), and its comment sizes the headroom on the
+    (`scripts/automod/backlog.py:1463`), and its comment sizes the headroom on the
     largest rolling 30-day volume observed at landing. Re-measured on 2026-11-07 over a
     copy of the live journal's rows from 2026-10-07 on — the same window that comment
     names — that volume is 586,937 B across 981 rows (mean 598.3 B), of which 326 rows

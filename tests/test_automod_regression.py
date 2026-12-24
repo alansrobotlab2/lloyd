@@ -381,7 +381,7 @@ def test_the_superseded_publications_are_kept_as_dated_retirements():
     of them appending a journal row and reporting `success` while only stderr said
     otherwise. #1247's rule against an un-owned number applies to a retirement as
     much as to a publication. Each needle is a PHRASE, never a bare figure —
-    `architecture/automod.md:1827` carries an unrelated −0.482, and this file carries
+    `architecture/automod.md:1859` carries an unrelated −0.482, and this file carries
     a retired `2 x 905.256` — and each is shown to bite the retired sentence it
     belongs to by sitting inside `retirement`, the block that opens
     `# RETIRED, dated, not deleted`.

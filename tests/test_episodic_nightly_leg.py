@@ -1,6 +1,6 @@
 """#4404 — the nightly can now SEE the episodic floor.
 
-`retrieval.recall.episodic_floors` is ON in production (`config.yaml:2888`,
+`retrieval.recall.episodic_floors` is ON in production (`config.yaml:3130`,
 read by `recall_episodic_floors()` at `agent_mcp/vault.py:421`, floor
 `RECALL_EPISODIC_FLOOR = {"sessions": 1}` at `:417`). Until now the nightly
 retrieval eval never asked whether it still worked: `git grep -n
@@ -24,7 +24,7 @@ This file pins the two things the item asked for, and nothing else:
     routes the nightly through it fails here instead of quietly costing a model
     call every night.
 
-Report-only is deliberate and is NOT a shortcut: `tests/conftest.py:815` sets
+Report-only is deliberate and is NOT a shortcut: `tests/conftest.py:819` sets
 `LLOYD_RECALL_EPISODIC=0`, so no pytest node can observe floor-on behaviour and
 no test can gate on it. The pin is the artifact's own field; the witness that
 the nightly can now see the floor is the first live nightly's leg, scored twice

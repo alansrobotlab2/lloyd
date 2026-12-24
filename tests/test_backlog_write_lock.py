@@ -162,7 +162,7 @@ def test_an_aggregator_write_from_a_stale_parse_keeps_the_loops_activity_row(iso
     """`backlog_write_task`'s lane holds a parse from before the loop committed.
 
     The interleaving is the one the item measures: `load_task` at
-    `agent_mcp/backlog.py:257` and `save_task` at `:440` bracket the dedupe
+    `agent_mcp/backlog.py:280` and `save_task` at `:469` bracket the dedupe
     scoring, the ledger appends and the OKF stamping, so the aggregator's dict can
     be as stale as it likes. Before #3036 the aggregator's `write_text` rebuilt the
     front matter from that dict alone, and the loop's row — appended in the window —

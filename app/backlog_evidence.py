@@ -3,7 +3,7 @@
 Two surfaces ask this question and they cannot afford the same answer. A *blocker* — an item tagged `spawned-by-autocode` + `blocker`, first line
 "Blocks #N" — is the one thing an implement round may file of its own, and it is
 the most privileged item on the board: the `a BLOCKER of #…` line of
-`workers/sources/autotriage.py:542-544` tells the triage that "an implement round
+`workers/sources/autotriage.py:566-568` tells the triage that "an implement round
 deferred a clause of #… to this item" which "skips the depth gate and is taken
 early", and `:1123-1124` holds the implement pool behind the blocked item while
 one waits. Everything the loop does next is downstream of a sentence a round

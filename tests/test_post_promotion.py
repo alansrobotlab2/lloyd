@@ -1269,7 +1269,7 @@ def test_4281_round_cause_picks_the_class_a_cited_row_carries():
 # ── #4802: the spec-bound backlog item is `round_cause`'s second source ────────────────
 #
 # The spec arm above has never fired in production: `objective` is the free-text goal the
-# round-opener typed (`agent_mcp/automod.py:1122` → `scripts/automod/round.py:144`), and
+# round-opener typed (`agent_mcp/automod.py:1134` → `scripts/automod/round.py:144`), and
 # the parse-scan at triage on 2026-12-03 found 0 rows carrying `cause_class` in 102,776.
 # The item a spec binds is where the class a round set out to fix and the corpus rows it
 # came from are actually written, so these four pin the second source, its precedence, and

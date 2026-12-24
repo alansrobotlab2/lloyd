@@ -98,7 +98,7 @@ def _collision_text(child: str = CHILD_SUMMARY, parent: str = PARENT_SUMMARY,
         "E       AssertionError: no link was created:\n"
         "E       assert False\n"
         "\n"
-        "tests/test_gate_parallel_tests.py:802: AssertionError\n"
+        "tests/test_gate_parallel_tests.py:804: AssertionError\n"
         "----------------------------- Captured stdout call -------------------\n"
         f"{child}\n"
         f"{tail}"
