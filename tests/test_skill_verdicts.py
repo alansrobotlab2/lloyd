@@ -6992,6 +6992,85 @@ def test_a_re_armed_leg_still_expires_on_its_own_schedule(store):
     assert sv.load_verdicts(store)[key]["first_decided_at"] == stamp
 
 
+def test_tool_leg_variants_share_one_terminal_decision(store):
+    """#4668 clause 1: canonical tool spellings share one decision; /Logic stays distinct."""
+    stored = sv.record_verdict(
+        store=store, pattern_key="BacklogWriteTask/logic", verdict="reviewed_no_skill",
+        reason="one tool question", evidence_cmd=PRINTING_CMD)
+
+    for spelling in ("backlog_write_task/logic", "Backlog_write_task/logic",
+                     "backlog-write-task/logic"):
+        assert sv.terminal_verdict(spelling, store=store) == stored
+    assert sv.terminal_verdict("backlog_write_task/Logic", store=store) is None
+
+
+def test_legacy_variant_row_keeps_its_stored_falsifier(store):
+    """#4668 clause 2: lookup resolves through the legacy row without rewriting it."""
+    legacy = {"pattern_key": "Bash/logic", "verdict": "reviewed_no_skill",
+              "reason": "legacy decision", "evidence_cmd": "echo '^pattern: Bash/logic$'",
+              "evidence_observed": "matched=1", "occurrences_at_decision": 2,
+              "decided_at": "2026-12-23T08:37:16Z", "first_decided_at": "2026-12-23T08:37:16Z"}
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text(json.dumps(legacy) + "\n", encoding="utf-8")
+    before = store.read_bytes()
+
+    assert sv.terminal_verdict("bash/logic", store=store) == legacy
+    assert store.read_bytes() == before
+    assert json.loads(store.read_text(encoding="utf-8"))["evidence_cmd"] == legacy["evidence_cmd"]
+
+
+def test_family_carry_forward_uses_earliest_date_and_largest_baseline(store):
+    """#4668 clause 3: no spelling variant can restart the date or growth leg."""
+    rows = [
+        {"pattern_key": "Bash/logic", "verdict": "reviewed_no_skill", "reason": "old",
+         "evidence_cmd": PRINTING_CMD, "occurrences_at_decision": 4,
+         "decided_at": "2026-10-23T08:37:16Z", "first_decided_at": "2026-10-23T08:37:16Z"},
+        {"pattern_key": "bash/logic", "verdict": "reviewed_no_skill", "reason": "new",
+         "evidence_cmd": PRINTING_CMD, "occurrences_at_decision": 17,
+         "decided_at": "2026-11-11T14:34:19Z", "first_decided_at": "2026-11-11T14:34:19Z"},
+    ]
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+    appended = sv.record_verdict(
+        store=store, pattern_key="BASH/logic", verdict="reviewed_no_skill",
+        reason="family re-confirmation", evidence_cmd=PRINTING_CMD)
+
+    assert appended["first_decided_at"] == rows[0]["first_decided_at"]
+    assert appended["occurrences_at_decision"] == 17
+    assert [json.loads(line)["pattern_key"] for line in store.read_text().splitlines()] == [
+        "Bash/logic", "bash/logic", "BASH/logic"]
+
+
+def test_family_fold_is_limited_to_tool_leg_of_one_slash_keys():
+    """#4668 clause 4: run, sequence, auto__ and class-half keys remain outside the fold."""
+    excluded = ("run:2026-12-23-nightly-mining", "seq-2-bash-logic",
+                "auto__backlog_write_task/logic")
+    for key in excluded:
+        assert sv.verdict_family_key(key) == key
+    assert sv.verdict_family_key("BacklogWriteTask/Logic") != \
+        sv.verdict_family_key("backlog_write_task/logic")
+
+
+def test_fileless_family_suppressions_count_once(store):
+    """#4668 clause 5: bash/logic and Bash/logic are one binding suppression."""
+    rows = [
+        {"pattern_key": "bash/logic", "verdict": "reviewed_no_skill", "reason": "lower",
+         "evidence_cmd": PRINTING_CMD, "occurrences_at_decision": 1,
+         "decided_at": "2026-12-01T08:37:16Z", "first_decided_at": "2026-12-01T08:37:16Z"},
+        {"pattern_key": "Bash/logic", "verdict": "rejected_unverifiable", "reason": "upper",
+         "evidence_cmd": PRINTING_CMD, "occurrences_at_decision": 1,
+         "decided_at": "2026-11-11T14:34:19Z", "first_decided_at": "2026-11-11T14:34:19Z"},
+    ]
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    table = sv.load_verdicts(store)
+
+    binding, reopened = sv.fileless_terminal_split(table, [])
+    assert len(binding) == 1 and binding[0] in {"bash/logic", "Bash/logic"}
+    assert reopened == []
+
+
 def test_a_re_anchor_honours_the_mirror_rule_on_both_sides(store, mirror, tmp_path,
                                                            monkeypatch, capsys):
     """Clause 5: the lift is an ordinary append, so the two-tree rule applies unchanged.

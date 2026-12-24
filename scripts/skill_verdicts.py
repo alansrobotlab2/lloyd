@@ -488,6 +488,41 @@ def mirror_for(store: Path) -> Path | None:
 
 
 
+def verdict_family_key(pattern_key: str) -> str:
+    """Canonical tool-leg identity for one-slash verdict keys (#4668).
+
+    Only the tool leg folds: case and `_`/`-` spellings of one tool share a decision, while
+    the class half remains case-sensitive. `auto__` namespaces, run rows and sequence keys are
+    different questions and stay byte-identical. Stored rows are never rewritten by this helper.
+    """
+    key = (pattern_key or "").strip()
+    if key.count("/") != 1 or key.startswith(("run:", "seq-", "auto__")):
+        return key
+    tool, class_name = key.split("/", 1)
+    folded = re.sub(r"[_-]+", "", tool).casefold()
+    # The class half is data, not a spelling alias: `fresh-0` and `fresh-1` are different
+    # error types. Fold only the tool leg and retain the class half byte-for-byte.
+    return f"{folded}/{class_name}" if folded else key
+
+
+def verdict_family_row(table: dict[str, dict], pattern_key: str) -> dict | None:
+    """Resolve one canonical tool/class family without changing any stored row (#4668).
+
+    The latest row across all spellings is the decision. Exact non-tool keys keep their existing
+    lookup behavior. Ties are resolved by stored key so conflicting legacy spellings are stable.
+    """
+    key = (pattern_key or "").strip()
+    family = verdict_family_key(key)
+    eligible = key.count("/") == 1 and not key.startswith(("run:", "seq-", "auto__"))
+    if not eligible:
+        return table.get(key)
+    matches = [(stored_key, row) for stored_key, row in table.items()
+               if verdict_family_key(stored_key) == family]
+    if not matches:
+        return None
+    return max(matches, key=lambda item: (item[1].get("decided_at") or "", item[0]))[1]
+
+
 def load_verdicts(store: Path) -> dict[str, dict]:
     """Latest line per `pattern_key`. Missing store is an empty ledger, not an error;
     an unparseable line is skipped with a warning rather than dropping the ledger."""
@@ -786,7 +821,7 @@ def terminal_verdict(
     """
     table = (verdicts if verdicts is not None
              else load_verdicts(resolve_verdict_source(store)[0]))
-    row = table.get((pattern_key or "").strip())
+    row = verdict_family_row(table, pattern_key)
     if not is_terminal(row):
         return None
     if reopen_reason(row, occurrences=occurrences, now=now) is not None:
@@ -832,6 +867,8 @@ def carried_forward_first_decided_at(store: Path | str | None, pattern_key: str)
     rows: list[dict] = []
     # A quiet reader, unlike `load_verdicts`: it has already warned about any malformed
     # line on this path, and this pass runs on every append.
+    seen_spellings: set[str] = set()
+    lift_indexes: list[int] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
@@ -840,14 +877,19 @@ def carried_forward_first_decided_at(store: Path | str | None, pattern_key: str)
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if (row.get("pattern_key") or "").strip() == key:
-            rows.append(row)
-    start = 0
-    for i, row in enumerate(rows):
-        stamps = [row.get("first_decided_at"), row.get("decided_at")]
-        texts = [s.strip() if isinstance(s, str) else "" for s in stamps]
-        if texts[0] and texts[0] == texts[1]:
-            start = i
+        stored_key = (row.get("pattern_key") or "").strip()
+        if verdict_family_key(stored_key) != verdict_family_key(key):
+            continue
+        rows.append(row)
+        first = (row.get("first_decided_at") or "").strip()
+        decided = (row.get("decided_at") or "").strip()
+        # A first row for a NEW spelling is not a deliberate lift of the family. Keep
+        # the existing per-spelling re-anchor test so legacy variants cannot reset the
+        # family's date leg merely by appearing for the first time.
+        if first and first == decided and stored_key in seen_spellings:
+            lift_indexes.append(len(rows) - 1)
+        seen_spellings.add(stored_key)
+    start = lift_indexes[-1] if lift_indexes else 0
     best: tuple[datetime, str] | None = None
     for row in rows[start:]:
         for stamp in (row.get("first_decided_at"), row.get("decided_at")):
@@ -963,13 +1005,16 @@ def carried_forward_occurrences(store: Path | str | None, pattern_key: str) -> i
     new pattern — is the one case where 0 is the honest answer, because there is nothing
     to disarm.
     """
-    prior = load_verdicts(resolve_verdict_source(store)[0]).get(pattern_key.strip())
-    if not prior:
-        return 0
-    try:
-        return int(prior.get("occurrences_at_decision") or 0)
-    except (TypeError, ValueError):
-        return 0
+    table = load_verdicts(resolve_verdict_source(store)[0])
+    family = verdict_family_key(pattern_key)
+    baselines = []
+    for stored_key, row in table.items():
+        if verdict_family_key(stored_key) == family:
+            try:
+                baselines.append(int(row.get("occurrences_at_decision") or 0))
+            except (TypeError, ValueError):
+                baselines.append(0)
+    return max(baselines, default=0)
 
 
 #: The shape `source_candidate` is supposed to hold: one dated snapshot
@@ -3250,7 +3295,7 @@ def reanchor_verdict(store: str | Path | None = None, *, pattern_key: str,
     Raises `ValueError` with the reason; the caller prints it.
     """
     table = load_verdicts(store_path(store))
-    prior = table.get(pattern_key.strip())
+    prior = verdict_family_row(table, pattern_key)
     if not prior:
         raise ValueError(f"no verdict recorded for {pattern_key!r}; a re-anchor keeps an "
                          "existing decision, so there is nothing to keep — use `record`")
@@ -3521,7 +3566,7 @@ def scan_candidates(candidates_dir: Path, store: Path | str | None = None, *,
         key, status, occurrences, buckets = read_candidate(file)
         if not key:
             continue
-        row = table.get(key)
+        row = verdict_family_row(table, key)
         terminal = is_terminal(row)
         growth_baseline_free = buckets > 1
         lift = (reopen_reason(row, occurrences=0 if growth_baseline_free
@@ -3583,13 +3628,20 @@ def fileless_terminal_split(table: dict[str, dict],
     `occurrences` value `ledger_only_terminal_keys` has always passed, so the partition
     reproduces #2644's line byte for byte.
     """
-    named = {row["pattern_key"] for row in rows}
+    named = {verdict_family_key(row["pattern_key"]) for row in rows}
+    families: dict[str, dict] = {}
+    for key in table:
+        family = verdict_family_key(key)
+        family_row = verdict_family_row(table, key)
+        if family_row is not None:
+            families[family] = family_row
     binding: list[str] = []
     reopened: list[str] = []
-    for key, row in table.items():
-        if not is_terminal(row) or key in named:
+    for family, family_row in families.items():
+        if not is_terminal(family_row) or family in named:
             continue
-        (reopened if reopen_reason(row, occurrences=0) is not None else binding).append(key)
+        report_key = family_row.get("pattern_key", family)
+        (reopened if reopen_reason(family_row, occurrences=0) is not None else binding).append(report_key)
     # Sorted, so both lines are stable across runs and a grep can diff one night's names
     # against the next.
     return sorted(binding), sorted(reopened)
@@ -3755,7 +3807,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             # of one label, of which 54 were lag and 25 were the real thing.
             print(mirror_tally_line(report))
     for key in sorted({r["pattern_key"] for r in skipped}):
-        rc, detail = evidence_cmd_status(table.get(key) or {})
+        rc, detail = evidence_cmd_status(verdict_family_row(table, key) or {})
         if rc == UNRUNNABLE:
             print(f"EVIDENCE_CMD_UNRUNNABLE {key} :: {detail}")
         elif rc == EMPTY_INPUT:

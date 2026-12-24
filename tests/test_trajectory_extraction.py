@@ -28,7 +28,7 @@ import os
 import re
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -2840,11 +2840,12 @@ def test_the_verdict_ledger_join_still_resolves_every_coarse_error_key():
 
     Every coarse `Tool/error_type` key in `_pipeline/skills/reviews/verdicts.jsonl`
     must still be what `candidate_pattern_key` derives for a pattern with that tool,
-    that error type and *some* signature, and `verdict_for` must return the row
-    exactly when the ledger says it binds (terminal, and not lifted by the reopen
-    rules). Widen the key to `tool/error_type/<signature>` and the derived key stops
-    matching the stored one, so this fails — which is the point: that widening needs
-    a migration of the existing rows, not just of the filename.
+    that error type and *some* signature, and `verdict_for` must return one binding
+    row for the tool/class family exactly when the ledger says it binds (terminal, and
+    not lifted by the reopen rules). Spelling variants share that decision (#4668), but
+    stored rows are never rewritten: a variant may resolve to the latest row from another
+    spelling, including its own spelling-specific `evidence_cmd`. Widening the key to
+    `tool/error_type/<signature>` still stops matching the stored key.
     """
     ledger = LIVE_VERDICT_LEDGER
     # Absent skips with the path in the reason (#1377) — an append-only ledger that
@@ -2874,8 +2875,6 @@ def test_the_verdict_ledger_join_still_resolves_every_coarse_error_key():
     # SM_20260914_140724). What the clause actually pins is the IDENTITY of the row a
     # key resolves to, which is asserted per key below.
     terminal = set(sv.TERMINAL_VERDICTS)
-    window = timedelta(days=sv.REOPEN_AFTER_DAYS)
-    now = datetime.now(tz=timezone.utc)
     resolved = 0
     for key, row in coarse.items():
         tool, error_type = key.split("/")
@@ -2887,14 +2886,17 @@ def test_the_verdict_ledger_join_still_resolves_every_coarse_error_key():
         if verdict is None:
             continue
         resolved += 1
-        assert verdict.get("pattern_key") == key, (key, verdict.get("pattern_key"))
-        assert verdict.get("verdict") == row.get("verdict"), (key, verdict, row)
-        assert str(verdict.get("decided_at")) == str(row.get("decided_at")), key
-        assert (row.get("verdict") or "") in terminal, (key, row.get("verdict"))
-        decided = row.get("decided_at")
-        assert decided, key  # an absent decided_at never expires; pin the shape
-        age = now - datetime.fromisoformat(str(decided).replace("Z", "+00:00"))
-        assert age <= window, (key, str(decided), age.days)
+        family_row = sv.verdict_family_row(coarse, key)
+        assert family_row is not None, key
+        assert verdict.get("pattern_key") == family_row.get("pattern_key"), (
+            key, verdict.get("pattern_key"), family_row.get("pattern_key"))
+        assert verdict.get("verdict") == family_row.get("verdict"), (key, verdict, family_row)
+        assert str(verdict.get("decided_at")) == str(family_row.get("decided_at")), key
+        assert (family_row.get("verdict") or "") in terminal, (key, family_row)
+        decided = family_row.get("decided_at")
+        assert decided, key  # the selected family row must carry a decision date
+        assert sv.reopen_reason(family_row, occurrences=0) is None, (
+            key, "the miner returned a row that the family lookup has already released")
     # Non-vacuity from the ledger text: 14 of the 21 coarse rows were terminal and
     # inside the window on 2026-09-21, so a change that stopped resolving any of them
     # drops this count. A ledger whose terminal rows have all expired would make the
