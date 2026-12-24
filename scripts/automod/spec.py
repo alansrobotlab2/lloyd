@@ -513,9 +513,13 @@ CONFIG_DENIED_KEYS: tuple[str, ...] = (
 # answers — which is the config half of what `PROTECTED_GLOBS` is for code.
 # Every other key under them (`reasoning_bank`, `retriage_spent`,
 # `expire_spawns_after_days`, `sweep`, `spawn_cap`, …) is a tunable.
+# `resume_max_per_round` (2026-12-24) is "for how long" by another name: how
+# many more turns one round may have in its author's session
+# (`autocode._resume_if_refused`), so a round may not raise its own.
 CONFIG_LOOP_SOURCES: tuple[str, ...] = ("autocode", "autotriage", "owed-check")
 CONFIG_LOOP_SOURCE_LEAVES: frozenset[str] = frozenset({
     "enabled", "max_inflight", "model", "max_turns", "max_duration_seconds", "apply",
+    "resume_max_per_round",
 })
 
 # Leaf key NAMES denied anywhere in the tree: an endpoint, a device, a credential.

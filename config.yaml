@@ -1872,8 +1872,13 @@ automod:
     # (2026-09-17) — and `idle_hard_max_wait_s` bounds the whole wait,
     # including the wait for another round's turn. Read by promote.py since
     # that day; before it these keys were read by nothing.
+    # The hard ceiling must exceed the longest worker turn it may wait out
+    # (`promote.wait_for_rounds`, and `wait_idle` with the pool paused): 4500
+    # sat above autocode's 3600 s cap; 9600 sits above its 9000 s cap
+    # (2026-12-24). Below it, an eager landing behind a long sibling turn fails
+    # `land_failed` (external) instead of waiting. Undo with the cap: 4500.
     idle_max_wait_s: 900
-    idle_hard_max_wait_s: 4500
+    idle_hard_max_wait_s: 9600
     # One commit on main per landing (Alan, 2026-09-17). The promoter squashes
     # the round's branch after the last gate and before the fast-forward, to
     # a commit whose tree is proved identical to the gated one; the working
@@ -2773,7 +2778,19 @@ workers:
       # -0.024 [-0.074, +0.023]. Not a gain, so `off`: tried, did not work.
       reasoning_bank: off
       reasoning_bank_mode: prior
-      max_duration_seconds: 3600
+      # 3600 -> 9000 (Alan, 2026-12-24, the human edit #5363 owed; the key is
+      # fenced from rounds by spec.CONFIG_LOOP_SOURCE_LEAVES). Sized on the
+      # full-gate p90: 4031.5 s on 2026-12-21 (median 3084.7 s, n=20), 4196.4 s
+      # by 12-22. The pacing inequality is (cap - 60)/60 >= 10 + 1.5 x p90 + 5:
+      # 3600 gives 59 min against ~120 needed, 7200 (119 min) no longer fits the
+      # drifted p90, 9000 gives 149. In the week to 12-23, 44 of 51
+      # reaper-abandoned rounds had a gate in flight when this clock ran out.
+      # Everything else reads it: the turn's own timer (cap - 60,
+      # `_common.turn_timeout_for`), the 70%/90% budget anchors, the prompt's
+      # pacing block (`autocode._pacing_marks`), and the landing waits, which
+      # must stay above it (`automod.landing.idle_hard_max_wait_s`, 9600).
+      # Undo: 3600, and idle_hard_max_wait_s back to 4500.
+      max_duration_seconds: 9000
       # 150, not 100 — the code's own default and its reason
       # (workers/sources/autocode.py DEFAULT_MAX_TURNS): a round called
       # automod_land at 91/100, #278 died at 101 with a gated change
@@ -2799,6 +2816,13 @@ workers:
       # than aborted and re-offered for a whole new round. Four rounds that
       # day; architecture/automod.md §3.2g. Off: aborted, as before.
       land_passed_gates: true
+      # And after a landing that failed for a reason outside the round (the
+      # newest `land_failed` has `external_blocker: true`: a fast-forward race,
+      # a lock or drain timeout, a signal, a dirty worktree), the reaper lands it
+      # again, 120 s later, up to 3 landing attempts per round (2026-12-24;
+      # SM_20261222_013910 lost a passed gate to `main` moving during its
+      # under-lock re-gate). Off: any `land_failed` closes the round, as before.
+      land_retry_external: true
       # Its sibling, one step earlier (2026-09-19): a round whose turn is over
       # and whose ONLY failed rung was a review that could not run — the
       # grader was unreachable, usually behind another round's landing — is
@@ -2814,6 +2838,26 @@ workers:
       # remove --force` deleted whatever the turn had not committed. Off:
       # aborted, as before.
       gate_ungated: true
+      # The fourth (2026-12-24): a round whose gate REFUSED after its turn had
+      # ended — the author never saw the verdict — is handed back to the
+      # author's own session as one more turn with the gate's findings
+      # (`autocode._resume_if_refused`, a `resume` queue row run through
+      # `run_prompt_in_session(session_id=...)`), instead of abandoned and
+      # re-offered as a whole new round told "ran out of clock". Not for an
+      # external blocker (re-gated above), an unsound premise, or a round's last
+      # review attempt; never when the item would be spent anyway. In the week
+      # to 12-23, 35 of 53 reaper-abandoned rounds were that shape. At most
+      # resume_max_per_round resumes per round. Off: abandoned and re-offered,
+      # as before.
+      resume_refused_gates: true
+      resume_max_per_round: 2
+      # `automod_gate` at a (base, head) this item's rounds were already refused
+      # at by the tests rung, with failures of the commit's own, is answered
+      # from that report instead of re-running the suite (2026-12-24;
+      # `agent_mcp/automod.py::_identical_tests_refusal`). #5328's second round
+      # resumed the branch onto an unchanged base and re-paid 4282 s to name the
+      # same node. A new commit is gated in full. Off: re-gated, as before.
+      answer_identical_tests_refusals: true
       # Continuation (2026-09-25): the next item on a slot runs in the
       # previous round's session when that turn ended on `stop` with its item
       # decided (a landing, a vault commit, or an item verdict), within

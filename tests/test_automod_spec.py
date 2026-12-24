@@ -917,7 +917,8 @@ def test_the_denied_key_set_is_the_one_landed():
     })
     assert spec.CONFIG_LOOP_SOURCES == ("autocode", "autotriage", "owed-check")
     assert spec.CONFIG_LOOP_SOURCE_LEAVES == {
-        "enabled", "max_inflight", "model", "max_turns", "max_duration_seconds", "apply"}
+        "enabled", "max_inflight", "model", "max_turns", "max_duration_seconds", "apply",
+        "resume_max_per_round"}
     # Every denied prefix names a key the real file carries, or the fence is
     # guarding a spelling nobody uses.
     cfg = yaml.safe_load(_CFG.read_text(encoding="utf-8"))

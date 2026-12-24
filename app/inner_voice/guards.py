@@ -198,6 +198,50 @@ UNATTENDED_ROUND_OPEN_CONTENT = (
     "automod_land or automod_abort."
 )
 
+# The same open round with its gate RUNNING (2026-12-24). "Call automod_gate"
+# is wrong there: the gate refuses a second start, and in 5 of the week's
+# sessions to 12-23 the rail's words kept a turn polling a 50-minute gate until
+# the clock cancelled it. A turn may end with a gate in flight — the reaper
+# lands a pass and resumes this session with a refusal's report
+# (`autocode._resume_if_refused`) — so the round-open guard stands down while a
+# gate runs, and a stall rescue says this instead.
+UNATTENDED_GATE_RUNNING_CONTENT = (
+    "A gate is running in this round. Do not write a report — the harness asks "
+    "for one. Call automod_gate_wait for its report, or end the turn: the loop "
+    "lands a gate that passes, and brings a refusal back to this session with "
+    "its findings."
+)
+
+
+def round_open_content(*, gate_running: bool = False) -> str:
+    """The open-round nudge, by whether the round's gate is running."""
+    return UNATTENDED_GATE_RUNNING_CONTENT if gate_running else UNATTENDED_ROUND_OPEN_CONTENT
+
+
+_GATE_RUNNING_RE = re.compile(r'"gate_started"\s*:|"running"\s*:\s*true')
+_GATE_FINISHED_RE = re.compile(r'"gate_finished"\s*:\s*true|"verdict"\s*:')
+
+
+def gate_running_after(tool: str, content: str, prior: bool) -> bool:
+    """Whether a gate is running in the turn's round after this tool result.
+
+    Read off the two gate tools' own answers (`agent_mcp/automod.py`): a
+    `gate_started` or a `{running: true}` progress line says running, a finished
+    report (`gate_finished`, `verdict`) says not. `automod_land` / `automod_abort`
+    close the round. Anything else leaves the reading as it was.
+    """
+    bare = (tool or "").rsplit("__", 1)[-1]
+    if bare in ("automod_land", "automod_abort"):
+        return False
+    if bare not in ("automod_gate", "automod_gate_wait"):
+        return prior
+    text = content if isinstance(content, str) else str(content or "")
+    if _GATE_FINISHED_RE.search(text):
+        return False
+    if _GATE_RUNNING_RE.search(text):
+        return True
+    return prior
+
 
 # An observer inject that asks a worker turn for a report, a summary or a final
 # answer. On a worker the harness finalizer collects the outcome, so the ask
@@ -229,15 +273,17 @@ def asks_for_report(text: str) -> bool:
     return False
 
 
-def stall_rescue_content(*, unattended: bool, round_open: bool, source: str = "") -> str:
+def stall_rescue_content(*, unattended: bool, round_open: bool, source: str = "",
+                         gate_running: bool = False) -> str:
     """The words for a stall rescue, chosen by who reads the turn.
 
     `source` is the worker source name ("" for a turn that has none). It only
     matters on an unattended turn: an open round has one correct next step
     whoever reads it, and an attended turn is told to deliver its result.
+    `gate_running` picks that step: wait or end the turn, never gate again.
     """
     if unattended and round_open:
-        return UNATTENDED_ROUND_OPEN_CONTENT
+        return round_open_content(gate_running=gate_running)
     if unattended:
         return (HUMAN_READABLE_STALL_RESCUE_CONTENT
                 if session_is_human_readable(source)

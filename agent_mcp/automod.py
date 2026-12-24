@@ -615,6 +615,9 @@ def _gate_detached(round_id: str, *, skip_smoke: bool = False) -> dict:
                           "restarts the backend under them. Wait for them (they report on "
                           "a later iteration) or kill them, then gate."),
                 "background_tasks": busy}
+    answered = _identical_tests_refusal(round_id)
+    if answered is not None:
+        return answered
     from scripts.automod import round as R
     started = R.gate_detached(round_id, by="automod_gate", skip_smoke=skip_smoke)
     if started.get("error"):
@@ -702,7 +705,16 @@ def _gate_wait(round_id: str, *, wait_seconds: int = 240, note: str = "") -> dic
                 f"has been judged yet."
             )
             rep["retry_after_s"] = after
-        return _with_headline(rep)
+        # Finding 12 (2026-12-23 review): a second `automod_gate_wait` on a
+        # finished gate returned the same report, with `gate_finished` as its
+        # last key, and round 420d treated a 23-second static refusal as still
+        # running for 27 minutes of Bash `sleep`. The answer now opens with the
+        # fact that nothing is running, and since when.
+        try:
+            ago = max(0, int(time.time() - gate_path.stat().st_mtime))
+        except OSError:
+            ago = None
+        return {"running": False, "finished_s_ago": ago, **_with_headline(rep)}
 
     while True:
         marker = S.read_gate_marker(round_id)
@@ -1285,3 +1297,84 @@ def _vault_land_outcome_handback(rec, item_id, session_id, paths):
         "verdict in `~/.local/state/lloyd-automod/promotions.jsonl`; run `"
         + command + "`."
     )
+
+
+def _identical_tests_refusal(round_id: str) -> dict | None:
+    """The answer to a gate at a (base, head) this item's rounds were already
+    refused at by the `tests` rung with failures of their own — or None, and the
+    gate runs.
+
+    #5328, 2026-12-20: the item's second round resumed the first's branch with
+    `from_branch` onto an unchanged base, so its worktree held the SAME commit,
+    and its gate re-ran the suite for 4282 s to name the same single node the
+    first round's tests rung had named. The rung cache is per round directory and
+    `tests` is never reused bare, so nothing carried the answer across; the
+    predating guard (`round.predating_regate_skip`) carries only refusals on the
+    predating rail. This answers the other shape from the report that exists:
+
+      * the newest report at exactly this (base, head), among this round and the
+        earlier rounds of the same item, refused at `tests`;
+      * that rung named new failures (`new_failures`), not all of them flaky, and
+        carried no external blocker — a red the commit itself owns;
+      * the worktree holds no uncommitted tracked edit, so (base, head) IS the tree.
+
+    A new commit is gated in full. Switch:
+    `workers.sources.autocode.answer_identical_tests_refusals`."""
+    try:
+        from app.config import CONFIG
+        cfg = ((CONFIG.get("workers") or {}).get("sources") or {}).get("autocode") or {}
+        if not bool(cfg.get("answer_identical_tests_refusals", True)):
+            return None
+    except Exception:  # noqa: BLE001 — the switch's default
+        pass
+    try:
+        import yaml
+        from scripts.automod import round as R, state as S, worktree as W
+        wt = W.worktree_path(round_id)
+        head = W.head(wt) or ""
+        base = R._spec_base(round_id)
+        if not head or not base:
+            return None
+        if W.git(wt, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+            return None
+        spec = yaml.safe_load((S.ROUNDS_DIR / round_id / "run_spec.yaml").read_text()) or {}
+        item_id = (spec.get("item") or {}).get("id")
+        rids = {round_id}
+        if item_id is not None:
+            rids |= {str(e.get("round_id")) for e in S.read_events(limit=5000)
+                     if e.get("event") == "round_start" and e.get("round_id")
+                     and str(e.get("item_id")) == str(item_id)}
+        for rid in sorted(rids, reverse=True):
+            try:
+                report = json.loads((S.ROUNDS_DIR / rid / "gate.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if str(report.get("base") or "") != base or str(report.get("head") or "") != head:
+                continue
+            if report.get("ok") is not False:
+                return None                         # the newest word here is not a refusal
+            rung = next((r for r in report.get("rungs") or []
+                         if isinstance(r, dict) and not r.get("ok")), None) or {}
+            data = rung.get("data") if isinstance(rung.get("data"), dict) else {}
+            if rung.get("name") != "tests" or data.get("external_blocker"):
+                return None
+            flaky = {str(n) for n in (data.get("flaky_node_ids") or [])}
+            new = [str(n) for n in (data.get("new_failures") or []) if str(n) not in flaky]
+            if not new:
+                return None
+            detail = str(rung.get("detail") or "")
+            S.append_event({"event": "identical_regate_answered", "round_id": round_id,
+                            "answered_from": rid, "base": base, "head": head,
+                            "new_failures": new[:20],
+                            "saved_seconds": round(float(rung.get("seconds") or 0.0), 1)})
+            return {"error": (f"not gated: the `tests` rung already refused THIS commit "
+                              f"({head[:8]} on base {base[:8]}) in round {rid}, with "
+                              f"{len(new)} failure(s) of its own: {detail[:400]}"),
+                    "gate_ok": False, "answered_from": rid, "rung": "tests",
+                    "new_failures": new[:20],
+                    "next": ("Fix what those failures name, commit, and call automod_gate "
+                             "again: a new commit is gated in full.")}
+    except Exception as exc:  # noqa: BLE001 — unsure is "gate it"
+        logger.warning("identical-refusal check for %s failed: %s", round_id, exc)
+    return None
+

@@ -2235,18 +2235,23 @@ def _blocked_round(item_id, round_id, *, external=True, rung="preflight",
     `stop_reason` is written because the real producer always writes it: a
     turn that reached the gate and reported back has one, and an event without
     it is a different shape entirely (see `_never_ran`).
+
+    The gate row is written BEFORE the `finished` row: the turn saw the
+    verdict it ended on. A refusal that arrives after its turn ended is a
+    verdict the author never saw, and is `incomplete` rather than `spent`
+    (`backlog._verdict_unseen`, 2026-12-24).
     """
     S.append_event({"event": "backlog_implement", "item_id": item_id,
                     "phase": "started"}, path=S.LEDGER_PATH)
-    S.append_event({"event": "backlog_implement", "item_id": item_id,
-                    "phase": "finished", "round_id": round_id,
-                    "stop_reason": stop_reason, "num_turns": 40}, path=S.LEDGER_PATH)
     ev = {"event": "gate", "round_id": round_id, "rung": rung, "ok": False,
           "detail": "pytest failed"}
     if external:
         ev["external_blocker"] = True
         ev["external_failures"] = ["tests/test_guardian_speak.py::test_alert_dispatches_voice_by_default"]
     S.append_event(ev, path=S.LEDGER_PATH)
+    S.append_event({"event": "backlog_implement", "item_id": item_id,
+                    "phase": "finished", "round_id": round_id,
+                    "stop_reason": stop_reason, "num_turns": 40}, path=S.LEDGER_PATH)
 
 
 def test_a_round_blocked_by_pre_existing_breakage_does_not_spend_the_attempt(isolated):
@@ -2298,8 +2303,12 @@ def test_the_last_tests_rung_decides_not_the_first(isolated):
     write_item(isolated, 363)
     _confirm(363)
     _blocked_round(363, "SM_R3", external=True)
+    # The re-gate inside the same turn: its refusal precedes the turn's end.
+    external, finished = S.read_events(path=S.LEDGER_PATH)[-2:]
     S.append_event({"event": "gate", "round_id": "SM_R3", "rung": "tests",
-                    "ok": False, "detail": "pytest failed"}, path=S.LEDGER_PATH)
+                    "ok": False, "detail": "pytest failed",
+                    "ts": (float(external["ts"]) + float(finished["ts"])) / 2},
+                   path=S.LEDGER_PATH)
 
     assert B.externally_blocked_rounds(S.LEDGER_PATH) == set()
     assert 363 in B.implemented_ids(S.LEDGER_PATH)
@@ -5103,8 +5112,18 @@ def test_a_tool_opened_round_records_who_opened_it(monkeypatch, tmp_path):
 
 def test_the_implement_prompt_says_abort_on_a_late_refusal_and_never_restart():
     p = I.PROMPT.format(**{k: "x" for k in _format_keys(I.PROMPT)})
-    assert "A review refusal with under 25 iterations left is an abort" in p
-    assert "`automod_abort` (branch kept" in p
+    # The late-refusal rule is rendered in minutes since 2026-12-24 (iterations
+    # never bound a round); with the resume arm off it is still the abort.
+    assert "{late_refusal}" in I.PROMPT
+    import workers.sources.autocode as _I
+    off = _I._source_cfg
+    try:
+        _I._source_cfg = lambda name: {"resume_refused_gates": False}
+        rule = _I._late_refusal_rule()
+    finally:
+        _I._source_cfg = off
+    assert "minutes of your clock left is an abort" in rule
+    assert "`automod_abort` (branch kept" in rule
     assert "Never restart an engine or a service from a round" in p
     assert len(I.PROMPT) < 6_100, "the template's bound (tests/test_prompt_pacing_and_ordering.py)"
 

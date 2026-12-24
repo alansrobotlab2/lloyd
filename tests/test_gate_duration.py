@@ -152,13 +152,14 @@ def test_red_full_suite_keeps_lock_for_failure_attribution(tmp_path, monkeypatch
 
 
 def test_autocode_duration_fence_and_shipped_cap_remain_unchanged():
-    """Clause 4: this round may not lengthen its own autocode clock.
+    """Clause 4: a round may not lengthen its own autocode clock.
 
-    The shipped value is read from the candidate's real config, while the
-    predicate check proves that a 3600-to-7200 edit is still refused.
+    The shipped value is read from the candidate's real config: 9000 since the
+    human edit #5363 owed (Alan, 2026-12-24) — a round could not make it, which
+    is what the predicate check below proves still holds.
     """
     shipped = yaml.safe_load((_ROOT / "config.yaml").read_text())
-    assert shipped["workers"]["sources"]["autocode"]["max_duration_seconds"] == 3600
+    assert shipped["workers"]["sources"]["autocode"]["max_duration_seconds"] == 9000
     assert "max_duration_seconds" in spec.CONFIG_LOOP_SOURCE_LEAVES
 
     before = "workers:\n  sources:\n    autocode:\n      max_duration_seconds: 3600\n"

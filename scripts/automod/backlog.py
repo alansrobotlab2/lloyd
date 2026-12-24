@@ -3980,6 +3980,11 @@ def implement_outcomes(ledger: Path, *, with_archives: bool = True) -> dict[int,
     # inside one boot are one charge and three boots are three.
     outages: dict[int, set] = {}
     infra_rows: dict[int, int] = {}
+    # The verdict each round last received, and when its turn (or the reaper's
+    # resume of it, `round_resume_finished`) last ended: a refusal that arrived
+    # after that is one the author never saw (`_verdict_unseen`).
+    last_gate = _last_gate_per_round(ledger, merged=with_archives)
+    turn_ends = _round_turn_ends(ledger, merged=with_archives)
     for iid, rows in history.items():
         for d in rows:
             latest[iid] = d
@@ -3994,7 +3999,8 @@ def implement_outcomes(ledger: Path, *, with_archives: bool = True) -> dict[int,
                 infra_rows[iid] = infra_rows.get(iid, 0) + 1
             elif phase == "finished":
                 attempts[iid] = attempts.get(iid, 0) + 1
-                if str(d.get("stop_reason") or "") in INCOMPLETE_STOP_REASONS:
+                if (str(d.get("stop_reason") or "") in INCOMPLETE_STOP_REASONS
+                        or _verdict_unseen(d, last_gate, turn_ends)):
                     incompletes[iid] = incompletes.get(iid, 0) + 1
 
     blocked = externally_blocked_rounds(ledger, merged=with_archives)
@@ -4086,7 +4092,7 @@ def implement_outcomes(ledger: Path, *, with_archives: bool = True) -> dict[int,
             out[iid] = ("incomplete",
                         f"the turn ran out of {'clock' if ev.get('stop_reason') == 'turn_timeout' else 'iterations'} "
                         f"before reaching a verdict"
-                        + (f"; its work is on branch `automod/{rid}`" if rid else ""))
+                        + _incomplete_carry(rid, last_gate.get(rid)))
             continue
         # After `incomplete`, before `external`: a review-refused round whose
         # turn then died at its budget is still incomplete, and both verdicts
@@ -4115,13 +4121,78 @@ def implement_outcomes(ledger: Path, *, with_archives: bool = True) -> dict[int,
             continue
         if rid and rid in blocked and _external_budget_left(
                 ledger, iid, rid, n, merged=with_archives):
-            g = _last_gate_per_round(ledger, merged=with_archives).get(rid) or {}
+            g = last_gate.get(rid) or {}
             out[iid] = ("external",
                         f"round {rid} was blocked at the `{g.get('rung')}` rung by a condition "
                         f"it did not cause; its work is on branch `automod/{rid}`")
             continue
+        # A clean stop with its gate still running, refused after the author
+        # had gone, is the timeout's case, not a spend (2026-12-24): a turn that
+        # stopped was treated worse than one the clock cut, and the rail that
+        # kept a turn polling until the clock cut it was the only way to keep
+        # the item. A review refusal keeps its own branch and cap above.
+        if (phase == "finished" and not park
+                and _verdict_unseen(ev, last_gate, turn_ends)
+                and incompletes.get(iid, 0) <= INCOMPLETE_RETRY_CAP):
+            out[iid] = ("incomplete",
+                        "the turn ended while its gate was still running and never saw the "
+                        "verdict" + _incomplete_carry(rid, last_gate.get(rid)))
+            continue
         out[iid] = ("spent", park)
     return out
+
+
+def _round_turn_ends(ledger: Path, *, merged: bool = False) -> dict[str, float]:
+    """`{round_id: ts}` of the last `round_resume_finished` row per round — the
+    end of the reaper's resume turn in the author's session
+    (`autocode._resume_if_refused`), which is the round's latest turn end when
+    it is later than the `finished` row."""
+    out: dict[str, float] = {}
+    for d in _ledger_events(ledger, "round_resume_finished", require_item=False, merged=merged):
+        rid = str(d.get("round_id") or "")
+        if rid:
+            out[rid] = max(out.get(rid, 0.0), float(d.get("ts") or 0.0))
+    return out
+
+
+def _verdict_unseen(row: dict, last_gate: dict[str, dict], turn_ends: dict[str, float]) -> bool:
+    """Whether a finished turn's round was refused by its own gate only AFTER the
+    turn (and any resume of it) ended — a verdict the author never saw.
+
+    Only a refusal of the round's own diff: a pass is a landing's business, a
+    `land_failed`, an external blocker and a review refusal (`review_retry`,
+    premise unsound, disagreement) have their own branches and caps."""
+    rid = str(row.get("round_id") or "")
+    g = last_gate.get(rid) if rid else None
+    if (not g or g.get("event") != "gate" or g.get("ok") or g.get("external_blocker")
+            or g.get("rung") == "review"):
+        return False
+    ended = max(float(row.get("ts") or 0.0), turn_ends.get(rid, 0.0))
+    return float(g.get("ts") or 0.0) > ended
+
+
+def _incomplete_carry(rid: str, g: dict | None) -> str:
+    """What an `incomplete` re-offer carries about its round: the branch to
+    resume, and the last gate's refusal — the rung, its detail, the review's
+    findings and the new failures — when there was one (2026-12-24). The detail
+    used to hold only the branch, so a round whose gate refused after its turn
+    died was re-offered as "ran out of clock" and re-gated the same failure."""
+    if not rid:
+        return ""
+    carry = f"; its work is on branch `automod/{rid}` (pass it as from_branch)"
+    if not g or g.get("event") != "gate" or g.get("ok"):
+        return carry
+    rung = str(g.get("rung") or "?")
+    parts = [f"its last gate refused at the `{rung}` rung"
+             + (" for a reason outside the diff" if g.get("external_blocker") else "")
+             + f": {str(g.get('detail') or '')[:400]}"]
+    failures = [str(n) for n in (g.get("new_failures") or []) if n][:8]
+    if failures:
+        parts.append("new failures: " + ", ".join(failures))
+    findings = str(g.get("review_findings") or "")[:900]
+    if findings:
+        parts.append(f"review findings: {findings}")
+    return carry + "; " + "; ".join(parts)
 
 
 def implemented_ids(ledger: Path) -> set[int]:
@@ -4401,11 +4472,19 @@ def ungated_rescued_rounds(ledger: Path, *, merged: bool = False) -> set[str]:
     """Rounds the reaper gated because their implement turn ended without
     gating (`autocode._gate_if_ungated`, a `gate_rescued` row of kind
     `ungated`). Their turn's outcome predates every gate of the change that
-    landed; `settled_landings` reads the review's grading in its place."""
-    return {str(d.get("round_id") or "")
-            for d in _ledger_events(ledger, "gate_rescued", require_item=False,
-                                    merged=merged)
-            if d.get("kind") == "ungated" and d.get("round_id")}
+    landed; `settled_landings` reads the review's grading in its place.
+
+    Rounds the reaper RESUMED (`autocode._resume_if_refused`, a `round_resumed`
+    row) are the same shape: the outcome on their `finished` row was written
+    before the refusal the resume answered, so it describes an earlier change."""
+    return ({str(d.get("round_id") or "")
+             for d in _ledger_events(ledger, "gate_rescued", require_item=False,
+                                     merged=merged)
+             if d.get("kind") == "ungated" and d.get("round_id")}
+            | {str(d.get("round_id") or "")
+               for d in _ledger_events(ledger, "round_resumed", require_item=False,
+                                       merged=merged)
+               if d.get("round_id")})
 
 
 def settled_landings(ledger: Path) -> list[dict]:

@@ -90,7 +90,10 @@ def _finished(rid: str, report: dict) -> dict:
 
 def test_a_pass_says_passed_and_land_before_anything_else():
     out = _finished("SM_P", PASSED)
-    assert list(out)[:2] == ["verdict", "next"], list(out)[:4]
+    # 2026-12-24: led by the fact that nothing is running and since when
+    # (finding 12), then the verdict and the next step, before the report.
+    assert list(out)[:4] == ["running", "finished_s_ago", "verdict", "next"], list(out)[:4]
+    assert out["running"] is False and out["finished_s_ago"] >= 0
     assert out["verdict"].startswith("PASSED") and "4 met of 4" in out["verdict"]
     assert 'automod_land("SM_P")' in out["next"] and "end your turn" in out["next"]
     assert "Nothing in this report is a refusal" in out["next"]

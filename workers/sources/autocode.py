@@ -197,9 +197,7 @@ re-gating the same commit is answered from the ledger without a review. If a `<c
 `<budget>` anchor fires, it is not advice — commit and gate, however late: a
 gate that passes after your turn ends is landed by the loop, a refused one
 comes back with its findings. When a gate passes, `automod_land` at once.
-A review refusal with under 25 iterations left is an abort:
-`automod_abort` (branch kept; the re-offer resumes with the findings), never an
-edit, a re-gate or a `land`. Never restart an engine or a service from a round
+{late_refusal} Never restart an engine or a service from a round
 — refused at dispatch; note it on the item.
 
 **Your outcome closes the item — or leaves it open.** The item is a proposal, \
@@ -364,6 +362,22 @@ def _reoffer_verdict(reason: str, clause_verdicts=()) -> str:
         return (f"**This item is being offered again — its previous round landed, but "
                 f"its own outcome reported clauses not met ({reason}).** The landed change "
                 f"is in live main; your round is about the named clauses only.\n\n")
+    m = re.search(r"`automod/(SM_[0-9_]+)`", reason)
+    if verdict == "incomplete" and m:
+        # The last gate's refusal rides in the reason (`backlog._incomplete_carry`):
+        # resume the branch and answer it, rather than re-gate the same failure
+        # under "ran out of clock" (#5328's second round re-paid 4282 s for one node).
+        branch = f"automod/{m.group(1)}"
+        refused = "its last gate refused" in reason
+        return (f"**This item is being offered again — its previous round's turn ended "
+                f"before it saw a verdict on the change ({reason}).** The work is on "
+                f"`{branch}`. Pass `from_branch=\"{branch}\"` to `automod_start` so the new "
+                f"worktree starts from it, rebased onto live main"
+                + ("; then fix what that gate named before anything else, and say in your "
+                   "report which commit answers it." if refused else
+                   "; `git log`/`git diff` it against your new base and reuse what still "
+                   "applies. Say in your report what you reused and what you redid.")
+                + "\n\n")
     return (f"**This item is being offered again — its previous round never reached a "
             f"verdict on the change ({reason}).** Read what is there before you start: "
             f"if a branch is named, `git log`/`git diff` it against your new base and "
@@ -401,7 +415,11 @@ def _review_note(events: list[dict], round_id: str | None) -> dict | None:
     for ev in events:
         if ev.get("event") == "gate" and ev.get("round_id") == round_id:
             last = ev
-    if last and not last.get("ok") and last.get("rung") == "review":
+    # A review that never ran is not a refusal (2026-12-24): 9 of the week's 20
+    # "the review rung sent the round back" abandons were a grader that could
+    # not be reached, labelled as a verdict on the diff.
+    if (last and not last.get("ok") and last.get("rung") == "review"
+            and not last.get("external_blocker")):
         return last
     return None
 
@@ -767,6 +785,10 @@ def _reap_abandoned_rounds(now: float | None = None, *,
         # reads; its round waits as an orphan's would.
         if e.get("cancel_accepted") is False and age < ORPHAN_ROUND_MIN_AGE_SECONDS:
             continue
+        # A resume of the author's session is queued or running on this round
+        # (`_resume_if_refused`): the round is that turn's, as it was the first's.
+        if _resume_in_flight(rid, events, now):
+            continue
         # A gate that PASSED at the commit the round still holds is one call
         # short of landed, and the turn that would have made it is over.
         landing = _land_if_passed(rid, e, events, now)
@@ -785,9 +807,20 @@ def _reap_abandoned_rounds(now: float | None = None, *,
             continue
         # A gate that never got a verdict from the grader is not a refusal:
         # gate it again rather than spend a whole new round on a collision.
-        regate = _regate_if_unreviewed(rid, e, events)
+        regate = _regate_if_unreviewed(rid, e, events, now)
+        if regate is REGATE_DEFERRED:
+            # Owed but not yet due: the blocker asked for `retry_after_s`.
+            continue
         if regate is not None:
             reaped.append(regate)
+            continue
+        # A refusal the author never saw — the gate finished after the turn
+        # did — goes back to the author's session with its findings, not to a
+        # whole new round.
+        resumed = _resume_if_refused(rid, e, events, now)
+        if resumed is not None:
+            closed.add(rid)
+            reaped.append(resumed)
             continue
         # Work the turn wrote and never gated — or changed after its last
         # gate — is gated by the loop rather than thrown away.
@@ -795,16 +828,13 @@ def _reap_abandoned_rounds(now: float | None = None, *,
         if ungated is not None:
             reaped.append(ungated)
             continue
-        review = _review_note(events, rid)
         why = (f"implement turn ended ({e.get('stop_reason')}) and the round "
                f"stayed open for {int(age // 60)} min with nothing running in "
                f"its session" if grace else
                f"implement turn ended ({e.get('stop_reason')}) with the round still "
                f"open, no gate or landing running, and nothing the reaper could "
-               f"rescue (no passed gate, no unreviewed gate, no ungated work)")
-        if review is not None:
-            why = (f"the review rung sent the round back and the turn ended without "
-                   f"abort or re-gate; {why}")
+               f"rescue")
+        why = f"{why}: {_abandon_cause(rid, events)}"
         _reap_round(rid, e.get("item_id"), why, reaped)
     # Orphans: opened by a tool, named by no implement row, opener quiet.
     named = {e.get("round_id") for e in events
@@ -913,8 +943,10 @@ def _land_if_passed(rid: str, finished: dict, events: list[dict],
       * the turn did not end on an item verdict (`unnecessary` / `rejected`
         close the item with no landing; the author decided);
       * nothing has tried to land it before — no `promoted`, `land_failed` or
-        `land_rescued` row. One rescue per round: a landing that failed is a
-        ledger verdict the re-offer already reads, not something to retry here;
+        `land_rescued` row — or the newest `land_failed` was external and the
+        round has had fewer than `LAND_ATTEMPT_CAP` landings
+        (`_landing_retry_due`, 2026-12-24). A landing that failed on the round's
+        own account is a ledger verdict the re-offer already reads;
       * promotions are not halted, the guardian is not BROKEN, and the loop is
         enabled — `round land` would refuse, and refusing is not worth a process.
 
@@ -936,14 +968,18 @@ def _land_if_passed(rid: str, finished: dict, events: list[dict],
     `workers.sources.autocode.land_passed_gates`.
     """
     from scripts.automod import backlog as B, round as R, state as S, worktree as W
-    if not bool(_source_cfg(NAME).get("land_passed_gates", True)):
+    cfg = _source_cfg(NAME)
+    if not bool(cfg.get("land_passed_gates", True)):
         return None
     outcome = finished.get("outcome")
     if isinstance(outcome, dict) and outcome.get("acceptance") in B.ITEM_VERDICT_OUTCOMES:
         return None
-    if any(ev.get("round_id") == rid and ev.get("event") in ("promoted", "land_failed", "land_rescued")
-           for ev in events):
+    retry = _landing_retry_due(rid, events, now, enabled=bool(cfg.get("land_retry_external", True)))
+    if retry is LANDING_HELD:
+        return LANDING_HELD
+    if retry is None:
         return None
+    attempt = int(retry)
     try:
         report = json.loads((S.ROUNDS_DIR / rid / "gate.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -964,9 +1000,12 @@ def _land_if_passed(rid: str, finished: dict, events: list[dict],
         return None
     item_id = finished.get("item_id")
     why = (f"its turn ended ({finished.get('stop_reason')}) with the gate passed at {head[:8]} "
-           f"and no landing; the loop started one (pid {started['pid']})")
+           + ("and no landing" if attempt == 1 else
+              f"and its last landing failed for a reason outside the round; landing attempt "
+              f"{attempt} of {LAND_ATTEMPT_CAP}")
+           + f"; the loop started one (pid {started['pid']})")
     rec = {"event": "land_rescued", "round_id": rid, "item_id": item_id, "head": head,
-           "pid": started["pid"], "reason": why, "verb": "landing"}
+           "pid": started["pid"], "reason": why, "verb": "landing", "attempt": attempt}
     S.append_event(rec)
     if item_id is not None:
         B.note_item(int(item_id), f"automod round {rid}: {why}.")
@@ -979,6 +1018,62 @@ def _land_if_passed(rid: str, finished: dict, events: list[dict],
 # for that commit and re-runs the review); a grader down for longer than two
 # of them is the re-offer's problem, and the item keeps its attempt either way.
 REGATE_CAP = 2
+#: Blockers that say nothing about the grader or the suite being broken — a
+#: person holds the machine, or the suite lock was busy — and so spend no
+#: re-gate (2026-12-24, the `blocker_kind` contract). `SM_20261220_175133`'s
+#: two re-gates went 16 s apart against an operator pool hold.
+REGATE_UNCHARGED_KINDS = frozenset({"operator_hold", "tests_lock_timeout"})
+#: The bound on uncharged re-gates, so a hold that never lifts still ends in a
+#: close; their spacing doubles from `retry_after_s` (`_regate_wait_s`).
+REGATE_UNCHARGED_CAP = 8
+REGATE_SPACING_CEILING_S = 3600.0
+#: A blocker that names no `retry_after_s` is re-gated at once, as before; the
+#: real producers all name one (120 s for the grader, longer for a hold).
+DEFAULT_RETRY_AFTER_S = 0.0
+#: The tests rung's external blockers the reaper re-gates (the contract's two
+#: kinds). A historical tests row flagged external without a kind was a red
+#: tree at base, which no re-gate answers; it closes as it always has.
+REGATE_TESTS_KINDS = frozenset({"tests_lock_timeout", "suite_infra"})
+
+
+class _Deferred:
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "REGATE_DEFERRED"
+
+
+#: `_regate_if_unreviewed` found a re-gate owed but not yet due: the blocker's
+#: `retry_after_s` has not passed since the gate wrote its report. The round is
+#: parked for a later pass, like `LANDING_HELD`, never closed.
+REGATE_DEFERRED = _Deferred()
+
+
+def _blocker_kind(rung: dict) -> str:
+    """The rung's `blocker_kind` (the 2026-12-24 contract), or the same answer
+    read off the older fields: the review's `external_reason`, a LockHeld detail."""
+    data = rung.get("data") if isinstance(rung.get("data"), dict) else {}
+    kind = str(data.get("blocker_kind") or "")
+    if kind:
+        return kind
+    if str(data.get("external_reason") or "") == "operator hold" or data.get("operator_hold"):
+        return "operator_hold"
+    if rung.get("name") == "tests" and "LockHeld" in str(rung.get("detail") or ""):
+        return "tests_lock_timeout"
+    return ""
+
+
+def _regate_wait_s(rung: dict, uncharged_before: int) -> float:
+    """How long after the report a re-gate is due: the blocker's own
+    `retry_after_s`, doubled per uncharged re-gate already made, capped."""
+    data = rung.get("data") if isinstance(rung.get("data"), dict) else {}
+    try:
+        after = float(data.get("retry_after_s") or DEFAULT_RETRY_AFTER_S)
+    except (TypeError, ValueError):
+        after = DEFAULT_RETRY_AFTER_S
+    if _blocker_kind(rung) in REGATE_UNCHARGED_KINDS:
+        after = max(after, 60.0) * 2 ** min(uncharged_before, 5)
+    return min(max(0.0, after), REGATE_SPACING_CEILING_S)
 
 
 def _predating_skip_answered(rid: str, started: dict, finished: dict) -> bool:
@@ -1009,7 +1104,8 @@ def _predating_skip_answered(rid: str, started: dict, finished: dict) -> bool:
     return True
 
 
-def _regate_if_unreviewed(rid: str, finished: dict, events: list[dict]) -> dict | None:
+def _regate_if_unreviewed(rid: str, finished: dict, events: list[dict],
+                          now: float | None = None) -> dict | None | _Deferred:
     """Re-gate a round whose turn is over and whose ONLY failed rung was a
     review that could not run. The record of it, or None when the reaper
     should close the round as it always has.
@@ -1038,6 +1134,16 @@ def _regate_if_unreviewed(rid: str, finished: dict, events: list[dict]) -> dict 
     reapable (`S.gate_in_progress`); a pass is landed by `_land_if_passed` on
     the reaper's next look, and a graded refusal is closed and re-offered with
     its findings. Kill switch: `workers.sources.autocode.regate_unreviewed`.
+
+    **Discipline (2026-12-24).** The one failed rung may be any rung that
+    carries `external_blocker` — the tests rung's lock timeout and suite
+    infrastructure now do (the `blocker_kind` contract), not only the review.
+    A re-gate is not due until the blocker's `retry_after_s` has passed since
+    the report was written (`REGATE_DEFERRED` parks the round meanwhile): 27
+    re-gates over 16 rounds in the week to 12-23 promoted 3, and one cap of
+    two was spent 16 s apart against an operator hold. An `operator_hold` or
+    `tests_lock_timeout` spends no re-gate of `REGATE_CAP`; its spacing doubles
+    per re-gate instead, and `REGATE_UNCHARGED_CAP` bounds it.
     """
     from scripts.automod import backlog as B, round as R, state as S, worktree as W
     if not bool(_source_cfg(NAME).get("regate_unreviewed", True)):
@@ -1048,22 +1154,39 @@ def _regate_if_unreviewed(rid: str, finished: dict, events: list[dict]) -> dict 
     mine = [ev for ev in events if ev.get("round_id") == rid]
     if any(ev.get("event") in ("promoted", "land_failed", "land_rescued") for ev in mine):
         return None
-    if sum(1 for ev in mine if ev.get("event") == "gate_rescued") >= REGATE_CAP:
-        return None
+    rescues = [ev for ev in mine if ev.get("event") == "gate_rescued"]
+    uncharged = [ev for ev in rescues if ev.get("blocker_kind") in REGATE_UNCHARGED_KINDS]
+    gate_path = S.ROUNDS_DIR / rid / "gate.json"
     try:
-        report = json.loads((S.ROUNDS_DIR / rid / "gate.json").read_text(encoding="utf-8"))
+        report = json.loads(gate_path.read_text(encoding="utf-8"))
+        written = gate_path.stat().st_mtime
     except (OSError, ValueError):
         return None
     head = W.head(W.worktree_path(rid)) or ""
     if report.get("ok") is not False or not head or str(report.get("head") or "") != head:
         return None
     failed = [r for r in report.get("rungs") or [] if isinstance(r, dict) and not r.get("ok")]
-    if len(failed) != 1 or failed[0].get("name") != "review":
+    if len(failed) != 1:
         return None
     if not (failed[0].get("data") or {}).get("external_blocker"):
         return None
+    kind = _blocker_kind(failed[0])
+    if failed[0].get("name") != "review" and not (
+            failed[0].get("name") == "tests" and kind in REGATE_TESTS_KINDS):
+        return None
+    if kind in REGATE_UNCHARGED_KINDS:
+        if len(uncharged) >= REGATE_UNCHARGED_CAP:
+            return None
+    elif len(rescues) - len(uncharged) >= REGATE_CAP:
+        return None
     if S.is_halted() or S.is_broken() or not S.is_enabled(LIVE_ROOT):
         return None
+    at = time.time() if now is None else float(now)
+    due = written + _regate_wait_s(failed[0], len(uncharged))
+    if at < due:
+        logger.debug("round %s: re-gate after %s not due for %.0f s", rid, kind or "a blocker",
+                     due - at)
+        return REGATE_DEFERRED
     started = R.gate_detached(rid, by="reaper", land_on_pass=True)
     if _predating_skip_answered(rid, started, finished):
         return None
@@ -1072,11 +1195,13 @@ def _regate_if_unreviewed(rid: str, finished: dict, events: list[dict]) -> dict 
                        rid, started["error"])
         return None
     item_id = finished.get("item_id")
-    why = (f"its turn ended ({finished.get('stop_reason')}) on a gate whose review could not run "
-           f"at {head[:8]} ({str(failed[0].get('detail') or '')[:160]}); the loop gated it again "
-           f"(pid {started['pid']})")
+    why = (f"its turn ended ({finished.get('stop_reason')}) on a gate whose `{failed[0].get('name')}` "
+           f"rung could not run at {head[:8]} ({str(failed[0].get('detail') or '')[:160]}); the "
+           f"loop gated it again (pid {started['pid']}"
+           + (f"; {kind}, no re-gate spent" if kind in REGATE_UNCHARGED_KINDS else "") + ")")
     rec = {"event": "gate_rescued", "round_id": rid, "item_id": item_id, "head": head,
-           "pid": started["pid"], "reason": why, "verb": "gating"}
+           "pid": started["pid"], "reason": why, "verb": "gating",
+           "rung": failed[0].get("name"), **({"blocker_kind": kind} if kind else {})}
     S.append_event(rec)
     if item_id is not None:
         B.note_item(int(item_id), f"automod round {rid}: {why}.")
@@ -1516,9 +1641,10 @@ def _loop_is_free(depth: int | None = None) -> tuple[bool, str]:
     # `worktree.list_registered`). So this read comes first and comes from the
     # same file the refusal is read from: a round that starts inside the window
     # can neither open, and its own turn is the one `wait_idle` then waits out
-    # on a budget longer than the turn's ceiling (`idle_hard_max_wait_s` 4500
-    # vs `max_duration_seconds` 3600) — #1210's turn sat 8m35s from dispatch to
-    # `round_start` while the landing burned the same window.
+    # on a budget longer than the turn's ceiling (`idle_hard_max_wait_s` 9600
+    # vs `max_duration_seconds` 9000 since 2026-12-24; 4500 vs 3600 before) —
+    # #1210's turn sat 8m35s from dispatch to `round_start` while the landing
+    # burned the same window.
     lock = S.landing_lock()
     if lock:
         return False, (f"round {str(lock.get('owner'))[len('land-'):]} holds the automod lock "
@@ -1862,8 +1988,13 @@ def implement_turns_in_flight(queue: WorkQueue | None = None, *,
             queue = get_queue()
         except Exception:  # noqa: BLE001 — not the backend: no singleton yet
             queue = get_queue(configured_db_path())
-    return sum(1 for i in range(round_depth())
-               if _slot_key(i) != exclude_key and queue.has_live(_slot_key(i)))
+    slots = sum(1 for i in range(round_depth())
+                if _slot_key(i) != exclude_key and queue.has_live(_slot_key(i)))
+    # A resume turn is an implement turn too: a flush restart would kill it.
+    try:
+        return slots + _live_resume_rows(queue)
+    except Exception:  # noqa: BLE001 — the slot count still stands
+        return slots
 
 
 def _maybe_flush(queue: WorkQueue | None = None, *, exclude_key: str | None = None) -> None:
@@ -2108,16 +2239,40 @@ def _red_tree_settled_at_pickup(candidate) -> dict:
     probing is always safe; closing on a probe that never ran is the one way to
     make a live red tree read as fixed.
     """
-    from scripts.automod import backlog as B, gate as G
+    from scripts.automod import backlog as B, gate as G, worktree as W
     try:
+        # Finding 11 (2026-12-23 review): the probe runs on the pool's clock,
+        # before the turn, so every re-offer of a red-tree item paid it again out
+        # of the turn's budget (#5335, #5347, #5331: 3213-3280 s against 3526).
+        # A conclusive "still red" at this HEAD is the same answer until HEAD
+        # moves, so it is kept per (item, HEAD) for `PICKUP_PROBE_CACHE_TTL_S`.
+        head = W.head(LIVE_ROOT) or ""
+        # The deciding functions ride in the key: constant in production, and a
+        # test that substitutes either can never be answered from another's run.
+        key = (int(candidate.id), head, id(B.close_healed_red_tree_at_pickup),
+               id(G.red_tree_state_at_head))
+        hit = _PICKUP_PROBE_CACHE.get(key) if head else None
+        if hit and time.time() - hit[0] < PICKUP_PROBE_CACHE_TTL_S:
+            return {**hit[1], "cached": True}
         # One tree for both halves of the decision: the nodes are run at THIS
         # tree's HEAD, and the ancestry rule is checked against the same sha.
-        return B.close_healed_red_tree_at_pickup(
+        out = B.close_healed_red_tree_at_pickup(
             candidate, lambda nodes: G.red_tree_state_at_head(nodes, live_root=LIVE_ROOT),
             live_root=LIVE_ROOT)
+        if (head and out.get("action") == "attempt" and str(out.get("head") or "") == head
+                and str(out.get("reason") or "").startswith("still red at")):
+            if len(_PICKUP_PROBE_CACHE) > 256:
+                _PICKUP_PROBE_CACHE.clear()
+            _PICKUP_PROBE_CACHE[key] = (time.time(), dict(out))
+        return out
     except Exception as exc:  # noqa: BLE001 — a broken probe must not stop the loop
         return {"action": "attempt",
                 "reason": f"pickup probe errored: {type(exc).__name__}: {exc}"}
+
+
+#: `{(item id, live HEAD, deciders): (when, the probe's "still red" answer)}`.
+_PICKUP_PROBE_CACHE: dict[tuple, tuple[float, dict]] = {}
+PICKUP_PROBE_CACHE_TTL_S = 6 * 3600.0
 
 
 def _decline_in_flight(item_id: int, *, name: str = "", slot: str | None,
@@ -2227,6 +2382,11 @@ def _turn_end_passes(item_id: int, started: float, exclude_key: str | None) -> N
 async def execute(item: QueueItem) -> dict[str, Any]:
     from scripts.automod import backlog as B, state as S
 
+    # A resume continues a round that is already open, so the free-loop check
+    # (which counts that round's own worktree) is not its gate; its own
+    # preflight is (`_resume_preflight`).
+    if str(getattr(item, "kind", "") or "") == "resume":
+        return await _execute_resume(item)
     free, why = await asyncio.to_thread(_loop_is_free)
     if not free:
         return {"status": "skipped", "summary": why}
@@ -2687,6 +2847,7 @@ def _build_prompt(candidate, triage, budget: int, reoffer: str,
         max_turns=budget,
         # And the gate it is actually going to wait for, off the ledger.
         **_pacing_marks(),
+        late_refusal=_late_refusal_rule(),
         triaged_ago=_age_phrase(triage.get("ts")),
         surface=triage.get("surface") or "code",
         check=triage.get("check") or "(none recorded)",
@@ -3180,3 +3341,508 @@ def _vault_land_in_flight(item_id: int | None, session_id: str | None) -> bool:
         return bool(session_id) and S.vault_land_in_progress(session_id=session_id) is not None
     except Exception:  # noqa: BLE001
         return False
+
+
+# ---------------------------------------------------------------------------
+# The resume arm: a gate refused after its author's turn ended goes back to the
+# author's session, not to a new round (2026-12-24).
+# ---------------------------------------------------------------------------
+
+#: How many times the reaper resumes one round's author session with a refusal
+#: the author never saw. `workers.sources.autocode.resume_max_per_round`.
+RESUME_CAP = 2
+#: A resume continues a round that already holds a depth slot, so it is claimed
+#: ahead of a new round's row (the queue runs `priority ASC`).
+RESUME_PRIORITY_LEAD = 5
+#: How long a `round_resumed` row with no terminal row protects its round when
+#: the queue cannot be read: the pool's cap plus this.
+RESUME_STALE_MARGIN_S = 600.0
+
+RESUME_PROMPT = """\
+<round_resumed round="{round_id}" item="{item_id}">
+Your previous turn on backlog item #{item_id} ended while the gate for round \
+`{round_id}` was still running. That gate has now finished and REFUSED the \
+change at the `{rung}` rung, at commit {head8}. The round is still open — its \
+worktree is `{worktree}` and nothing was discarded. This turn continues that \
+round: do NOT call `automod_start`, and the contract and rules above still hold.
+
+What the gate said:
+
+{report}
+
+Fix what it names in the worktree, commit, call `automod_gate("{round_id}")`, \
+and on a pass `automod_land("{round_id}")` at once. If it cannot be fixed with \
+one small, well-tested change, `automod_abort` with the reason (branch kept). \
+{review_note}You have a {turn_minutes}-minute wall clock; a full gate takes \
+about {gate_minutes} minutes now. If your clock runs short with a gate running, \
+end the turn: the loop lands a pass{again}.
+</round_resumed>
+"""
+
+
+def _resume_key(rid: str) -> str:
+    return f"{DEDUP_KEY}:resume:{rid}"
+
+
+def _resume_queue():
+    """The work queue, from the backend's singleton or the configured path."""
+    from workers.queue import configured_db_path, get_queue
+    try:
+        return get_queue()
+    except Exception:  # noqa: BLE001 — not the backend: no singleton yet
+        return get_queue(configured_db_path())
+
+
+def _resume_cap(cfg: dict | None = None) -> int:
+    cfg = _source_cfg(NAME) if cfg is None else cfg
+    try:
+        return max(0, int(cfg.get("resume_max_per_round", RESUME_CAP)))
+    except (TypeError, ValueError):
+        return RESUME_CAP
+
+
+def _resumes_run(rid: str, events: list[dict]) -> int:
+    """Resume turns that actually ran for this round: a resume that never
+    reached its turn (a drain refused it, the round had moved on) spends none."""
+    return sum(1 for ev in events if ev.get("event") == "round_resume_finished"
+               and ev.get("round_id") == rid and ev.get("ran"))
+
+
+def _resume_in_flight(rid: str, events: list[dict], now: float | None = None) -> bool:
+    """Whether a resume of this round is queued or running: the reaper parks the
+    round meanwhile, as it does for a running gate or landing.
+
+    The queue row is the authority (`_resume_key`); a row that is gone with no
+    terminal row means the resume died and the round is the reaper's again. An
+    unreadable queue protects the round for the pool's cap plus a margin."""
+    starts = [ev for ev in events if ev.get("event") == "round_resumed"
+              and ev.get("round_id") == rid]
+    if not starts:
+        return False
+    since = float(starts[-1].get("ts") or 0)
+    if any(ev.get("event") == "round_resume_finished" and ev.get("round_id") == rid
+           and float(ev.get("ts") or 0) >= since for ev in events):
+        return False
+    try:
+        return bool(_resume_queue().has_live(_resume_key(rid)))
+    except Exception:  # noqa: BLE001 — unsure is in flight, for a bounded while
+        at = time.time() if now is None else float(now)
+        return at - since < _pool_cap_seconds() + RESUME_STALE_MARGIN_S
+
+
+def _round_turn_end(rid: str, finished: dict, events: list[dict]) -> float:
+    """When the round's author last had a turn: its `finished` row, or the end of
+    the latest resume of it, whichever is later."""
+    ends = [float(ev.get("ts") or 0) for ev in events
+            if ev.get("event") == "round_resume_finished" and ev.get("round_id") == rid]
+    return max([float(finished.get("ts") or 0)] + ends)
+
+
+def _failed_rung(report: dict) -> dict:
+    return next((r for r in (report.get("rungs") or [])
+                 if isinstance(r, dict) and not r.get("ok")), None) or {}
+
+
+def _actionable_refusal(rung: dict) -> str | None:
+    """Why a failed rung is NOT something its author can act on, or None when it is.
+
+    An external blocker is the re-gate arm's (`_regate_if_unreviewed`); a review
+    that judged the premise unsound, or a refusal on the round's last review
+    attempt, is a verdict no edit in this round can answer."""
+    from scripts.automod import review as RV
+    data = rung.get("data") if isinstance(rung.get("data"), dict) else {}
+    if not rung:
+        return "no failed rung in the report"
+    if data.get("external_blocker"):
+        return "an external blocker, not a verdict on the diff"
+    if rung.get("name") == "review":
+        if data.get("review_premise_unsound"):
+            return "the review judged the premise unsound"
+        attempt = int(data.get("review_attempt") or 0)
+        if not data.get("review_retry") or attempt >= RV.REVIEW_MAX_PER_ROUND:
+            return "the round's review attempts are spent"
+    return None
+
+
+def _gate_report_summary(report: dict, rung: dict) -> str:
+    """The part of a refused gate report the author needs, bounded."""
+    data = rung.get("data") if isinstance(rung.get("data"), dict) else {}
+    lines = [f"- FAILED at `{rung.get('name')}`: {str(rung.get('detail') or '')[:1500]}"]
+    failures = [str(n) for n in (data.get("new_failures") or data.get("failed_node_ids") or [])
+                if n][:20]
+    if failures:
+        lines.append("- failing nodes: " + ", ".join(failures))
+    findings = str(data.get("review_findings") or "")
+    if findings:
+        lines.append(f"- review findings: {findings[:3000]}")
+    verdicts = _clause_verdicts_line([c for c in (data.get("clauses") or []) if isinstance(c, dict)])
+    if verdicts:
+        lines.append(f"- per-clause verdicts: {verdicts}")
+    lines.append(f"- the full report: `{report.get('round_id') or ''}`'s gate.json, or "
+                 f"`automod_gate_wait(\"{report.get('round_id') or ''}\")` (it is finished)")
+    return "\n".join(lines)
+
+
+def _resume_if_refused(rid: str, finished: dict, events: list[dict],
+                       now: float | None = None) -> dict | None:
+    """Resume the author's session with a gate refusal the author never saw.
+    The record of it, or None when the reaper should go on as it always has.
+
+    The structural half of the turn-clock finding (2026-12-23 review): a gate
+    takes a median 33 min and a p90 56, and all of it ran on the turn's clock.
+    44 of the week's 51 reaper-abandoned rounds had a gate in flight when the
+    turn ended, and in 50 of 51 the deciding gate event landed after the
+    `finished` row — so the refusal reached a reaper that could only abandon the
+    round, and the item a whole new round told "ran out of clock". 35 of those
+    were refusals the author could have acted on (22 own tests failures, 11
+    graded review refusals with an attempt left, 2 static).
+
+    So, when the turn is over and:
+
+      * the switch `workers.sources.autocode.resume_refused_gates` is on, the
+        turn did not end on an item verdict, and nothing has tried to land it;
+      * the round's `gate.json` refuses the commit its clean worktree still
+        holds, and was written AFTER the author's last turn ended — a refusal
+        the author saw and stopped on is a judgment, closed as before;
+      * the failed rung is the diff's own (`_actionable_refusal`): not an
+        external blocker, not an unsound premise, not the last review attempt;
+      * fewer than `resume_max_per_round` resumes of this round have run, and
+        the item would not be `spent` if the round were abandoned now — a
+        resume never buys an item more than the re-offer it replaces;
+      * the session still exists, and the loop is on, not halted, not BROKEN;
+
+    a `resume` row is queued for this source, carrying the round, the item and
+    the session. `execute` runs it as one more turn in that session through
+    `run_prompt_in_session(session_id=...)` — the continuation mechanism
+    `_warm_session` already uses — with the gate's findings in front of the
+    author. While it is queued or running the round is parked
+    (`_resume_in_flight`); when it ends, its `round_resume_finished` row is the
+    round's latest turn end and the reaper decides again.
+    """
+    from app import sessions_io
+    from scripts.automod import backlog as B, state as S, worktree as W
+    cfg = _source_cfg(NAME)
+    if not bool(cfg.get("resume_refused_gates", True)):
+        return None
+    outcome = finished.get("outcome")
+    if isinstance(outcome, dict) and outcome.get("acceptance") in B.ITEM_VERDICT_OUTCOMES:
+        return None
+    mine = [ev for ev in events if ev.get("round_id") == rid]
+    if any(ev.get("event") in ("promoted", "land_failed", "land_rescued") for ev in mine):
+        return None
+    if _resumes_run(rid, mine) >= _resume_cap(cfg):
+        return None
+    # Resumes that never wrote a terminal row (a backend restart under one)
+    # spend no attempt, so they are bounded on their own.
+    if sum(1 for ev in mine if ev.get("event") == "round_resumed") > 2 * _resume_cap(cfg):
+        return None
+    sid = str(finished.get("session_id") or "")
+    item_id = finished.get("item_id")
+    if not sid or item_id is None or not (sessions_io.SESSIONS_DIR / f"{sid}.json").exists():
+        return None
+    gate_path = S.ROUNDS_DIR / rid / "gate.json"
+    try:
+        report = json.loads(gate_path.read_text(encoding="utf-8"))
+        written = gate_path.stat().st_mtime
+    except (OSError, ValueError):
+        return None
+    wt = W.worktree_path(rid)
+    head = W.head(wt) or ""
+    if report.get("ok") is not False or not head or str(report.get("head") or "") != head:
+        return None
+    if written <= _round_turn_end(rid, finished, events):
+        return None
+    rung = _failed_rung(report)
+    if _actionable_refusal(rung) is not None:
+        return None
+    if W.git(wt, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+        return None          # edits after the gate: the ungated arm gates them
+    if S.is_halted() or S.is_broken() or not S.is_enabled(LIVE_ROOT):
+        return None
+    try:
+        verdict, _ = B.implement_outcomes(S.LEDGER_PATH).get(int(item_id), ("", ""))
+    except Exception:  # noqa: BLE001 — an unreadable budget resumes nothing
+        return None
+    if verdict == "spent":
+        return None
+    queue = _resume_queue()
+    n = _resumes_run(rid, mine) + 1
+    qid = queue.enqueue(
+        source=NAME, kind="resume",
+        payload={"round_id": rid, "item_id": int(item_id), "session_id": sid, "head": head,
+                 "resume_n": n,
+                 "max_turns": int(cfg.get("max_turns", DEFAULT_MAX_TURNS))},
+        priority=int(cfg.get("priority", DEFAULT_PRIORITY)) - RESUME_PRIORITY_LEAD,
+        dedup_key=_resume_key(rid))
+    if qid is None:
+        return None          # coalesced: one is already queued or running
+    why = (f"its turn ended ({finished.get('stop_reason')}) with the gate running, and the gate "
+           f"then refused at `{rung.get('name')}` ({str(rung.get('detail') or '')[:160]}); the "
+           f"loop resumed session {sid} with the report (resume {n} of {_resume_cap(cfg)}, "
+           f"queue row {qid})")
+    rec = {"event": "round_resumed", "round_id": rid, "item_id": int(item_id),
+           "session_id": sid, "head": head, "rung": rung.get("name"), "queue_id": qid,
+           "resume_n": n, "reason": why, "verb": "resuming"}
+    S.append_event(rec)
+    B.note_item(int(item_id), f"automod round {rid}: {why}.")
+    logger.info("round %s: %s", rid, why)
+    return rec
+
+
+def _resume_preflight(rid: str, item_id: int, sid: str) -> tuple[str | None, str]:
+    """`(prompt, "")` when the resume should run now, `(None, why)` when it should
+    not. Re-checked at run time: a queued row can sit while the round moves on."""
+    from scripts.automod import review as RV, state as S, worktree as W
+    events = S.read_events(limit=500)
+    mine = [ev for ev in events if ev.get("round_id") == rid]
+    if any(ev.get("event") in ("promoted", "round_aborted", "round_abandoned", "land_failed",
+                               "land_rescued") for ev in mine):
+        return None, "the round was closed or landed meanwhile"
+    if S.is_halted() or S.is_broken() or not S.is_enabled(LIVE_ROOT):
+        return None, "the loop is halted, BROKEN or off"
+    wt = W.worktree_path(rid)
+    if not wt.exists():
+        return None, "the round's worktree is gone"
+    if S.gate_in_progress(rid) or S.land_in_progress(rid):
+        return None, "a gate or landing is running in the round"
+    try:
+        from app.sessions_io import active_sessions_snapshot
+        if sid in {s.get("session_id") for s in active_sessions_snapshot()}:
+            return None, "the session is busy"
+    except Exception as exc:  # noqa: BLE001 — unsure is busy
+        return None, f"session snapshot unavailable: {exc}"
+    try:
+        report = json.loads((S.ROUNDS_DIR / rid / "gate.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "the round's gate report is unreadable"
+    head = W.head(wt) or ""
+    rung = _failed_rung(report)
+    if report.get("ok") is not False or str(report.get("head") or "") != head:
+        return None, "the gate report no longer refuses the worktree's head"
+    marks = _pacing_marks()
+    data = rung.get("data") if isinstance(rung.get("data"), dict) else {}
+    review_note = ""
+    if rung.get("name") == "review":
+        attempt = int(data.get("review_attempt") or 0)
+        review_note = (f"This was review attempt {attempt} of {RV.REVIEW_MAX_PER_ROUND}: address "
+                       f"each finding by name; the next refused commit spends the last one. ")
+    resumes_left = _resume_cap() - _resumes_run(rid, mine) - 1
+    prompt = RESUME_PROMPT.format(
+        round_id=rid, item_id=item_id, rung=rung.get("name") or "?", head8=head[:8],
+        worktree=str(wt), report=_gate_report_summary(report, rung), review_note=review_note,
+        turn_minutes=marks["turn_minutes"], gate_minutes=marks["gate_minutes"],
+        again=(", and brings a refusal back to this session" if resumes_left > 0 else
+               "; a refusal after that goes back to the pool as a re-offer"))
+    return prompt, ""
+
+
+def _record_resume_end(rid: str, item_id: int | None, sid: str, *, ran: bool,
+                       status: str, stop_reason: str | None = None,
+                       num_turns: int | None = None, reason: str = "") -> dict:
+    from scripts.automod import state as S
+    rec = {"event": "round_resume_finished", "round_id": rid, "item_id": item_id,
+           "session_id": sid, "ran": bool(ran), "status": status,
+           "stop_reason": stop_reason, "num_turns": num_turns, "reason": reason[:400]}
+    S.append_event(rec)
+    return rec
+
+
+async def _execute_resume(item: QueueItem) -> dict[str, Any]:
+    """Run one `resume` row: one more turn in the author's session, on the round
+    it left open, with the refused gate's findings. Always writes a
+    `round_resume_finished` row, which hands the round back to the reaper."""
+    from workers.sources._common import DrainActive, TurnTimeout, run_prompt_in_session
+    p = item.payload or {}
+    rid, sid = str(p.get("round_id") or ""), str(p.get("session_id") or "")
+    try:
+        item_id: int | None = int(p.get("item_id"))
+    except (TypeError, ValueError):
+        item_id = None
+    if not rid or not sid or item_id is None:
+        await asyncio.to_thread(_record_resume_end, rid, item_id, sid, ran=False,
+                                status="skipped", reason="malformed resume row")
+        return {"status": "skipped", "summary": "malformed resume row"}
+    started = time.time()
+    prompt, why = await asyncio.to_thread(_resume_preflight, rid, item_id, sid)
+    if prompt is None:
+        await asyncio.to_thread(_record_resume_end, rid, item_id, sid, ran=False,
+                                status="skipped", reason=why)
+        await _reap_at_turn_end(None)
+        return {"status": "skipped", "round_id": rid, "summary": f"resume of {rid}: {why}"}
+    budget = int(p.get("max_turns") or DEFAULT_MAX_TURNS)
+    logger.info("resuming round %s in session %s for #%s", rid, sid, item_id)
+    try:
+        run = await run_prompt_in_session(
+            prompt, title=f"autocode #{item_id}: resume {rid}", source=NAME,
+            max_turns=budget, priority=1, session_id=sid,
+            timeout_seconds=_turn_seconds_left(item, started))
+    except DrainActive as exc:
+        await asyncio.to_thread(_record_resume_end, rid, item_id, sid, ran=False,
+                                status="skipped", reason=f"landing in progress: {exc}")
+        return {"status": "skipped", "round_id": rid, "summary": f"landing in progress: {exc}"}
+    except TurnTimeout as exc:
+        await asyncio.shield(asyncio.to_thread(
+            _record_resume_end, rid, item_id, sid, ran=True, status="failed",
+            stop_reason="turn_timeout", reason=str(exc)))
+        if getattr(exc, "cancelled", None) is not False:
+            await _reap_at_turn_end(sid)
+        return {"status": "failed", "round_id": rid, "summary": f"resume of {rid}: {exc}"}
+    except asyncio.CancelledError:
+        await asyncio.shield(asyncio.to_thread(
+            _record_resume_end, rid, item_id, sid, ran=True, status="failed",
+            stop_reason="cancelled", reason="the pool cancelled the resume turn"))
+        raise
+    await asyncio.to_thread(
+        _record_resume_end, rid, item_id, sid, ran=run.get("stop_reason") is not None,
+        status="success", stop_reason=run.get("stop_reason"), num_turns=run.get("num_turns"),
+        reason="; ".join(run.get("errors") or [])[:400])
+    await _reap_at_turn_end(sid)
+    await asyncio.to_thread(_turn_end_passes, item_id, started, None)
+    return {"status": "success", "item_id": item_id, "round_id": rid,
+            "artifact_path": round_artifact(rid), "session_id": sid,
+            "stop_reason": run.get("stop_reason"),
+            "summary": f"#{item_id}: resumed round {rid} ({run.get('stop_reason')})"}
+
+
+def _live_resume_rows(queue: WorkQueue) -> int:
+    """This source's queued, claimed or running `resume` rows."""
+    return sum(1 for state in ("queued", "claimed", "running")
+               for qi in queue.list_items(state=state, source=NAME, limit=50)
+               if str(getattr(qi, "kind", "") or "") == "resume")
+
+
+# ---------------------------------------------------------------------------
+# Landing retries (2026-12-24, the COMMON landing contract)
+# ---------------------------------------------------------------------------
+
+#: Landing attempts one round may have, the first included.
+LAND_ATTEMPT_CAP = 3
+#: How long after an external `land_failed` the retry waits: a fast-forward race
+#: or a busy drain is over in minutes, and the next pass is a minute away anyway.
+LAND_RETRY_AFTER_S = 120.0
+
+
+def _landing_retry_due(rid: str, events: list[dict], now: float | None, *,
+                       enabled: bool = True):
+    """Which landing attempt `_land_if_passed` may start now: `1` for a round
+    nothing has tried to land, `n` for a retry, `LANDING_HELD` for a retry not
+    yet due, None for no landing at all.
+
+    Finding 8 (2026-12-23 review): a passed gate was lost at landing by a
+    `main` that moved again during the under-lock re-gate (`SM_20261222_013910`,
+    `land_failed` with `external_blocker: true`) and the reaper never tried
+    again — any prior `land_failed` blocked a second landing. The landing stream
+    marks fast-forward races, lock and drain timeouts, signals and a dirty
+    worktree external and leaves the branch at the gated head, so: retry while
+    the NEWEST `land_failed` is external, at most `LAND_ATTEMPT_CAP` attempts per
+    round, `LAND_RETRY_AFTER_S` after the failure. A round's own landing failure
+    closes as before, and a `land_rescued` newer than the last failure is a
+    landing already started. Switch: `workers.sources.autocode.land_retry_external`.
+    """
+    mine = [ev for ev in events if ev.get("round_id") == rid]
+    if any(ev.get("event") == "promoted" for ev in mine):
+        return None
+    failed = [ev for ev in mine if ev.get("event") == "land_failed"]
+    rescued = [ev for ev in mine if ev.get("event") == "land_rescued"]
+    if not failed:
+        return None if rescued else 1
+    newest = failed[-1]
+    if not enabled or not newest.get("external_blocker") or len(failed) >= LAND_ATTEMPT_CAP:
+        return None
+    since = float(newest.get("ts") or 0)
+    if any(float(ev.get("ts") or 0) > since for ev in rescued):
+        return None
+    at = time.time() if now is None else float(now)
+    if at - since < LAND_RETRY_AFTER_S:
+        return LANDING_HELD
+    return len(failed) + 1
+
+
+# ---------------------------------------------------------------------------
+# Why a round was abandoned, from the event that last judged it (2026-12-24)
+# ---------------------------------------------------------------------------
+
+def _last_judged(rid: str, events: list[dict]) -> dict | None:
+    """The event that last judged this round: a failed rung, a passing ladder's
+    last rung, or a landing that failed after it — `backlog._last_gate_per_round`'s
+    rule, over the reaper's own window."""
+    last = None
+    for ev in sorted((ev for ev in events if ev.get("round_id") == rid
+                      and ev.get("event") in ("gate", "land_failed")),
+                     key=lambda ev: float(ev.get("ts") or 0)):
+        if ev.get("event") == "land_failed" or not ev.get("ok") or ev.get("rung") == "drill":
+            last = ev
+    return last
+
+
+def _abandon_cause(rid: str, events: list[dict]) -> str:
+    """The abandon reason's second half, built from what last judged the round.
+
+    Finding 9 (2026-12-23 review): the reason was a fixed sentence — "no passed
+    gate, no unreviewed gate, no ungated work" — beside rows that said otherwise
+    (`SM_20261222_013910` read "no passed gate" next to `gate_ok: true`), and the
+    review clause was added for any failed review rung, so 9 of 20 "the review
+    rung sent the round back" rows were a review that never ran."""
+    ev = _last_judged(rid, events)
+    if ev is None:
+        return "no gate ever judged it"
+    detail = str(ev.get("detail") or "")[:200]
+    if ev.get("event") == "land_failed":
+        whose = "outside the round" if ev.get("external_blocker") else "the round's own"
+        return f"its gate passed and its landing failed ({whose}): {detail}"
+    rung = str(ev.get("rung") or "?")
+    if ev.get("ok"):
+        return ("its last gate passed, but the worktree no longer holds the gated commit or a "
+                "landing could not be started")
+    if ev.get("external_blocker"):
+        return (f"its last gate's `{rung}` rung could not run ({detail}) and no re-gate was "
+                f"left or possible")
+    if rung == "review" and ev.get("review_premise_unsound"):
+        return "the review rung judged the premise unsound"
+    if rung == "review":
+        findings = str(ev.get("review_findings") or detail)[:200]
+        return (f"the review rung sent the round back (attempt {ev.get('review_attempt') or '?'}) "
+                f"and the turn ended without abort or re-gate: {findings}")
+    return f"its last gate refused at `{rung}`: {detail}"
+
+
+# ---------------------------------------------------------------------------
+# The late-refusal rule, in minutes (2026-12-24)
+# ---------------------------------------------------------------------------
+
+#: A re-gate after a review refusal re-runs the changed test files and the
+#: review: about half a full gate (`_pacing_marks`'s own assumption).
+REGATE_GATE_FRACTION = 0.5
+
+
+def late_refusal_minutes(slow_minutes: float) -> int:
+    """Minutes a fix-and-re-gate needs after a review refusal: half the slow
+    gate plus the plan margin. Under this, the round cannot see a re-gate through."""
+    return max(GATE_PLAN_MARGIN_MINUTES,
+               round(REGATE_GATE_FRACTION * float(slow_minutes) + GATE_PLAN_MARGIN_MINUTES))
+
+
+def _late_refusal_rule() -> str:
+    """The prompt's late-refusal sentence, keyed on minutes.
+
+    Finding 10 (2026-12-23 review): it said "under 25 iterations left", and
+    iterations never bind — rounds use a median 51 of 250; the wall clock ends
+    them. The threshold is now minutes off the measured slow gate. With the
+    resume arm on (`resume_refused_gates`), a late refusal is committed, gated
+    and the turn ended, since a refusal after the turn now comes back to this
+    session; with it off, it is the abort it always was."""
+    from scripts.automod import backlog as B, state as S
+    try:
+        stats = B.gate_duration_stats(S.LEDGER_PATH)
+    except Exception:  # noqa: BLE001 — a number for a prompt is never the round
+        stats = {"n": 0}
+    slow = stats["p90_s"] / 60.0 if stats.get("n") else float(DEFAULT_GATE_MINUTES)
+    minutes = late_refusal_minutes(slow)
+    if bool(_source_cfg(NAME).get("resume_refused_gates", True)):
+        return (f"A review refusal with under {minutes} minutes of your clock left: commit "
+                f"what answers it, call `automod_gate`, and end the turn — the loop lands a "
+                f"pass and brings a refusal back to this session. Never `land` a refusal.")
+    return (f"A review refusal with under {minutes} minutes of your clock left is an abort: "
+            f"`automod_abort` (branch kept; the re-offer resumes with the findings), never an "
+            f"edit, a re-gate or a `land`.")
+

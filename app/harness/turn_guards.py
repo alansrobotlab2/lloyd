@@ -176,6 +176,9 @@ class TurnGuardState:
     repetition_baseline: int = 0
     fires: list[GuardFire] = field(default_factory=list)
     round_open: bool = False
+    # A gate is running in the open round (`guards.gate_running_after`): the
+    # round-open guard stands down, since a turn may end with its gate in flight.
+    gate_running: bool = False
     todo_write_seen: bool = False
     todo_gate_fired: bool = False
     round_gate_fires: int = 0
@@ -428,16 +431,17 @@ def install_turn_guards(
         bare = name.rsplit("__", 1)[-1]
         is_error = bool(evt.get("is_error", False))
         _note_verification(evt, bare, is_error)
+        content = evt.get("content", "") or ""
+        if not isinstance(content, str):
+            content = str(content)
         if not is_error:
             if bare in _ROUND_OPEN_TOOLS:
                 state.round_open = True
             elif bare in _ROUND_CLOSE_TOOLS:
                 state.round_open = False
+            state.gate_running = _g.gate_running_after(bare, content, state.gate_running)
             if bare == "TodoWrite":
                 state.todo_write_seen = True
-        content = evt.get("content", "") or ""
-        if not isinstance(content, str):
-            content = str(content)
         # A result that returned normally but reports the work did not
         # happen — `Task` → `[stopped: max_turns]` is 300 bytes, is_error
         # False. Once per tool name per turn: the second one says nothing new.
@@ -488,7 +492,7 @@ def install_turn_guards(
                 reason="deterministic: terminal stub-announce stall — forcing continuation",
                 content=_g.stall_rescue_content(
                     unattended=state.unattended, round_open=state.round_open,
-                    source=state.source),
+                    source=state.source, gate_running=state.gate_running),
             )
             return
         if (
@@ -508,7 +512,7 @@ def install_turn_guards(
             return
         if (
             cfg.get("round_open", True) and state.unattended and state.round_open
-            and state.round_gate_due()
+            and not state.gate_running and state.round_gate_due()
         ):
             state.round_gate_fires += 1
             state.tool_calls_at_round_fire = state.tool_calls_seen

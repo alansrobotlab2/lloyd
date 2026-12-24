@@ -316,6 +316,7 @@ def _impl_prompt(**over):
               acceptance="a", clauses="    1. a", spawn_cap=I.SPAWN_CAP,
               max_turns=I.DEFAULT_MAX_TURNS, gate_minutes=16, turn_minutes=59,
               gate_fit="the first `automod_gate` by minute 23.",
+              late_refusal=I._late_refusal_rule(),
               round_label="item9", reoffer="", members="", human_clauses="",
               surface_rules="")
     kw.update(over)

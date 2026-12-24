@@ -1331,7 +1331,8 @@ Three things that cost #1199 and #1204 the night of 2026-09-17, fixed with it:
   pool paused a job in flight is a bounded wait, so `idle_max_wait_s` counts
   only time the pool is EMPTY and the backend still busy (a chat turn, a
   leaked counter); `idle_hard_max_wait_s` (4500, above the longest worker
-  `max_duration_seconds`) bounds the whole wait. Those keys had been in
+  `max_duration_seconds`; 9600 since autocode's cap went to 9000 on
+  2026-12-24, §3.2g.1) bounds the whole wait. Those keys had been in
   config.yaml and read by nothing.
 - **An external landing failure has its own count.** `external` was capped
   on the item's attempts, which #1204's refusals had already used, so a
@@ -1546,6 +1547,37 @@ and #1242 landed two hours after that with nothing left to read #1069 again.
 Scorecard row 9 counts `landings_rescued` and `item_verdicts_refused`. Tests:
 `test_reaper_lands_passed_gates.py`, `test_gate_report_headline.py`,
 `test_outcome_item_verdict.py`, `test_prompt_pacing_and_ordering.py`.
+
+#### 3.2g.1 The turn clock and the gate after the turn (2026-12-24)
+
+The 2026-12-23 review of `autocode` found 43% of rounds landing, and the main
+cause was arithmetic: the turn had 3540 s, and one gate cycle took a median
+33 min and a p90 56, all charged to the turn. Of the week's 53 reaper-abandoned
+rounds with a `finished` row, 44 had a gate in flight when the turn ended and
+50 had their deciding gate event after the `finished` row (a p50 of 79 min and
+a p90 of 107 min from turn start). The last judged event was the round's own
+tests failure in 22, a graded review refusal in 11, a review that could not run
+in 9, a tests-rung `LockHeld` in 5, static in 3, and an external `land_failed`
+in 2. The next round on the item was told only "ran out of clock".
+
+| what | where | rule | switch (undo) |
+|---|---|---|---|
+| the clock | `workers.sources.autocode.max_duration_seconds` 3600 → 9000 | the human edit #5363 owed (fenced from rounds). Sized on the p90 full gate (4196.4 s by 12-22): `(cap-60)/60 ≥ 10 + 1.5·p90 + 5` needs ~120 min; 9000 gives 149. The turn timer (cap − 60), the budget anchors and `_pacing_marks` scale from it; `automod.landing.idle_hard_max_wait_s` 4500 → 9600 so a landing's wait for a sibling turn still outlives it | 3600 and 4500 |
+| the resume arm | `autocode._resume_if_refused`, after the re-gate arm | `gate.json` refuses the clean worktree head, was written after the author's last turn ended, and its failed rung is the diff's own (not an external blocker, an unsound premise or the last review attempt) → a `resume` queue row; `execute` runs it as one more turn in the author's session (`run_prompt_in_session(session_id=…)`) with the findings, and always writes `round_resume_finished` (the round's new turn end). Parked while queued or running (`_resume_in_flight`); at most `resume_max_per_round` (2, fenced in `spec.CONFIG_LOOP_SOURCE_LEAVES`); never when the item would be `spent` anyway. Resumed rounds close on the review grading (`backlog.ungated_rescued_rounds`). 35 of the 53 were this shape | `resume_refused_gates: false` |
+| a turn may end with its gate running | `guards.gate_running_after`, `turn_guards` round-open guard | the rail no longer says "call automod_gate" while one runs; it stands down, and a stall rescue says wait or end the turn | — |
+| a refusal the author never saw is not a spend | `backlog._verdict_unseen` in `implement_outcomes` | a non-review own refusal that arrived after the turn (and any resume) ended is `incomplete`, on the same once-only budget, whether the turn stopped or timed out | — |
+| the re-offer carries the refusal | `backlog._incomplete_carry`, `autocode._reoffer_verdict` | the `incomplete` detail names the rung, detail, new failures, review findings and `from_branch`; the banner says pass `from_branch` and answer that gate first | — |
+| the same commit is not re-gated | `agent_mcp.automod._identical_tests_refusal` | `automod_gate` at a (base, head) the item's rounds were refused at by the tests rung with failures of the commit's own is answered from that report (`identical_regate_answered`); #5328's second round re-paid 4282 s for one node | `answer_identical_tests_refusals: false` |
+| re-gate discipline | `autocode._regate_if_unreviewed` | due only `retry_after_s` after the report (`REGATE_DEFERRED` parks); `operator_hold` and `tests_lock_timeout` spend no `REGATE_CAP` re-gate, back off by doubling, bounded at 8; a tests rung's `tests_lock_timeout`/`suite_infra` is re-gated too. 3 of the week's rounds spent both re-gates under 70 s apart | `regate_unreviewed` |
+| landing retries | `autocode._landing_retry_due` | while the newest `land_failed` is external, up to 3 landing attempts, 120 s apart | `land_retry_external: false` |
+| abandon reasons | `autocode._abandon_cause`, `_review_note` | built from the event that last judged the round; a review that never ran is not "sent the round back" (9 of 20 were) | — |
+| late-refusal rule | `autocode._late_refusal_rule` → `{late_refusal}` | in minutes (half the p90 gate + 5), not "25 iterations"; with the resume arm on, gate and end the turn | follows `resume_refused_gates` |
+| pickup probe | `autocode._red_tree_settled_at_pickup` | a "still red" answer is kept per (item, live HEAD), so a re-offer does not pay it again out of the turn | — |
+| finished report | `agent_mcp.automod._gate_wait` | opens with `running: false` and `finished_s_ago` | — |
+
+Expected, not yet measured live: replayed against the ledger, 51 of the 53
+deciding events fall inside a 9000 s turn, and 35 of the 53 would have been
+resumed rather than abandoned. Tests: `tests/test_automod_ar_*.py`.
 
 ### 3.2h A landing must not starve the rounds beside it (2026-09-19)
 
@@ -4650,7 +4682,8 @@ than the one this prevents.
   `canary_smoke` exercise. The loop's own three sources (`autocode`,
   `autotriage`, `owed-check`) are fenced by leaf, not whole
   (`CONFIG_LOOP_SOURCE_LEAVES`: `enabled`, `max_inflight`, `model`,
-  `max_turns`, `max_duration_seconds`, `apply`): a whole-prefix fence refused
+  `max_turns`, `max_duration_seconds`, `apply`, and since 2026-12-24
+  `resume_max_per_round`): a whole-prefix fence refused
   `workers.sources.autocode.reasoning_bank`, one of the five above, on the
   first try. Bounds over amputation: the
   lock-out the denial was written for is a denied prefix and exactly as

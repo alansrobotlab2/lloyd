@@ -3114,6 +3114,7 @@ def test_the_implement_prompt_names_the_clauses_the_seams_and_the_item_id():
                            max_turns=I.DEFAULT_MAX_TURNS, gate_minutes=16,
                            turn_minutes=59,
                            gate_fit="the first `automod_gate` by minute 23.",
+                           late_refusal=I._late_refusal_rule(),
                            round_label="item9", reoffer="", members="", human_clauses="",
                            surface_rules="")
     assert "    1. a\n    2. b" in text

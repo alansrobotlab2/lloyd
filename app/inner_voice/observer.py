@@ -1610,6 +1610,10 @@ def _round_open(state: ObserverState) -> bool:
     return bool(getattr(state.guards, "round_open", False))
 
 
+def _gate_running(state: ObserverState) -> bool:
+    return bool(getattr(state.guards, "gate_running", False))
+
+
 def _worker_note(state: ObserverState) -> str:
     if not _is_worker_turn(state):
         return ""
@@ -1979,7 +1983,8 @@ def _apply_decision_guards(
         if not (decision.content or "").strip():
             decision.content = (
                 _guards.stall_rescue_content(unattended=True, round_open=_round_open(state),
-                                             source=state.source)
+                                             source=state.source,
+                                             gate_running=_gate_running(state))
                 if _is_worker_turn(state) else _guards.STALL_RESCUE_CONTENT)
         decision.reason = (
             (decision.reason or "")
@@ -2004,7 +2009,7 @@ def _apply_decision_guards(
     ):
         asked = decision.content
         if _round_open(state):
-            decision.content = _guards.UNATTENDED_ROUND_OPEN_CONTENT
+            decision.content = _guards.round_open_content(gate_running=_gate_running(state))
             decision.reason = ((decision.reason or "")
                                + " [worker: a report ask became the round's next step]").strip()
         else:
