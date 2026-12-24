@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, voice, livekit, tts, stt, asr, wakeword, speaker-id, vad, turn-detection]
 type: reference
 status: implemented
-date: 2026-11-24
+date: 2026-12-24
 ---
 
 # Voice
@@ -1188,9 +1188,10 @@ next thing the user says is still heard.
 - **A TTS failure is not heard** (C4). A clause is logged as heard only when
   frames were pushed; the primary TTS gets `first_byte_timeout_s` (3 s) and a
   `chunk_gap_timeout_s` (5 s) between chunks, and a clause that produced no
-  frames is retried once on `livekit.tts.fallback_url` (the vendored `:8090` port;
-  empty since that server was retired 2026-11-10, so such a clause is logged
-  "not heard").
+  frames is retried once on `livekit.tts.fallback_url` when that key is set. It
+  is empty in the current config: its only target, the vendored `:8090` server,
+  was retired on 2026-11-10. Such a clause therefore fails directly to "not
+  heard"; if a fallback is configured again, the same retry runs.
   Before, a hung `:8093` request held the whole reply for the 30 s read
   timeout and was then recorded as said.
 - **A tool turn says what it is doing** (2026-09-24). The turn that prompted
@@ -2224,7 +2225,7 @@ at room start (`lloyd-agent-worker`), backend keys at boot.
 | prewarm debounce (same history) | 20 s wake/speech, 5 s keep-warm | `_PREWARM_DEBOUNCE_S`, `_KEEP_WARM_DEBOUNCE_S` | backend |
 | prebuilt turn setup kept | 30 s | `_SETUP_CACHE_TTL_S` | backend |
 | inject stream keepalive / worker read bound | 15 s / 45 s | `VOICE_STREAM_KEEPALIVE_S` / `_speak_voice_turn` | backend / worker |
-| TTS first byte / gap between chunks | 3 s / 5 s, then one retry on the fallback | `livekit.tts.first_byte_timeout_s`, `.chunk_gap_timeout_s`, `.fallback_url` | worker |
+| TTS first byte / gap between chunks | 3 s / 5 s, then one retry if `fallback_url` is set | `livekit.tts.first_byte_timeout_s`, `.chunk_gap_timeout_s`, `.fallback_url` | worker |
 | tail silence after a reply | 250 ms | `livekit.tts.tail_silence_ms` | worker |
 | no-audio warning | 15 s | `NO_AUDIO_WARN_S` | worker |
 | heard note kept for the next turn | 600 s | `HEARD_NOTE_TTL_S` | backend (`app/voice_tap.py`) |
@@ -2443,14 +2444,21 @@ moved it to `voice/wake.py`), and the Resemblyzer speaker identifier, ported to
 `agent-services/speaker_id.py` and still carrying the legacy anchor-matching
 heuristic. Silero VAD did not survive that move — the segmenter was
 energy-based from then until 2026-09-17, which is what the rework undid. The
-only stale reference left in the tree is a `pkill` line
-for `voice_services.py --port 8094` in
-`agent-services/bin/cleanup-orphans.sh`, and one stale doc:
-`agent-services/docs/voice-mode-integration.md` describes the OpenClaw bridge
-and is history, not reference.
+retired design also left stale references: `agent-services/docs/services.md`
+still lists the old `:8092` and `:8094` services and their `voice_mode.py` /
+`voice_services.py` scripts, and `agent-services/docs/voice-mode-integration.md`
+describes the OpenClaw bridge. The current voice pipeline is the LiveKit worker
+described above; both documents are history, not operating reference.
 
 ## Review log
 
+- 2026-12-24 — **stale**, corrected in place. Verified the configured LiveKit,
+  TTS, VAD, turn-detection, conversation, barge-in and voiceprint values and
+  the cited worker constants against the checkout; `VoiceRoom` still handles
+  only `wake_state` data messages. Corrected the TTS failure path and Timers
+  row to state that fallback retry is conditional on the currently empty
+  `livekit.tts.fallback_url`, and replaced the claim that only one stale voice
+  reference remains with the two stale documentation files actually present.
 - 2026-10-12 — a targeted pass, not a full one: the sections touched today
   ("Barge-in", "Prewarm", the gate's steps 6 and 9, the round trip's step 3,
   the config table, the tests list) were rewritten against the tree as
