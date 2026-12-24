@@ -968,7 +968,8 @@ def test_a_ledger_write_of_40000_bytes_is_allowed_and_one_byte_past_the_bound_na
     is entitled to hold.
 
     After it, the same call answers None, and a write one byte past the derived bound
-    refuses naming that bound — 102,400 since #3015 raised the multiple to 4 — while the
+    refuses naming that bound — 128,000 since #4881 raised the multiple to 5, the bound
+    being `LEDGER_MULTIPLIER` x this fixture's 25,600-byte MEMORY.md — while the
     string 32,768 appears nowhere in that message. Naming the wrong bound is the failure
     that would send a curator to split a live ledger, which `LEDGERS` cannot read back;
     over-bound by exactly one byte is where a wrong number does most damage, because it
@@ -980,11 +981,11 @@ def test_a_ledger_write_of_40000_bytes_is_allowed_and_one_byte_past_the_bound_na
     bound = ceiling.ledger_ceiling("memory-md-ledger")
 
     assert ceiling.memory_write_error(ledger, "x" * 40_000) is None
-    assert bound == 102_400, "the derived bound moved"
+    assert bound == 128_000, "the derived bound moved"
 
     msg = ceiling.memory_write_error(ledger, "x" * (bound + 1))
     assert msg is not None, "a ledger is still bounded, just not at 32,768 B"
-    assert "102,400" in msg, msg
+    assert "128,000" in msg, msg
     assert "32,768" not in msg, f"a ledger refusal must not quote the shared ceiling: {msg}"
     assert "1 B over" in msg, msg
 
@@ -1012,11 +1013,12 @@ def test_an_ordinary_topic_stem_is_still_refused_one_byte_past_32768(memories_ro
 def test_a_ledger_write_inside_its_bound_is_accepted_however_full_the_disk_is(memories_root):
     """Clause 3's measuring half — NOT the shrink escape, and the previous version of
     this docstring claimed it was, which the review of round SM_20261006_015104 named:
-    a 70,000 B write sits inside the derived 76,800 B bound, so it passes with no escape
-    in the tree at all. The case the escape exists for is the node below.
+    a write of `bound - 2_400` bytes (125,600 B under the multiple #4881 raised) sits
+    inside the derived bound, so it passes with no escape in the tree at all. The case
+    the escape exists for is the node below.
 
-    What this node owns is that the guard still measures an over-bound ledger: 110,000
-    bytes on disk, a 100,000 B write accepted, a 110,001 B write refused naming 102,400 —
+    What this node owns is that the guard still measures an over-bound ledger: 135,600
+    bytes on disk, a 125,600 B write accepted, a 135,601 B write refused naming 128,000 —
     so the derived ceiling cannot read as "this file is unbounded now", and the refusal
     cannot name the wrong number. The sizes are the bound's own arithmetic, so the node
     survives a multiplier the way the guard does. The fixture is deliberately an
@@ -1030,10 +1032,10 @@ def test_a_ledger_write_inside_its_bound_is_accepted_however_full_the_disk_is(me
     bound = ceiling.ledger_ceiling("memory-md-ledger")
     ledger.write_text("x" * (bound + 7_600), encoding="utf-8")
 
-    assert bound == 102_400, "the derived bound moved"
+    assert bound == 128_000, "the derived bound moved"
     assert ceiling.memory_write_error(ledger, "x" * (bound - 2_400)) is None
     msg = ceiling.memory_write_error(ledger, "x" * (bound + 7_601))
-    assert msg is not None and "102,400" in msg, msg
+    assert msg is not None and "128,000" in msg, msg
     assert "32,768" not in msg, f"a ledger refusal must not quote the shared ceiling: {msg}"
 
 
@@ -1045,17 +1047,17 @@ def test_an_over_bound_ledger_uses_the_shrink_escape_over_its_own_bound(memories
     than the bytes already on disk, measured before either bound so one rule covers the
     byte ceiling, the tight limit and the name — so a file over its ceiling can always be
     rewritten shorter. For a ledger the only interesting instance of that is a write that
-    is BOTH over the derived bound AND shorter than the file: 120,000 B on disk, trimmed
-    to 104,000 B — still 1,600 B over its bound, and still the repair the file needs.
+    is BOTH over the derived bound AND shorter than the file: 145,600 B on disk, trimmed
+    to 129,600 B — still 1,600 B over its bound, and still the repair the file needs.
     Without the escape that write is refused, and an over-bound ledger could only ever be
     repaired by a rewrite that lands under the bound in a single cut: the freeze #2173
     exists to prevent, moved from the shared ceiling onto the derived one.
 
-    Four calls say where the rule stops. 104,000 and 110,000 both accepted — every strictly
+    Four calls say where the rule stops. 129,600 and 135,600 both accepted — every strictly
     smaller write is, so a curator may trim in stages and stop above the bound without the
-    guard blocking the next cut. 120,000, equal to the bytes on disk and therefore not
-    smaller than them, refused naming 102,400 and not 32,768: the escape ends at strictly
-    smaller, and a same-size rewrite keeps the overrun exactly as over as it was. 120,001
+    guard blocking the next cut. 145,600, equal to the bytes on disk and therefore not
+    smaller than them, refused naming 128,000 and not 32,768: the escape ends at strictly
+    smaller, and a same-size rewrite keeps the overrun exactly as over as it was. 145,601
     refused the same way — a growth is measured against the derived bound, which is also
     the half proving the two acceptances above were the escape firing and not a guard that
     stopped measuring.
@@ -1067,7 +1069,7 @@ def test_an_over_bound_ledger_uses_the_shrink_escape_over_its_own_bound(memories
     disk = bound + 17_600
     ledger.write_text("x" * disk, encoding="utf-8")
 
-    assert bound == 102_400, "the derived bound moved, and the sizing below with it"
+    assert bound == 128_000, "the derived bound moved, and the sizing below with it"
     trim = bound + 1_600
     assert trim > bound, (
         f"the write under test must be OVER the bound ({bound}) or this node is the one "
@@ -1080,9 +1082,77 @@ def test_an_over_bound_ledger_uses_the_shrink_escape_over_its_own_bound(memories
 
     for not_smaller in (disk, disk + 1):
         msg = ceiling.memory_write_error(ledger, "x" * not_smaller)
-        assert msg is not None and "102,400" in msg, (not_smaller, msg)
+        assert msg is not None and "128,000" in msg, (not_smaller, msg)
         assert "32,768" not in msg, (
             f"a ledger refusal must not quote the shared ceiling: {msg}")
+
+
+def test_the_raised_multiplier_moves_the_ledger_bound_and_not_the_audited_file_ceiling():
+    """#4881 clause 1: the knob is the multiplier, and the multiplier only.
+
+    Measured for this round, `scripts/memory/memory_ledger.py status` printed
+    `memory-md-ledger: 100939 B against its former bound, headroom 1461, 112 rows, RETIRE ROWS`
+    with `without a row: 0` — the audit complete while the prospective whole-file guard
+    refused ordinary rows. `memory_ledger.py retire --dry-run` archived 0 rows
+    (`MEMORY.md: 0 row(s) would archive, 112 kept (line still loaded)`), which is #1996's
+    design: the only shrink route is exhausted by construction, so the bound was the thing
+    to move, not the content. The multiple goes 4 -> 5 and the bound answers 128,000.
+
+    What must NOT move with it is the audited file's own budget, because that is the
+    prompt byte bill: `memory_ceiling('MEMORY.md')` stays 25,600 and its tight limit
+    stays 20,480 (MEMORY.md measured 20,448 B at filing — 32 B of slack, which #2212's
+    ruling says is the point rather than an accident). A round that relieved the ledger by
+    raising MEMORY.md's ceiling would pay for a bookkeeping file in every turn's prompt;
+    the last two asserts are what makes that impossible to do quietly.
+    """
+    assert ceiling.LEDGER_MULTIPLIER == 5, (
+        "#4881 raised the multiple 4 -> 5; a sixth needs its own ruling, not an edit here")
+    assert ceiling.ledger_ceiling("memory-md-ledger") == 128_000
+    assert ps.memory_ceiling("MEMORY.md") == 25_600, (
+        "the ledger's bound moved; the audited file's ceiling is the prompt bill and "
+        "#2212 fixed it on purpose")
+    assert ceiling.tight_limit("MEMORY.md") == 20_480, (
+        f"the index tight budget is the other half of that ruling: {ceiling.tight_limit('MEMORY.md')}")
+
+
+def test_the_room_the_raise_buys_admits_a_real_row_and_one_byte_past_it_still_refuses():
+    """#4881 clause 2: the wall that refused every row write is gone; the bound is not.
+
+    `topic_size_error` measures the PROSPECTIVE whole file, not the delta. Measured for
+    this round, the live 100,939 B ledger had 1,461 B against its former bound; adding one
+    1,086 B history-bearing row would have crossed it. Both writers the nightly needs —
+    §2's <=10 backfill rows and its `checked:` re-stamps — therefore had to pass after the
+    raise rather than merely fit a smaller mean row.
+
+    27,061 B of new room admits that write and refuses the byte past the new bound, and
+    the refusal keeps every word that made the old one actionable: it names 128,000,
+    spells the derivation as `5 x MEMORY.md's 25,600-byte ceiling`, counts the overrun, and
+    still says DO NOT SPLIT — because a second ledger file is a worse failure than the
+    refusal (`status` cannot see a row in a file it does not read, #2838's second failure).
+    The retired bound appearing anywhere in the message would mean two still enforce.
+
+    Called on text only: no file is written, no vault is touched — the same predicate
+    `memory_add` consults before it commits.
+    """
+    live_bytes, row = 100_939, 1_086      # measured live size + a history-bearing row
+    bound = ceiling.ledger_ceiling("memory-md-ledger")
+    assert bound == 128_000, bound
+
+    assert ceiling.topic_size_error("topics/memory-md-ledger", "x" * (live_bytes + row)) is None, (
+        f"a ledger at its filing size plus one real row must be writable again; the room "
+        f"the raise bought is {bound - live_bytes} B")
+
+    msg = ceiling.topic_size_error("topics/memory-md-ledger", "x" * (bound + 1))
+    assert msg is not None, "the bound did not move, it vanished"
+    assert "128,000" in msg and "5 x MEMORY.md's 25,600-byte ceiling" in msg, msg
+    assert "1 B over" in msg, msg
+    assert "Do not split a live ledger" in msg, msg
+    # The character-class spelling is the file's own idiom for this exact problem
+    # (`test_memory_ledger_bound.py`'s `RETIRED_LEDGER_CAPS`): the refusal of a figure
+    # must not itself contain that figure, or the grep that finds a retired bound finds
+    # this line too and the ban cannot be stated.
+    assert not re.search(r"102[,_ ]?400", msg), (
+        f"a retired bound is still being quoted: {msg}")
 
 
 # ── #2838: a no-room index refusal must not order an index line ───────────────

@@ -10,8 +10,8 @@ loaded-memory lines into SOUL.md/USER.md"*), rewrote `lloyd/MEMORY.md` and
 in one commit, and `scripts/memory/memory_ledger.py retire` — the ledger's only
 deleter, because rows arrive on every knowledge write and nothing else removes them —
 answers that file with `refused, 7 orphan row(s) undispositioned (#2415)`. The ledger
-was at 86,023 B against the derived 102,400 B bound (`app/memory_ceiling.py:494`
-`LEDGER_MULTIPLIER = 4` times `memory_ceiling("MEMORY.md")`) when this item was
+was at 86,023 B against the derived bound of 4 x MEMORY.md's ceiling then in force
+(`app/memory_ceiling.py`, four times `memory_ceiling("MEMORY.md")`) when this item was
 triaged, so the growth bound is now a bound with no deleter behind it.
 
 Why a call site rather than more prose. `memory_ledger.py status` prints the orphan

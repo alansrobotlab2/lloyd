@@ -1033,12 +1033,13 @@ def test_the_three_status_readers_still_work_when_the_ratio_marker_fires(tmp_pat
     text = (_ledger_front("MEMORY.md") + _row(ANCHOR_ORIG)
             + "".join(_row(f"[project] (2026-01-01) **filler row {i}**")
                       for i in range(89)))
+    size = bound - rung + 1
     pad = "prose that is not a row, spending bytes: " + "z" * 80
-    while len((text + pad + "\n").encode()) < 92_913:
+    while len((text + pad + "\n").encode()) < size:
         text += pad + "\n"
-    text += (pad + "\n")[:92_913 - len(text.encode())]
+    text += (pad + "\n")[:size - len(text.encode())]
     ledger.write_bytes(text.encode())
-    assert len(ledger.read_bytes()) == 92_913, len(ledger.read_bytes())
+    assert len(ledger.read_bytes()) == size, len(ledger.read_bytes())
 
     led = [e for e in ml.status(root)[ml.LEDGERS_KEY]
            if e["ledger"] == "memory-md-ledger"][0]

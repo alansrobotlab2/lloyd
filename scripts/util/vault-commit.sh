@@ -943,8 +943,9 @@ fi
 # the row is the record, the line is the hook that reaches it. Dream #47's fold (vault
 # `085f714b`, 2026-10-29) deduped seven loaded lines, named NEITHER ledger in its
 # `--stat`, and stranded seven rows; `memory_ledger.py retire`, the ledger's only
-# deleter, has refused that whole file ever since, against a ledger at 86,023 B of its
-# derived 102,400 B bound.
+# deleter, has refused that whole file ever since, against a ledger at 86,023 B of the
+# derived bound then in force (the multiple has moved twice since; #4881 is the
+# current one, and `app/memory_ceiling.LEDGER_MULTIPLIER` is the number of record).
 #
 # HARD-REFUSED, unlike every other rung in this file, and the difference is a stray
 # file versus a stranded row. `git reset -q --` is the right repair for a WAL because a

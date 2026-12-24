@@ -470,20 +470,20 @@ def topic_slug_error(stem: str) -> str:
 
 #: How many times the audited file's own ceiling a live ledger may reach.
 #:
-#: Four now, and the reason it is a multiple at all is unchanged: the ledger's cost
+#: Five now, and the reason it is a multiple at all is unchanged: the ledger's cost
 #: and the loaded file's cost are different quantities. A loaded line costs prompt
 #: bytes on every turn; a ledger row is never rendered into a prompt at all —
 #: `app/prompt_surface.py` composes the two loaded files and nothing under
 #: `memory/topics/` — so its own size limit is bookkeeping, not context, and tying it
 #: to the topic ceiling measured the wrong thing. The multiplier is a fixed multiple,
-#: not a derivation: 4 x MEMORY.md's ceiling holds ~120 rows at the live 847.5 B mean
+#: not a derivation: 5 x MEMORY.md's ceiling holds ~151 rows at the live 847.5 B mean
 #: row (89 rows measured 2026-10-19), which is the coverage `status` reports as
 #: complete; 3 x held ~90 of them, and the ledger reached that wall rather than the
 #: ~113 the stale 672 B mean row had predicted, because every re-check appends a
 #: `— earlier: <previous stamp>` history to its row (rows carrying history mean
 #: 1,086 B against 793 B for rows that have none).
 #:
-#: WHY 4 AND NOT A NEW POLICY. #2212's owed-check ruling of 2026-10-09 held that the
+#: WHY 4 THEN AND WHY 5 NOW. #2212's owed-check ruling of 2026-10-09 held that the
 #: multiplier stays at 3 and MEMORY.md's index budget does not move, because lowering
 #: the audited file's ceiling to force a pairing would shrink loaded memory, the thing
 #: this guard protects. That ruling is not being revisited — it shipped its own re-open
@@ -503,9 +503,9 @@ def topic_slug_error(stem: str) -> str:
 #:
 #: Both means re-derive live under `~/obsidian/` with `wc -c lloyd/MEMORY.md`, and over
 #: `lloyd/memory/memory-md-ledger.md`:
-#: `awk '/^- \[/ {n++; s += length($0)+1} END {print n, s/n}'`.
+#: `awk '/^- \[/ {n++; s += length($0)+1} END {print n, s/n}'`. #4881 2026-12-23: 100,939 B against the former 4 x bound, 1,461 B headroom, 112 rows, retire --dry-run archiving 0, ~522 B/day growth (81,994 B on 2026-10-27, 96,816 B on 2026-11-25); five buys 27,061 B (~52 days); pre-authorized pair that re-opens the knob: memory-md-ledger over 120,000 B while MEMORY.md is under 24,000 B -> 6.
 #: The input that, if missing, restores 32,768 B is `memory_ceiling(loaded_file)`.
-LEDGER_MULTIPLIER = 4
+LEDGER_MULTIPLIER = 5
 
 #: ledger-topic stem -> the loaded file whose ceiling it is bounded by. Declared
 #: here, not read from `scripts/memory/memory_ledger.py`, because that module already

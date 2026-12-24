@@ -9,11 +9,13 @@ shared 32,768 B topic ceiling holds ~48 rows — coverage would stop at little o
 half the file, mid-audit, on a night that did nothing wrong.
 
 So the guard derives a ledger's bound: `LEDGER_MULTIPLIER` x
-`prompt_surface.memory_ceiling()` of the audited file, which is 102,400 B for
-`memory-md-ledger` (4 x 25,600) and 65,536 B for `user-md-ledger` (4 x 16,384). The
+`prompt_surface.memory_ceiling()` of the audited file, which is 128,000 B for
+`memory-md-ledger` (5 x 25,600) and 81,920 B for `user-md-ledger` (5 x 16,384). The
 multiple was 3 until #3015 fired #2212's own re-open trigger on 2026-10-19 (the ledger
-at 75,863 B of its then-76,800 B bound, `MEMORY.md` under 24,000 B), so the literals
-below are the fired trigger's numbers, not a fresh policy. A node that needs a size
+at 75,863 B of its then-76,800 B bound, `MEMORY.md` under 24,000 B) and 4 until #4881
+fired the same trigger on 2026-12-23 (the ledger at 100,939 B of its former 4 x bound,
+1,461 B of headroom), so the literals
+below are a fired trigger's numbers, not a fresh policy. A node that needs a size
 relative to the bound derives it from `ledger_ceiling()`; only the nodes that OWN the
 figure — the arithmetic node, the multiplier-block node and the clause-2 boundary node —
 write it as a literal, so a bump has three places to move and not a dozen. Every other
@@ -130,32 +132,33 @@ ORDINARY = "voice-loop"
 
 # ── clause 4: the bound is derived, and it does not spread ────────────────────
 
-def test_the_ledger_bound_is_four_times_the_ceiling_of_the_file_it_audits():
+def test_the_authorized_multiplier_is_five_and_both_ledger_bounds_are_its_products():
     """Clause 1 of #3015, and clause 4 of #2212 unchanged in kind: the number is
     arithmetic over the audited file's own ceiling, so the two stay together if
     `prompt_surface` ever moves a ceiling — and neither number is a literal someone
     has to remember to update.
 
-    `memory-md-ledger` audits MEMORY.md (25,600 B) -> 102,400 B; `user-md-ledger`
-    audits USER.md (16,384 B) -> 65,536 B. Both literals moved with
-    `LEDGER_MULTIPLIER` when #3015 raised it from 3 to 4, and the second one moved
-    with it whether anyone wanted it to or not — which is the property this node
-    exists to pin: one constant, two bounds, no second number to forget.
+    `memory-md-ledger` audits MEMORY.md (25,600 B) -> 128,000 B; `user-md-ledger`
+    audits USER.md (16,384 B) -> 81,920 B. Both literals moved with
+    `LEDGER_MULTIPLIER` when #3015 raised it from 3 to 4 and again when #4881 raised it
+    from 4 to 5, and the second one moved whether anyone wanted it to or not — which is
+    the property this node exists to pin: one constant, two bounds, no second number to
+    forget.
 
-    The slack each bound leaves is what the bump bought: 102,400 B against the live
-    75,863 B ledger is 26,537 B, ~12 nights at the +2,235 B a 10-stamp curation pass
-    measured on 2026-10-19; over the 847.5 B mean row across its 89 rows that bound
-    holds ~120 rows. `user-md-ledger` sits at 33,991 B of 65,536 B, ~132 rows at its
-    own ~496 B mean against 53 loaded lines, so USER.md was never near a wall.
+    The slack each bound leaves is what the #4881 bump bought: 128,000 B against the
+    102,360 B ledger measured on 2026-12-05 is 25,640 B, ~49 days at the ~522 B/day that
+    the file's own git history measures (81,994 B on 2026-10-27, 96,816 B on 2026-11-25).
+    Over the 847.5 B mean row that bound holds ~151 rows, against the ~120 the 4 x bound
+    held. `user-md-ledger` audits USER.md and has never been the one near a wall.
     """
     assert ps.memory_ceiling("MEMORY.md") == 25_600
     assert ps.memory_ceiling("USER.md") == 16_384
-    assert ceiling.LEDGER_MULTIPLIER == 4, (
-        "the two literals below are 4 x, and #2212's trigger authorizes exactly 4 — a "
-        "fifth would need its own ruling, not an edit here")
+    assert ceiling.LEDGER_MULTIPLIER == 5, (
+        "the two literals below are 5 x, and #4881's ruling authorizes exactly 5 — a "
+        "sixth would need its own ruling, not an edit here")
 
-    assert ceiling.ledger_ceiling("memory-md-ledger") == 102_400
-    assert ceiling.ledger_ceiling("user-md-ledger") == 65_536
+    assert ceiling.ledger_ceiling("memory-md-ledger") == 128_000
+    assert ceiling.ledger_ceiling("user-md-ledger") == 81_920
     for stem, audited in ceiling.MEMORY_LEDGERS.items():
         assert ceiling.ledger_ceiling(stem) == ceiling.LEDGER_MULTIPLIER * ps.memory_ceiling(audited)
         assert ceiling.topic_ceiling(f"{ceiling.TOPIC_PREFIX}{stem}") == ceiling.ledger_ceiling(stem)
@@ -166,7 +169,7 @@ def test_the_raised_bound_refuses_one_byte_past_it_and_admits_that_byte(tmp_path
 
     The nightly this item exists for is a write of a few hundred bytes into a ledger
     that had 937 B of slack, so what matters is not that the bound is bigger but that
-    the SAME call decides differently across it: 102,400 B is accepted and 102,401 B is
+    the SAME call decides differently across it: 128,000 B is accepted and 128,001 B is
     refused. Both are asked of `memory_write_error` as `memory_add` asks it — a
     prospective write over a file that does not exist yet, which is the state a first
     row arrives in — so the pair cannot be satisfied by a guard that only measures
@@ -176,21 +179,21 @@ def test_the_raised_bound_refuses_one_byte_past_it_and_admits_that_byte(tmp_path
     of this node is an unreached branch.
 
     The refusal text is graded in the same breath because it is the surface a curator
-    acts on, and #3015 moved the number it quotes. It must name 102,400, must spell the
-    derivation (`4 x MEMORY.md's 25,600-byte ceiling`) so a reader can see which
+    acts on, and #4881 moved the number it quotes. It must name 128,000, must spell the
+    derivation (`5 x MEMORY.md's 25,600-byte ceiling`) so a reader can see which
     constant to argue with, and must still say DO NOT SPLIT: `LEDGERS` in
     `scripts/memory/memory_ledger.py` reads one file per loaded file, so a second live
     ledger is rows `status` cannot see, which is a worse failure than the refusal.
 
     The two sizes come from `ledger_ceiling()` rather than from arithmetic on a literal,
-    so this node stays a boundary check across any future bump; the literal 102,400
+    so this node stays a boundary check across any future bump; the literal 128,000
     below is only ever the string the message has to carry.
     """
     root = tmp_path / "lloyd"
     (root / "memory").mkdir(parents=True)
     monkeypatch.setattr(ceiling, "MEMORIES_DIR", root)
     bound = ceiling.ledger_ceiling("memory-md-ledger")
-    assert bound == 102_400, "clause 1 owns this figure; the boundary is meaningless without it"
+    assert bound == 128_000, "clause 1 owns this figure; the boundary is meaningless without it"
     ledger = root / "memory" / "memory-md-ledger.md"
 
     assert ceiling.memory_write_error(ledger, "x" * bound) is None, (
@@ -198,10 +201,10 @@ def test_the_raised_bound_refuses_one_byte_past_it_and_admits_that_byte(tmp_path
         "inside its ceiling is not the run this item is about")
     msg = ceiling.memory_write_error(ledger, "x" * (bound + 1))
     assert msg is not None, (
-        f"102,401 B into a ledger whose bound is {bound} B was ACCEPTED, so the bound "
+        f"128,001 B into a ledger whose bound is {bound} B was ACCEPTED, so the bound "
         "did not move and tomorrow's curation pass will be refused or not at random")
-    assert "102,400" in msg, f"the refusal must name the bound it measured against: {msg}"
-    assert "4 x MEMORY.md's 25,600-byte ceiling" in msg, (
+    assert "128,000" in msg, f"the refusal must name the bound it measured against: {msg}"
+    assert "5 x MEMORY.md's 25,600-byte ceiling" in msg, (
         f"a refusal that names a number without its derivation leaves a curator with "
         f"nothing to argue with and no way to see it is derived: {msg}")
     assert "Do not split a live ledger" in msg, (
@@ -1050,7 +1053,7 @@ AT_CEILING_TEMPLATE = re.compile(r"at ceiling \([^/)]*/([^)]*)\)")
 
 #: A byte figure written into that denominator: 4+ digits, comma or no comma. Deliberately
 #: looser than the two retired literals, because the defect is a cap REMEMBERED into a
-#: template, not the particular number — the next multiplier bump makes `102,400` in a
+#: template, not the particular number — the next multiplier bump makes `128,000` in a
 #: template just as stale as `76,800` became six days after #3015.
 BARE_BYTE_FIGURE = re.compile(r"\d[\d,]{3,}")
 
@@ -1074,7 +1077,8 @@ def test_the_completion_note_templates_quote_the_guard_rather_than_a_remembered_
     `(<bytes> / 76800 B)` are the only route by which a cap reaches a completion note, and
     both hardcoded the figure #3015 retired on 2026-10-19. The harm is dated, not
     hypothetical: `memory-md-ledger` measured 75,906 B on 2026-10-25 — 894 B short of the
-    RETIRED 76,800 and 26,494 B short of the 102,400 the guard enforces — so the next pass
+    RETIRED 76,800 and 26,494 B short of the 4 x 25,600 B bound the guard enforced then
+    (128,000 B since #4881) — so the next pass
     that fills that gap files `at ceiling` against a number nobody checks it against,
     while 26 KB of room stands open. That is #3015's own false-at-ceiling class, reproduced
     one level down: prose corrected in #2212 and a template left quoting the old product.
@@ -1367,7 +1371,7 @@ def test_the_vault_write_lane_measures_a_ledger_against_the_derived_bound(tmp_pa
     ungated lane. The two calls differ only in byte count, so the pair attributes the
     difference in outcome to the bound and not to the content: at 40,000 B the ceiling
     does not refuse at all, and one byte past `ledger_ceiling()` it refuses, naming the
-    derived bound — which is 102,400 B since #3015 fired #2212's trigger, so a lane still
+    derived bound — which is 128,000 B since #4881 raised the multiple, so a lane still
     refusing at 76,800 B would be this node's failure.
 
     Both `VAULT` and `MEMORIES_DIR` are redirected together because the guard decides
@@ -1394,7 +1398,7 @@ def test_the_vault_write_lane_measures_a_ledger_against_the_derived_bound(tmp_pa
     over = ceiling.ledger_ceiling("memory-md-ledger") + 1
     big = V._vault_write({"path": rel, "content": pad + "x" * over})
     err = str(big.get("error", ""))
-    assert "102,400" in err, f"a ledger over its bound must name the bound: {big}"
+    assert "128,000" in err, f"a ledger over its bound must name the bound: {big}"
     assert "32,768" not in err, err
     assert written.stat().st_size == accepted, (
         "a refused write must enter the vault nowhere; the guard returns before the "
@@ -1597,9 +1601,9 @@ def test_the_archived_gate_report_still_says_the_round_refused_on_skips_not_revi
 RETIRED_MULTIPLIER_CLAIMS = ("not decided here", "tightening call")
 
 #: The line the block is the header of — and the string clause 5 requires to still hit.
-#: #3015 raised it to 4 on #2212's trigger; this is the constant's ONLY spelling in the
+#: #3015 raised it to 4 and #4881 to 5, each on its trigger; this is the constant's
 #: repo, which is what makes the grep below a positive control rather than a tautology.
-MULTIPLIER_DECL = "LEDGER_MULTIPLIER = 4"
+MULTIPLIER_DECL = "LEDGER_MULTIPLIER = 5"
 
 #: The sentence that carried the retired claim, quoted from `app/memory_ceiling.py` at
 #: `ff3e5a89`. It exists here only as the positive control below: the ban is a 0-hit, and a
@@ -1829,7 +1833,7 @@ def test_the_multiplier_block_states_the_ruling_the_trigger_and_the_commands():
     MEMORY.md's index budget does not move`, with the reason the ruling gave (`lowering the
     audited file's ceiling ... would shrink loaded memory, the thing this guard protects`).
     A block that merely dropped the old sentence would pass a bare absence check while
-    leaving `LEDGER_MULTIPLIER = 4` unjustified — the same defect, one sentence shorter.
+    leaving the declaration of 4 unjustified — the same defect, one sentence shorter.
     After #3015 that ruling's own words sit inside the block under "held that", because the
     block's first job is still to say why a multiple is a multiple; what #3015 adds is that
     the ruling's trigger then fired, which is the assert group below it.
@@ -1852,8 +1856,8 @@ def test_the_multiplier_block_states_the_ruling_the_trigger_and_the_commands():
     the block, or edit the block to say 4 while the constant stays 3, and this is the node
     that notices the two have parted company. Where the behaviour literals moved is pinned
     by its own node:
-    `test_the_ledger_bound_is_four_times_the_ceiling_of_the_file_it_audits` now reads
-    102,400 B and 65,536 B, and `test_the_input_that_restores_32768_is_the_audited_file_ceiling`
+    `test_the_ledger_bound_is_the_multiple_times_the_ceiling_of_the_file_it_audits` now
+    reads 128,000 B and 81,920 B, and `test_the_input_that_restores_32768_is_the_audited_file_ceiling`
     is the node that still pins the fallback under the shared topic ceiling, unchanged.
     """
     block, flat = _multiplier_block()
@@ -1882,11 +1886,11 @@ def test_the_multiplier_block_states_the_ruling_the_trigger_and_the_commands():
     assert "s += length($0)+1" in flat and "END {print n, s/n}" in flat, flat
     assert "lloyd/memory/memory-md-ledger.md" in flat, flat
 
-    assert ceiling.LEDGER_MULTIPLIER == 4, (
-        "the block records the trigger firing and authorizing 4; the constant says "
-        "otherwise, and one of the two is a claim nobody checked")
-    assert ceiling.ledger_ceiling("memory-md-ledger") == 102_400
-    assert ceiling.ledger_ceiling("user-md-ledger") == 65_536
+    assert ceiling.LEDGER_MULTIPLIER == 5, (
+        "the block records #4881 authorizing 5; the constant says otherwise, and one of "
+        "the two is a claim nobody checked")
+    assert ceiling.ledger_ceiling("memory-md-ledger") == 128_000
+    assert ceiling.ledger_ceiling("user-md-ledger") == 81_920
 
 
 # ── #3729 clause 5: one owner for the anchor rule, shared by both readers ─────
@@ -1980,3 +1984,117 @@ def test_the_shared_module_imports_nothing_from_either_reader():
         f"`memory_ledger` -> `app.memory_ceiling` -> back, which fails at import time and "
         f"would surface as every vault landing unable to import its own rung")
     assert "def representable" in src
+
+
+#: ---------------------------------------------------------------------------
+#: #4881 — A RAISE MOVES EVERY FIGURE IT DERIVED, AND THE JUSTIFICATION CARRIES
+#: THE MEASUREMENT THAT FORCED IT.
+#:
+#: #3015 left the bound it retired in prose and in this file's own literals, and the
+#: literals were the dangerous half: a number in a test is not a comment, it is what the
+#: suite asserts, so a stale one is a passing witness for a bound nothing enforces. This
+#: section turns that hunt into a check (clause 3) and puts the raise's measurement in the
+#: block a curator reads before raising again (clause 4).
+#: ---------------------------------------------------------------------------
+
+#: Every spelling of the bound the RETIRED multiple derived, in one character class for
+#: the same reason `RETIRED_LEDGER_CAPS` is a class: a ban written as a literal cannot
+#: state itself, because the ban's own line then contains the figure it bans.
+RETIRED_MULTIPLIER_BOUND = re.compile(r"102[,_ ]?400")
+
+#: The assertion form of the same retired figure: a test that pins the multiple rather
+#: than its product pins the policy that was superseded on 2026-12-05.
+RETIRED_MULTIPLIER_DECL = re.compile(r"LEDGER_MULTIPLIER ==? 4")
+
+
+def _git_grep_paths(pattern: re.Pattern) -> list[str]:
+    """Tracked files whose text `pattern` matches, as repo-relative paths.
+
+    `git grep` over tracked files, not a walk of the working tree: the failure this
+    measures lives in committed tests, an untracked scratch file would flatter the result,
+    and a check that reads files the next reader cannot see is not a check.
+    """
+    out = subprocess.run(
+        ["git", "grep", "-l", "-E", pattern.pattern, "--", "*.py", "*.sh"],
+        cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert out.returncode in (0, 1), out.stderr  # 1 is "no matches", a real answer here
+    return sorted(out.stdout.split())
+
+
+def test_no_tracked_file_still_pins_the_bound_the_raise_retired():
+    """Clause 3 — the retired bound left no pin anywhere in the tracked tree.
+
+    `LEDGER_MULTIPLIER = 5` makes 128,000 the bound and its 4 x product a retired figure,
+    so any tracked file still matching `102[,_ ]?400` in any of its three spellings, or
+    asserting the retired multiple itself, is a suite that has agreed with itself about two
+    different bounds. The scan is tree-wide over `.py` and `.sh` because #3015's own miss
+    was in prose outside the file that raised the constant, and the vault-commit rung's
+    ledger warning is `.sh`: the raise has to reach every file that quotes what it derived.
+
+    Two controls, because an absence from a grep is only evidence if the grep works. The
+    live-side control runs the same tool against the CURRENT declaration and must find it
+    in `app/memory_ceiling.py`, so a clean result cannot be a broken pattern. The
+    retired-side control feeds a synthetic tracked-tree spelling through the SAME pattern,
+    so the class is proven to match before the tree is asserted clean.
+    """
+    retired_spelling = "102" + "_400"
+    assert RETIRED_MULTIPLIER_BOUND.search("retired control: " + retired_spelling), (
+        "the retired-side control did not match its own synthetic spelling")
+    declaration_spelling = "LEDGER_MULTIPLIER " + "=" + " " + "4"
+    assert RETIRED_MULTIPLIER_DECL.search("retired control: " + declaration_spelling), (
+        "the declaration control did not match its own synthetic spelling")
+    assert _git_grep_paths(RETIRED_MULTIPLIER_BOUND) == [], (
+        "the retired bound is still written down somewhere in the tracked tree, in a "
+        "spelling a reader could take for the live bound. It survives only as a "
+        "character CLASS inside the two bans that refuse it, which is the point of "
+        "writing the ban that way")
+    assert _git_grep_paths(RETIRED_MULTIPLIER_DECL) == [], (
+        "#4881 raised the multiple to 5; an `== 4` or `= 4` assertion left behind means "
+        "two tests in this tree disagree about the bound")
+    assert _git_grep_paths(re.compile(r"^LEDGER_MULTIPLIER = 5$")) == [
+        "app/memory_ceiling.py"
+    ], ("the live-side control: `git grep` must still find the CURRENT declaration, or "
+        "the two absences above would only prove the pattern is broken")
+
+
+def test_the_multiplier_block_carries_the_measurement_that_moved_it_to_five():
+    """Clause 4 — the `#:` block states 5, the state that forced it, and the next pair.
+
+    The block used to stop at the previous firing. #2212's ruling makes the bytes the
+    decision, so the bytes that decided THIS one belong beside the number they decided,
+    not only in a closed backlog item a future curator will not have open at 02:00. Each
+    figure below is quoted from the acceptance check, measured 2026-12-23:
+
+      * `memory-md-ledger` at 100,939 B against its former 4 x bound — 1,461 B of
+        headroom across 112 rows, with `without a row: 0` so coverage was complete while
+        the write path was refusing;
+      * `retire --dry-run` archiving 0 rows and keeping 112, which is the escape the
+        filing named, measured empty, and why this needed a raise rather than a curator;
+      * ~522 B/day over the file's git history (81,994 B on 2026-10-27, 96,816 B on
+        2026-11-25) — a raise without its interval is the claim #2212 refused to make,
+        so the block carries 27,061 B and ~52 days;
+      * the pair that re-opens the knob a third time, in bytes (120,000 B over, 24,000 B
+        under, multiple to 6) with the two commands that re-derive both halves.
+
+    And the block must not restate the retired bound as though it were live — the class
+    #3357 caught one raise earlier — so the same character class is refused inside the
+    block, which is the sentence a curator reads.
+    """
+    block, flat = _multiplier_block()
+
+    assert "Five now" in flat, block[:300]
+    assert "5 x MEMORY.md's ceiling" in flat, block[:300]
+    assert "pre-authorized pair that re-opens the knob" in flat, block[:300]
+    for figure in ("100,939 B", "1,461 B headroom", "112 rows", "retire --dry-run",
+                   "archiving 0", "~522 B/day", "81,994 B", "96,816 B",
+                   "2026-10-27", "2026-11-25", "27,061 B", "52 days",
+                   "120,000 B", "24,000 B", "-> 6"):
+        assert figure in flat, f"{figure!r} is not in the block above the constant: {flat[:200]}"
+    for command in ("wc -c lloyd/MEMORY.md", "lloyd/memory/memory-md-ledger.md",
+                    "awk", r"^- \[", "s += length($0)+1", "END {print n, s/n}"):
+        assert command in flat, f"the re-derive command lost {command!r}"
+    assert not RETIRED_MULTIPLIER_BOUND.search(block), (
+        "the justification above the constant quotes the retired bound, so a curator "
+        "reading the reason for 5 reads a retired figure as the live one")
+    for banned in RETIRED_MULTIPLIER_CLAIMS:
+        assert banned not in block, f"{banned!r} restored: {block[:400]!r}"

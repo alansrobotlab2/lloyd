@@ -362,7 +362,8 @@ def test_curate_stays_off_while_the_index_has_room_to_append(tmp_path):
 # measured against. Before it, a ledger was an ordinary topic file and its only
 # bound was the 32,768 B write refusal; since it, `memory-md-ledger` and
 # `user-md-ledger` are measured at `ledger_ceiling()` — `LEDGER_MULTIPLIER` x the
-# ceiling of the file each audits, 102,400 B and 65,536 B since #3015 fired #2212's
+# ceiling of the file each audits — 5 x MEMORY.md's 25,600 B and 5 x USER.md's
+# 16,384 B since #4881 raised the multiple, after #3015's raise to 4 fired #2212's
 # trigger — while every other topic file keeps the shared 32,768 B. The node that pins
 # "never a way to make room" below therefore refuses an oversized write against the
 # `user-md-ledger` bound, and the finding is unchanged:
@@ -467,9 +468,10 @@ def test_retire_is_never_a_way_to_make_room(tmp_path, monkeypatch):
     now. The behaviour this node exists to pin is untouched — a ledger write that
     would cross the file's bound is refused while archivable rows sit in it, and the
     retire step has no flag that could be used to fit a row — but the bound is no
-    longer the shared topic ceiling: `user-md-ledger` is measured at 4 x USER.md's
-    16,384 B = 65,536 B (3 x until #3015, which moved the multiple and this number with
-    it). The shared constant is asserted to stay 32,768 two lines below, which is the
+    longer the shared topic ceiling: `user-md-ledger` is measured at 5 x USER.md's
+    16,384 B = 81,920 B (3 x until #3015 and 4 x until #4881, each of which moved the
+    multiple and this number with it). The shared constant is asserted to stay 32,768 two
+    lines below, which is the
     half neither change must move."""
     import inspect
 
@@ -486,12 +488,12 @@ def test_retire_is_never_a_way_to_make_room(tmp_path, monkeypatch):
     assert ml.status(d)["USER.md"]["orphan_rows"], "the fixture holds an archivable row"
 
     ledger_bound = ceiling.topic_ceiling("topics/user-md-ledger")
-    assert ledger_bound == 65_536, "the derived ledger bound moved"
+    assert ledger_bound == 81_920, "the derived ledger bound moved"
     res = session._memory_add({"file": "topics/user-md-ledger",
                                "entry": "- anchor: " + "y" * (ledger_bound + 1)})
 
     assert res.get("code") == "INVALID_PARAM", res
-    assert "65,536" in res["error"], res
+    assert "81,920" in res["error"], res
     assert "32,768" not in res["error"], res
     assert ledger.read_bytes() == before, "the refused write retired nothing to fit"
     assert not (d / "reviews").exists(), "and archived nothing"
@@ -1085,9 +1087,9 @@ def test_a_row_stamped_2026_11_01_never_heads_stalest_checked_over_one_stamped_2
 # ---------------------------------------------------------------------------
 # #4775 — THE LEDGER'S OWN ROOM IS MEASURED, AND IT WARNED BEFORE THE REFUSAL.
 #
-# `memory-md-ledger.md` sits at 102,305 B against a derived bound of 102,400 B
-# (`LEDGER_MULTIPLIER` 4 x MEMORY.md's 25,600 B, #2212): 95 B of headroom against a
-# mean row of ~1,003 B, so the next row write is refused TODAY. Nothing said so.
+# On 2026-12-05 `memory-md-ledger.md` sat at 102,305 B with 95 B left of its derived bound
+# (`LEDGER_MULTIPLIER` was 4 x MEMORY.md's 25,600 B then, #2212): 95 B of headroom against a
+# mean row of ~1,003 B, so the next row write was refused then. Nothing said so.
 # `status` derived every figure from the LOADED file
 # (`memory_ceiling(name)` / `tight_limit(name)`, scripts/memory/memory_ledger.py:240-266)
 # and opened the ledger only for `ledger_rows()`, so its report ended with
@@ -1138,7 +1140,8 @@ def test_status_reports_each_ledger_size_bound_and_remaining_bytes(tmp_path):
     The figures are the ledger's own bytes, the bound `memory_ceiling.topic_ceiling`
     derives for that stem, and the bytes between them — asserted against the function
     rather than against a number, because #2212's whole point is that the bound is
-    derived (4 x MEMORY.md's ceiling), and a test that hardcoded 102,400 would go green
+    derived (the multiple x MEMORY.md's ceiling), and a test that hardcoded the product
+    would go green
     while the script drifted off that derivation.
 
     The second half is the mechanical form of "no byte literal for the ledger bound
@@ -1308,8 +1311,10 @@ def test_the_fired_hint_carries_the_eligibility_figure_status_measured(tmp_path,
     out of `status`'s own report and not written into this node, so a hint that printed
     a fixed number, or counted rows where it should count orphans, is red here.
     """
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
     fired = _ledger_dir_rows(tmp_path / "orphan",
-                             {"memory-md-ledger": (92_913, 90),
+                             {"memory-md-ledger": (bound - _ratio_rung(bound) + 1, 90),
                               "user-md-ledger": (2_000, 0)})
     clean = _ledger_dir_no_orphans(tmp_path / "clean")
     for d, want_eligible in ((fired, True), (clean, False)):
@@ -1353,7 +1358,9 @@ def test_the_hint_with_eligible_rows_says_2415_withholds_them(tmp_path, capsys):
     count. The fired line must therefore say those rows are withheld until each is
     dispositioned, cite #2415, and still not print the imperative.
     """
-    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (92_913, 90),
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
+    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (bound - _ratio_rung(bound) + 1, 90),
                                     "user-md-ledger": (2_000, 0)})
     n = len(ml.status(d)["MEMORY.md"]["orphan_rows"])
     assert n == 90, n
@@ -1379,7 +1386,9 @@ def test_printing_status_never_calls_retire(tmp_path, monkeypatch, capsys):
         raise AssertionError("status must not call retire to word its own hint")
 
     monkeypatch.setattr(ml, "retire", _boom)
-    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (92_913, 90),
+    from app import memory_ceiling as mc
+    bound = mc.topic_ceiling("memory-md-ledger")
+    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (bound - _ratio_rung(bound) + 1, 90),
                                     "user-md-ledger": (2_000, 0)})
     capsys.readouterr()
     assert ml.main(["status", "--memories-dir", str(d)]) == 0
@@ -1510,8 +1519,8 @@ def test_every_ledger_in_the_map_gets_its_own_line_and_its_own_marker(tmp_path,
 #
 # #4775 shipped `tight = headroom < mean_row`, and on the live `memory-md-ledger` that
 # mean row is small next to the bound the file is measured against: `status` printed
-# `97876 / 102400 B (headroom 4524 …), 98 rows, one row is ~999 B` with no marker at
-# all, because 4,524 B of free space is five rows' worth of room. The vault's own git
+# `97876 B of its derived bound (headroom 4524 …), 98 rows, one row is ~999 B` with no
+# marker at all, because 4,524 B of free space is five rows' worth of room. The vault's own git
 # says what one row of notice buys: `lloyd/memory/memory-md-ledger.md` measured 96,816
 # B at e7d8d8f41 (2026-11-25) and 101,894 B at f39224e4d (2026-11-26) — one night, five
 # mean rows — and the file reached 102,349 B (51 B of headroom) at b6d6bdab1 before a
@@ -1567,8 +1576,8 @@ def test_the_tight_trigger_is_the_larger_of_the_ratio_rung_and_the_mean_row(tmp_
 
     The edges are the rung itself: a ledger with exactly `int(bound * (1 -
     HEADROOM_WARNING_TIGHTNESS))` bytes free is NOT tight (the comparison is strict),
-    and one byte into it IS. Row counts are scaled (~90 rows in a ~90 KB file) so the
-    mean row is the live ~1,000 B and sits under the rung in both fixtures — otherwise
+    and one byte into it IS. Row counts are scaled (~90 rows in a ~116 KB file) so the
+    mean row is the live ~1,300 B and sits under the rung in both fixtures — otherwise
     the floor, not the ratio, would be deciding the case being graded.
 
     That the rung comes from the imported constant rather than from a number typed into
@@ -1601,7 +1610,7 @@ def test_the_tight_trigger_is_the_larger_of_the_ratio_rung_and_the_mean_row(tmp_
     assert over["headroom"] == rung - 1 and over["mean_row"] < rung, over
     assert over["tight"] is True, over
 
-    fired = _ledger_dir_rows(tmp_path / "dial", {"memory-md-ledger": (92_913, 90)})
+    fired = _ledger_dir_rows(tmp_path / "dial", {"memory-md-ledger": (bound - rung + 1, 90)})
     before = [e for e in ml.status(fired)[ml.LEDGERS_KEY]
               if e["ledger"] == "memory-md-ledger"][0]
     assert before["tight"] is True, before
@@ -1633,29 +1642,32 @@ def test_a_ledger_a_ratio_from_its_bound_carries_the_marker_and_one_further_off_
         tmp_path, capsys):
     """Clause 2: both edges of the rung, in the printed report as well as the data.
 
-    92,913 B against the derived bound leaves 9,487 B free — inside 10 % of the file,
-    so the curator is asked for rows while ~9,000 B (nine of them) are still writable.
-    90,923 B leaves 11,477 B — outside it, so nothing prints. The two fixtures differ
-    only in size, carry ~90 rows each (mean row ~1,000 B, under the rung), and are
-    graded in the printed line because #4775's complaint is about what a reader SEES.
+    The tight fixture sits one byte inside the strict 10 % rung, so the curator is asked
+    for rows while less than ten percent remains writable. The roomy fixture sits one byte
+    outside it, so nothing prints. Both derive from the live bound, carry ~90 rows each
+    (mean row ~1,300 B, under the rung), and are graded in the printed line because
+    #4775's complaint is about what a reader SEES.
     """
     from app import memory_ceiling as mc
     bound = mc.topic_ceiling("memory-md-ledger")
     rung = _ratio_rung(bound)
-    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (92_913, 90)})
+    tight_size = bound - rung + 1
+    roomy_size = bound - rung - 1
+    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (tight_size, 90)})
     e = [x for x in ml.status(d)[ml.LEDGERS_KEY]
          if x["ledger"] == "memory-md-ledger"][0]
-    assert e["headroom"] == bound - 92_913 == 9_487, e
+    assert e["headroom"] == bound - tight_size == rung - 1, e
     assert e["mean_row"] < e["headroom"] < rung, (
         f"mean row {e['mean_row']} and headroom {e['headroom']} must both sit under the "
         f"rung {rung}, with the headroom above the mean row, so the ratio and not the "
         "floor is what fired here")
     assert e["tight"] is True, e
 
-    d2 = _ledger_dir_rows(tmp_path / "roomy", {"memory-md-ledger": (90_923, 90)})
+    d2 = _ledger_dir_rows(tmp_path / "roomy", {"memory-md-ledger": (roomy_size, 90)})
     e2 = [x for x in ml.status(d2)[ml.LEDGERS_KEY]
           if x["ledger"] == "memory-md-ledger"][0]
-    assert e2["headroom"] == 11_477 and e2["mean_row"] < rung < e2["headroom"], e2
+    assert e2["headroom"] == bound - roomy_size == rung + 1, e2
+    assert e2["mean_row"] < rung < e2["headroom"], e2
     assert e2["tight"] is False, e2
 
     capsys.readouterr()
@@ -1671,8 +1683,8 @@ def test_a_ledger_a_ratio_from_its_bound_carries_the_marker_and_one_further_off_
 def test_a_mean_row_above_the_rung_still_fires_the_marker(tmp_path, capsys):
     """Clause 3: the floor leg still decides for a ledger of a few very large rows.
 
-    Four rows in a 90,000 B file is a 22,500 B mean row — above the 10 % rung — with
-    12,400 B free, which is ABOVE that rung. So the ratio leg alone would hold its
+    Four rows in a 108,000 B file is a 27,000 B mean row — above the 12,799 B rung —
+    with 20,000 B free, which is ABOVE that rung. So the ratio leg alone would hold its
     peace here and only the mean row can call the ledger tight; a trigger that dropped
     the floor and kept the ratio fails this node. `user-md-ledger` in the same run is
     roomy on both legs and prints nothing, so the pass is not simply always-on.
@@ -1680,12 +1692,12 @@ def test_a_mean_row_above_the_rung_still_fires_the_marker(tmp_path, capsys):
     from app import memory_ceiling as mc
     bound = mc.topic_ceiling("memory-md-ledger")
     rung = _ratio_rung(bound)
-    d = _ledger_dir(tmp_path, {"memory-md-ledger": 90_000, "user-md-ledger": 2_000})
+    d = _ledger_dir(tmp_path, {"memory-md-ledger": 108_000, "user-md-ledger": 2_000})
     rep = ml.status(d)[ml.LEDGERS_KEY]
     big, roomy = rep[0], rep[1]
-    assert big["rows"] == 4 and big["mean_row"] == 22_500, big
+    assert big["rows"] == 4 and big["mean_row"] == 27_000, big
     assert big["mean_row"] > rung, big
-    assert big["headroom"] == bound - 90_000 > rung, (
+    assert big["headroom"] == bound - 108_000 > rung, (
         f"headroom {big['headroom']} must stay above the rung {rung}, or the ratio leg "
         "would fire and the floor would go ungraded")
     assert big["tight"] is True, big
@@ -1702,7 +1714,7 @@ def test_a_ratio_fired_marker_keeps_the_same_words_and_still_exits_zero(tmp_path
                                                                         capsys):
     """Clause 4: moving the trigger moved nothing else — not the text, not the exit.
 
-    The fixture is the ratio case (92,913 B, ~90 rows), so what is graded here is the
+    The fixture is the ratio case (118,513 B, ~90 rows), so what is graded here is the
     posture of a marker that fires thousands of bytes before #4775's trigger would have
     said anything at all, not the same bound-minus-ten-rows fixture that file used.
     In-process and from a real subprocess: "exit 0" is a claim about the process. The
@@ -1713,7 +1725,7 @@ def test_a_ratio_fired_marker_keeps_the_same_words_and_still_exits_zero(tmp_path
     past.
     """
     assert ml.LEDGER_MARKER == "-> RETIRE ROWS", ml.LEDGER_MARKER
-    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (92_913, 90)})
+    d = _ledger_dir_rows(tmp_path, {"memory-md-ledger": (118_513, 90)})
     assert any(e["tight"] for e in ml.status(d)[ml.LEDGERS_KEY])
     capsys.readouterr()
     assert ml.main(["status", "--memories-dir", str(d)]) == 0
