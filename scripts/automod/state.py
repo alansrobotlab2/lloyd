@@ -33,6 +33,8 @@ import gzip
 import hashlib
 import json
 import os
+import re
+import secrets
 import sys
 import subprocess
 import threading
@@ -1704,7 +1706,16 @@ def require_enabled(action: str, repo=None) -> None:
 # ---------------------------------------------------------------------------
 
 class LockHeld(RuntimeError):
-    """Another self-modification operation holds the lock."""
+    """Another self-modification operation holds the lock.
+
+    `acquire_wait` fills the three attributes when it gives up, so a caller can
+    report the wait as a queue rather than as its own failure: `waited_s` (how long
+    it queued), `ahead` (live waiters still in front of it, FIFO locks only) and
+    `holder` (the lock file's `{pid, owner, since}` payload, or None)."""
+
+    waited_s: float = 0.0
+    ahead: int = 0
+    holder: "dict | None" = None
 
 
 class Lock:
@@ -1741,16 +1752,68 @@ class Lock:
         self._fd = fd
         return self
 
-    def acquire_wait(self, max_wait: float, poll: float = 5.0) -> "Lock":
-        """`acquire`, queued for up to `max_wait` seconds; `LockHeld` after."""
-        deadline = time.time() + max_wait
-        while True:
-            try:
-                return self.acquire()
-            except LockHeld:
-                if time.time() >= deadline:
-                    raise
+    def acquire_wait(self, max_wait: float, poll: float = 5.0, *,
+                     fifo: "bool | None" = None, ticket: "LockTicket | None" = None,
+                     keep_waiting=None, hard_max: "float | None" = None) -> "Lock":
+        """`acquire`, queued for up to `max_wait` seconds; `LockHeld` after.
+
+        A FIFO lock (`fifo=True`, or by default a lock whose file name is in
+        `FIFO_LOCK_NAMES`) queues by ticket: only the oldest live, polling waiter
+        tries the flock, so a waiter that arrived later can no longer take it first.
+        Before 2026-12-24 the queue was unordered polling — gates every 5 s, the
+        vault probe every 2 s — and SM_20261221_115115 timed out twice while holders
+        that began waiting after it held the lock. See `LockTicket` for why a dead
+        or stalled waiter cannot block the queue.
+
+        `ticket` is a place already taken with `enqueue()` (the gate's `tests` rung
+        enters the queue before its fast tier, so the tier's minutes count as queue
+        time); this call consumes it. `keep_waiting(waited_s) -> bool` is asked once
+        `max_wait` has passed and the wait goes on while it says yes, up to
+        `hard_max` seconds in all — how a caller keeps queueing behind a holder that
+        is alive and inside a normal hold instead of giving up on a stale constant.
+        """
+        started = time.time()
+        deadline = started + max_wait
+        ceiling = started + max(float(max_wait), float(hard_max or 0.0))
+        queued = bool(ticket) or (fifo if fifo is not None
+                                  else self.path.name in FIFO_LOCK_NAMES)
+        if queued and ticket is None:
+            ticket = self.enqueue()
+        try:
+            while True:
+                if ticket is not None:
+                    ticket.touch()
+                if ticket is None or ticket.ahead() == 0:
+                    try:
+                        got = self.acquire()
+                    except LockHeld:
+                        pass
+                    else:
+                        return got
+                now = time.time()
+                if now >= deadline:
+                    waited = now - started
+                    if not (keep_waiting is not None and now < ceiling
+                            and _keep_waiting_says_yes(keep_waiting, waited)):
+                        exc = LockHeld(
+                            f"lock {self.path.name} still held after {waited:.0f}s: "
+                            f"{read_lock_payload(self.path) or 'unknown holder'}")
+                        exc.waited_s = round(waited, 1)
+                        exc.ahead = ticket.ahead() if ticket is not None else 0
+                        exc.holder = read_lock_payload(self.path)
+                        raise exc
                 time.sleep(poll)
+        finally:
+            if ticket is not None:
+                ticket.close()
+
+    def enqueue(self) -> "LockTicket":
+        """Take a place in this lock's FIFO queue without waiting (see `LockTicket`)."""
+        return LockTicket(self.path)
+
+    def queue_depth(self) -> int:
+        """Live waiters queued for this lock right now (0 for an unqueued lock)."""
+        return len(LockTicket.live_names(self.path))
 
     def release(self) -> None:
         if self._fd is None:
@@ -1766,6 +1829,120 @@ class Lock:
 
     def __exit__(self, *exc) -> None:
         self.release()
+
+
+#: Locks whose `acquire_wait` queues FIFO by default, by file NAME so a test that
+#: moves `GATE_TESTS_LOCK_PATH` under tmp keeps the behaviour. `gate-tests.lock` has
+#: three consumers (the gate's `tests` rung, the vault-land probe, and through the
+#: gate the promoter's under-lock re-gate), all of which call `acquire_wait`.
+FIFO_LOCK_NAMES = frozenset({"gate-tests.lock"})
+
+#: A queued waiter that has not touched its ticket for this long is passed over
+#: (not removed): it is alive — its flock says so — but not polling, so it cannot
+#: take the lock when its turn comes. It keeps its place for when it polls again.
+TICKET_STALE_S = 60.0
+
+_TICKET_RE = re.compile(r"^\d{20}-\d+-[0-9a-f]{8}\.t$")
+
+
+def _keep_waiting_says_yes(fn, waited: float) -> bool:
+    try:
+        return bool(fn(waited))
+    except Exception:  # noqa: BLE001 — a broken policy ends the wait, it never hangs it
+        return False
+
+
+class LockTicket:
+    """A place in a lock's FIFO queue: one file in `<lock>.queue/`, flocked by its owner.
+
+    The name sorts by arrival (`time_ns`, zero-padded), so the queue order is the
+    directory listing. Robust to a dead waiter by the same kernel fact `Lock`
+    relies on: the owner holds `LOCK_EX` on its ticket for as long as it lives,
+    so a ticket whose flock anyone else can take belongs to a process that has
+    exited, and any reader drops it. The file is created under a temporary name,
+    flocked, and only then renamed into the queue, so a visible ticket is always
+    already locked. A live waiter that stops polling (a gate running its fast tier,
+    a stopped process) is passed over after `TICKET_STALE_S` without losing its
+    place. Removal is by exact name match inside the queue directory only.
+    """
+
+    def __init__(self, lock_path: Path):
+        self.lock_path = Path(lock_path)
+        self.dir = Path(str(lock_path) + ".queue")
+        self.dir.mkdir(parents=True, exist_ok=True)
+        name = f"{time.time_ns():020d}-{os.getpid()}-{secrets.token_hex(4)}.t"
+        tmp = self.dir / f".{name}.new"
+        fd = os.open(tmp, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.write(fd, json.dumps({"pid": os.getpid(), "since": now_iso()}).encode())
+        os.rename(tmp, self.dir / name)
+        self.name = name
+        self.path = self.dir / name
+        self._fd: int | None = fd
+
+    def touch(self) -> None:
+        try:
+            os.utime(self.path)
+        except OSError:
+            pass
+
+    def ahead(self) -> int:
+        """Live, polling waiters queued in front of this ticket."""
+        return sum(1 for n in self.live_names(self.lock_path, fresh_only=True)
+                   if n < self.name)
+
+    def close(self) -> None:
+        if self._fd is None:
+            return
+        try:
+            self.path.unlink()
+        except OSError:
+            pass
+        try:
+            os.close(self._fd)
+        finally:
+            self._fd = None
+
+    @staticmethod
+    def live_names(lock_path: Path, *, fresh_only: bool = False) -> list[str]:
+        """Ticket names whose owner is alive, oldest first; dead ones are dropped."""
+        qdir = Path(str(lock_path) + ".queue")
+        try:
+            names = sorted(n for n in os.listdir(qdir) if _TICKET_RE.match(n))
+        except OSError:
+            return []
+        out: list[str] = []
+        now = time.time()
+        for n in names:
+            p = qdir / n
+            try:
+                fd = os.open(p, os.O_RDONLY)
+            except OSError:
+                continue
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except OSError:
+                    alive = True
+                else:
+                    alive = False
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                if not alive:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                    continue
+                if fresh_only:
+                    try:
+                        if now - os.fstat(fd).st_mtime > TICKET_STALE_S:
+                            continue
+                    except OSError:
+                        continue
+                out.append(n)
+            finally:
+                os.close(fd)
+        return out
 
 
 def read_lock_payload(path: Path | None = None) -> dict | None:

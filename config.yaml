@@ -1750,6 +1750,47 @@ automod:
     # it would have missed. Changes no verdict. "off" skips the measurement.
     # There is no selecting mode. A round may not change this key.
     test_selection: "shadow"
+    # The tests rung's queue, budgets and fast tier (2026-12-24, architecture/
+    # automod.md §4.2g). Read by each gate process at start: no restart needed.
+    # The queue for gate-tests.lock is FIFO; the gate waits max(2400 s, 2 x the
+    # p90 recent hold), and past that keeps queueing while the holder is alive
+    # and inside 1.25 x the longest recent hold, up to this many seconds. A queue
+    # that still times out is an external blocker (`blocker_kind:
+    # tests_lock_timeout`), never the round's failure. Undo: 2400 (the old fixed
+    # wait; the FIFO order stays).
+    tests_lock_max_wait_s: 7200
+    # The parallel full run's timeout. 0 = derived: 1.5 x the p90 recent hold,
+    # clamped to [1800, 5400] s. A timeout is `suite_infra`, not the round's.
+    # Undo: 1800 (the old literal).
+    suite_timeout_s: 0
+    # One wall budget over the serial re-ask (by node id since 2026-12-24) and the
+    # reconfirm repeats. Before, every re-asked FILE had its own 1800 s.
+    reask_budget_s: 1800
+    # A node the base probe reproduced for the first time is sampled at base once
+    # more before a red-tree item is filed for it (6 of 38 red-tree items
+    # 2026-12-09..23 named only a flake). false = file on one sample, as before.
+    red_tree_second_sample: true
+    # The fast tier: the direct affected-test selection plus these always-run
+    # rails, run before the full suite and outside gate-tests.lock while the rung
+    # holds its queue place. A conclusive NEW failure there (re-asked by node,
+    # not at base, failed every reconfirm) fails the rung in minutes; anything
+    # else proceeds to the full suite, which stays the verdict. Skipped on a
+    # forced-full selection, over max_files, or a delta-only run. The rails are
+    # also counted by the selection shadow (accounting 2). Undo: enabled: false.
+    # A node that failed only under parallel load, in a file this round touched,
+    # with no flinch in the last 20 full runs, is named as the round's own
+    # (`parallel_only_owned`). "advisory" records and passes; "enforce" fails the
+    # rung (replay: 10 of 18 such rounds were one-off flinches, so not enforced);
+    # "off" computes nothing.
+    own_parallel_flinch: "advisory"
+    fast_tier:
+      enabled: true
+      workers: 4
+      max_files: 160
+      timeout_s: 900
+      rails:
+        - tests/test_skill_lint_size.py
+        - tests/test_architecture_coverage_doc_claims.py
   # The review rung's policy knobs. The rung refused 86% of the rounds it
   # graded over 2026-09-11 and the two largest contributors were both
   # findings that are real and usually unfixable INSIDE the round.

@@ -86,9 +86,10 @@ def test_the_marker_is_unregistered_and_the_gate_carries_the_widened_expression(
     assert "markers =" in ini, "the file still registers live_vault; only it should"
     assert "degradation" not in ini, "testpaths must stay as the repo declares it"
     gate_src = GATE_PATH.read_text()
-    assert gate_src.count('"-m", TESTS_MARK_EXPR') == 3, (
-        "the whole-suite rung, the review-rung re-run and the base probe all select; "
-        "leaving one behind would run fault-injection tests under that rung")
+    assert gate_src.count('"-m", TESTS_MARK_EXPR') == 4, (
+        "the whole-suite rung, the review-rung re-run, the base probe and the fast "
+        "tier (2026-12-24) all select; leaving one behind would run fault-injection "
+        "tests under that rung")
     assert f'TESTS_MARK_EXPR = "{G.TESTS_MARK_EXPR}"' in gate_src, (
         "the expression must be defined once in the gate and referenced at every site")
     # The cross-module claim, which no string comparison can fake: the expression the gate

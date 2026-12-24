@@ -2169,6 +2169,7 @@ def _predating_baseline(exclude_round: str | None = None) -> dict:
                       key=lambda d: d.name, reverse=True)
     except OSError:
         return out
+    promoted: set[str] | None = None
     for d in dirs[:max(0, int(PYTEST_SKIP_BASE_SCAN_CAP))]:
         if exclude_round and d.name == exclude_round:
             continue
@@ -2188,6 +2189,14 @@ def _predating_baseline(exclude_round: str | None = None) -> dict:
         absent = data.get("predating_absent_files")
         if not isinstance(unex, list) and not isinstance(absent, list):
             continue                        # a pre-#4548 row: no block here
+        # Only a round that LANDED is a baseline (finding 11): a never-landed round's
+        # green run describes a tree `main` never had, and its quarantined skips would
+        # excuse the next round's. `promoted` read lazily, once per call.
+        if promoted is None:
+            promoted = _promoted_round_ids()
+        if d.name not in promoted:
+            out["skipped_unlanded"] = int(out.get("skipped_unlanded") or 0) + 1
+            continue
         out["round"] = d.name
         out["truncated"] = bool(data.get("predating_unexercised_truncated"))
         out["unexercised"] = set(str(x) for x in unex) if isinstance(unex, list) else None
@@ -2838,6 +2847,18 @@ class Gate:
         if (res.data or {}).get("external_blocker"):
             event["external_blocker"] = True
             event["external_failures"] = (res.data or {}).get("external_failures", [])
+            # The COMMON blocker contract (2026-12-24): which outside cause, and when
+            # to try again, survive on the durable row for the reaper to honour.
+            for key in ("blocker_kind", "retry_after_s", "external_reason",
+                        "lock_queue_ahead"):
+                val = (res.data or {}).get(key)
+                if val is not None and val != "":
+                    event[key] = val
+        # The fast tier's compact summary (2026-12-24): whether it ran, how big it
+        # was, what it found and how long it took — the replay that measures it
+        # has no other durable source once `gate.json` goes with the worktree.
+        if isinstance((res.data or {}).get("fast_tier"), dict):
+            event["fast_tier"] = res.data["fast_tier"]
         # A refused whole-suite re-run (#3205) needs its own named keys for the same
         # reason `external_blocker` does: the reason word survives only as far as
         # `detail[:500]`, and which files it refused over survives nowhere after
@@ -2876,7 +2897,7 @@ class Gate:
         # the same blind spot as #1610 (a truncated gate payload is not a
         # verdict), reached now inside the gate's own artifact.
         for key in ("new_failures", "pre_existing_failures", "flaky_node_ids",
-                    "unattributed_failures"):
+                    "unattributed_failures", "parallel_only_owned"):
             ids = (res.data or {}).get(key)
             if ids:
                 event[key] = list(ids)[:self.EVENT_ID_CAP]
@@ -3184,18 +3205,12 @@ class Gate:
         (`_rung` answers it first), so a reuse never queues.
         """
         if name == "tests":
-            def _tests():
-                waited = time.time()
-                with_lock = S.Lock(S.GATE_TESTS_LOCK_PATH, owner=f"gate-{self.round_id}")
-                with_lock.acquire_wait(self.SERIAL_MAX_WAIT)
-                self._tests_lock = with_lock
-                waited = time.time() - waited
-                try:
-                    ok, detail, data = fn()
-                finally:
-                    with_lock.release()
-                return ok, detail, {**(data or {}), "lock_wait_s": round(waited, 1)}
-            return _tests
+            # 2026-12-24 (gate-tests review findings 2 and 7): the rung enters the
+            # lock's FIFO queue first, runs its fast tier while queued (outside the
+            # lock), and only then waits its turn. A queue that outlasts the derived
+            # budget, or a suite subprocess that times out, is an EXTERNAL blocker
+            # with a `blocker_kind`, never the round's own failed rung.
+            return lambda: _tests_under_queue(self, fn)
         if name in ("canary_boot", "canary_smoke", "drill"):
             # All three, not only the boot: a reused `canary_boot` never runs
             # its wrapper, and the drill binds the ports whoever booted.
@@ -4094,7 +4109,14 @@ class Gate:
             base = rel.rsplit("/", 1)[-1]
             if base == "conftest.py" or base.startswith("_"):
                 return None                       # changes how everything runs
+            if not base.startswith("test_"):
+                # A shared helper under a test tree (`tests/dashboard_pins.py`,
+                # `tests/degradation/runner.py`): every importer runs differently,
+                # and re-running the helper alone asks none of them (finding 9).
+                return None
             files.append(rel)
+        if files and _delta_has_dependents(self, files):
+            return None                           # another test imports or names it
         return files or None
 
     # A parallel failure naming more files than this is not something a re-run can
@@ -4307,7 +4329,7 @@ class Gate:
         if (self.worktree / "web" / "node_modules" / ".bin" / "vite").exists():
             env[FRONTEND_PINS_ENV] = "1"
 
-        def serial(extra: list[str], label: str = "serial"):
+        def serial(extra: list[str], label: str = "serial", timeout: float | None = None):
             # `SERIAL_RERUN_CEILING_S` is the same 1800 seconds it was as a
             # literal: #3205 named the ceiling so the refusal could quote it, and
             # moved nothing. Since #3205 the empty-argument form of this call —
@@ -4316,7 +4338,7 @@ class Gate:
             # refuses. `test_..._never_asks_for_the_whole_suite` holds that line.
             done = _run(base_cmd + self._junit_args(label) + list(extra),
                         cwd=self.worktree, env=env,
-                        timeout=self.SERIAL_RERUN_CEILING_S)
+                        timeout=timeout or self.SERIAL_RERUN_CEILING_S)
             out = done.stdout + done.stderr
             return done, out, _parse_pytest_summary(out)
 
@@ -4329,9 +4351,12 @@ class Gate:
                 counts["parallel_unavailable"] = why_serial
             return r, text, counts
 
+        # `_suite_timeout()`: the 1800 s literal, made configurable and derived from
+        # recent holds (2026-12-24); a timeout here is `suite_infra`, raised to the
+        # queue wrapper (`_tests_under_queue`), never the round's failure.
         r = _run(base_cmd + self._junit_args("parallel-full")
                  + ["-n", str(workers), "--dist", "loadfile"],
-                 cwd=self.worktree, env=env, timeout=1800)
+                 cwd=self.worktree, env=env, timeout=_suite_timeout(self))
         text = r.stdout + r.stderr
         counts = _parse_pytest_summary(text)
         counts["workers"] = workers
@@ -4366,42 +4391,76 @@ class Gate:
             # failed, and its output is carried so nothing downstream reads an
             # empty stdout as "pytest printed nothing".
             return subprocess.CompletedProcess(base_cmd, 1, text, ""), text, counts
-        # One pytest invocation PER FILE. One argv holding them all is the shape
-        # #2999 died on: pytest validates every argument before it collects a
-        # single test, so the one unrunnable entry exited 4 with `no tests ran in
-        # 0.00s` and the real failure listed beside it — the node this rung exists
-        # to name — never received a verdict. File by file, an argument that
-        # yields nothing costs only its own file, and `serial_retry_no_verdict`
-        # says which file that was.
-        # Each re-run gets a report of its own (`_junit_args` numbers them), so the
-        # serial verdict for `tests/test_x.py` overwrites THAT file's nodes in the
-        # lineage evidence, not some other file's.
-        runs = [(f, *serial([f], f"rerun-{Path(str(f)).name}")) for f in files]
+        if r.returncode != 1:
+            # Only exit 1 ("tests failed") takes the serial re-ask (finding 10). An
+            # interrupted (2), internal-error (3) or usage-error (4) session that
+            # still printed FAILED lines did not finish, and a re-ask of just those
+            # nodes would launder the unrun rest to green. Its named nodes go to the
+            # base probe and the reconfirm unlaundered.
+            counts["serial_rerun"] = f"skipped: pytest exit {r.returncode}"
+            counts["reask_red_nodes"] = list(node_ids)
+            return r, text, counts
+        # Red set first (finding 1): a node already recorded as failing at this exact
+        # base is not the round's and needs no serial re-ask to say so; it goes to
+        # `_tests_failed` red, where `_base_failures` answers it from the same cache.
+        known = _fresh_red_set_nodes(self)
+        pre = [n for n in node_ids if n in known]
+        ask = [n for n in node_ids if n not in known]
+        # One wall budget over this re-ask and the reconfirm repeats after the base
+        # probe (`_tests_failed`): before, every re-asked FILE had its own 1800 s.
+        self._reask_deadline = time.time() + _reask_budget()
+
+        # One pytest invocation PER FILE, by node id within it (`_reask_by_node`). One
+        # argv holding every file is the shape #2999 died on: pytest validates every
+        # argument before it collects a single test, so one unrunnable entry exited 4
+        # and the real failure beside it never received a verdict. Each re-run gets a
+        # junit report of its own (`_junit_args` numbers them).
+        res = _reask_by_node(ask, lambda targets, label, to: serial(list(targets), label, to),
+                             self._reask_deadline)
+        runs = res["runs"]
         text2 = "\n".join(t for _f, _r, t, _c in runs)
-        codes = [done.returncode for _f, done, _t, _c in runs]
         counts2 = _merge_pytest_counts([c for _f, _r, _t, c in runs])
-        no_verdict = [f for f, done, _t, c in runs
-                      if done.returncode != 0 and not c["collected"]]
-        r2 = subprocess.CompletedProcess(base_cmd + files,
-                                         0 if all(c == 0 for c in codes) else 1,
-                                         text2, "")
-        counts["serial_retry_files"] = files
-        if no_verdict:
-            counts["serial_retry_no_verdict"] = no_verdict
-        if r2.returncode == 0:
+        named = set(_failed_node_ids(text2, self.worktree))
+        stuck = set(res["timed_out"]) | set(res["no_verdict"])
+        stuck_nodes = [n for n in ask if n.split("::", 1)[0] in stuck]
+        still = sorted(named | {n for n in ask if n.split("::", 1)[0] in stuck} | set(pre))
+        counts["serial_retry_files"] = sorted({n.split("::", 1)[0] for n in ask})
+        counts["serial_rerun"] = "by node"
+        if pre:
+            counts["red_set_preexisting"] = pre
+        if res["whole_file"]:
+            counts["serial_retry_whole_file"] = res["whole_file"]
+        if res["no_verdict"]:
+            counts["serial_retry_no_verdict"] = res["no_verdict"]
+        if res["timed_out"]:
+            counts["serial_retry_timed_out"] = res["timed_out"]
+        if not still:
+            # Every failure passed its serial re-ask. Before calling that green, the
+            # parallel session must have run about as many tests as it usually does
+            # (finding 10): a session that died early printing one FAILED line would
+            # otherwise be laundered to green by re-asking only that line.
+            median = _pytest_base_median("collected", self.round_id)
+            if median and counts["collected"] < EARLY_END_FRACTION * median:
+                counts["serial_rerun_refused"] = _early_end_refusal(
+                    counts["collected"], median, node_ids)
+                return subprocess.CompletedProcess(base_cmd, 1, text, ""), text, counts
             counts["passed"] += counts["failed"] + counts["errors"]
             counts["failed"] = counts["errors"] = 0
             counts["parallel_only_failures"] = node_ids
             return subprocess.CompletedProcess(r.args, 0, r.stdout, r.stderr), text, counts
-        # Real. The serial run names the failures; the counts stay the whole
-        # suite's, with the serial run's word on how many of them failed.
-        still = counts2["failed"] + counts2["errors"]
-        counts["passed"] += max(0, counts["failed"] + counts["errors"] - still)
-        counts["failed"], counts["errors"] = counts2["failed"], counts2["errors"]
-        counts["parallel_only_failures"] = [n for n in node_ids
-                                            if n not in set(_failed_node_ids(text2,
-                                                                             self.worktree))]
-        return r2, text2, counts
+        # Real. The serial runs name the failures; nodes not re-asked (red set) or
+        # whose re-ask ran out of budget stay red on the parallel run's word. The
+        # counts stay the whole suite's.
+        failed_now = counts2["failed"] + len(pre) + len(stuck_nodes)
+        counts["passed"] += max(0, counts["failed"] + counts["errors"]
+                                - failed_now - counts2["errors"])
+        counts["failed"], counts["errors"] = failed_now, counts2["errors"]
+        counts["parallel_only_failures"] = [n for n in node_ids if n not in set(still)]
+        counts["reask_red_nodes"] = still
+        # The serial bodies first (the excerpt store takes the first block per node),
+        # then the parallel run's, for the nodes that were not re-asked.
+        out = text2 + (("\n" + text) if (pre or stuck_nodes) else "")
+        return subprocess.CompletedProcess(base_cmd, 1, out, ""), out, counts
 
     def rung_tests(self, only: list[str] | None = None):
         # `-m "not live_vault"`: this rung judges the CANDIDATE, and a test that
@@ -4432,9 +4491,14 @@ class Gate:
         # made #2726's verdict name eight flakes and no blamed node. Popped here, at
         # the one place that knows it exists, and passed as its own argument.
         refused = counts.pop("serial_rerun_refused", None)
+        # The nodes still red after the by-node re-ask (or unlaundered after a
+        # non-1 exit), named explicitly: the text now carries serial bodies AND,
+        # for red-set nodes, the parallel run's, so it is no longer the list.
+        judge = counts.pop("reask_red_nodes", None)
         if r.returncode != 0:
             return self._tests_failed(text, counts, only,
-                                      whole_suite_rerun_refused=refused)
+                                      whole_suite_rerun_refused=refused,
+                                      **({"node_ids": judge} if judge is not None else {}))
         ok, detail, data = self._tests_pass(counts, only, {})
         if ok and not only:
             # A full green run: the proof the red-tree bookkeeping waits for.
@@ -5081,6 +5145,18 @@ class Gate:
         if pred_blame:
             return False, pred_blame, {**counts, **extra}
         flinched, history, history_runs = _flinch_record(counts, self.round_id)
+        # Finding 3: a flinch nobody owns can be a cross-file leak the candidate
+        # introduced, which a per-file serial re-ask cannot reproduce by construction.
+        owned, own_mode = _owned_flinches(self, flinched, history, history_runs)
+        if owned:
+            counts["parallel_only_owned"] = owned
+            if own_mode == "enforce":
+                return False, self._tests_verdict(
+                    f"{len(owned)} node(s) in files this round touched failed under "
+                    f"parallel load, passed serially, and flinched in none of the last "
+                    f"{history_runs} full runs — a cross-file leak or a load-sensitive "
+                    f"test this round introduced: {_name_ids(owned)}",
+                    counts, ""), {**counts, **extra, "new_failures": owned}
         # On the pass too, not only on the failure branches: the one reading that
         # says whether the suite ran redirected is worth nothing if it is absent
         # from every report where nothing went wrong.
@@ -5127,6 +5203,8 @@ class Gate:
                       + (f"; {pred_note}" if pred_note else "")
                       + (f"; {len(flinched)} failed only under parallel load and passed "
                          f"serially: {_name_flinched(flinched, history, history_runs)}" if flinched else "")
+                      + (f"; {len(owned)} of those are this round's own (in a file it "
+                         f"touched, no flinch in the last {history_runs} runs)" if owned else "")
                       # #1691: the counts say how many tests ran; they cannot say that
                       # a file's own pinned assertions ran NONE of them. Six skips inside
                       # a 40-skip budget is invisible in a total, so the finding the file
@@ -5316,8 +5394,11 @@ class Gate:
             return []
         try:
             from scripts.automod import backlog as B
+            # `own_item`: the round's own red-tree item is closed by its landing,
+            # never by its own green run (red_tree.close_healed_red_tree).
             return B.close_healed_red_tree(self.base, self.round_id, self.live,
-                                           touched=sorted(self._touched_paths()))
+                                           touched=sorted(self._touched_paths()),
+                                           own_item=self.item_id or None)
         except Exception as exc:  # noqa: BLE001
             print(f"[warn] could not close a healed red-tree item: {exc}")
             return []
@@ -5347,7 +5428,10 @@ class Gate:
         return text
 
     def _tests_failed(self, text: str, counts: dict, only: list[str] | None,
-                      whole_suite_rerun_refused: dict | None = None):
+                      whole_suite_rerun_refused: dict | None = None, *,
+                      node_ids: list[str] | None = None,
+                      reconfirm_deadline: float | None = None,
+                      file_red_tree: bool = True):
         """Judge a red run: whose failures are these?
 
         Since 2026-09-24 the rung PASSES when every failure is somebody
@@ -5382,7 +5466,13 @@ class Gate:
             return False, self._tests_verdict(refused["reason"], counts,
                                               refused["detail"]), refused["data"]
         tail = "\n".join(text.strip().splitlines()[-15:])
-        node_ids = _failed_node_ids(text, self.worktree)
+        node_ids = (list(node_ids) if node_ids is not None
+                    else _failed_node_ids(text, self.worktree))
+        # What the red set already knew before this rung probed anything: a node
+        # attributed from it was confirmed by an earlier conclusive probe, while one
+        # this rung's probe answered for the first time is a single base sample
+        # (finding 4, `_confirm_for_filing`).
+        known_red = _fresh_red_set_nodes(self, exclude_own=True)
         touched = self._touched_paths()
         # `own` is a fact about the diff, not a charge list: the nodes whose FILE
         # this round touched. Since #4649 they are asked the same question the
@@ -5413,14 +5503,30 @@ class Gate:
         # an import or syntax error is deterministic far more often than an
         # assertion is. Such a failure stays the round's on the first sample.
         to_reconfirm = [n for n in new if "::" in n]
+        reconfirm_skipped = False
         if to_reconfirm:
-            flaky, flaky_note = _reconfirm_candidate_failures(
-                self.python, self.worktree, to_reconfirm,
-                repeats=int(_gate_cfg("test_repeat_runs", REPEAT_RUNS) or 0),
-                env=self._child_env(isolate_home=True))
+            # The re-ask's wall budget, shared (finding 1): what the serial re-ask
+            # left, never more than the per-repeat timeout it always had. With too
+            # little left the repeats are skipped and the nodes stay the round's —
+            # the fail-closed reading `repeats off` already gives.
+            deadline = (reconfirm_deadline if reconfirm_deadline is not None
+                        else getattr(self, "_reask_deadline", None))
+            left = (deadline - time.time()) if deadline is not None else REPEAT_TIMEOUT
+            if left < REASK_MIN_CALL_S:
+                reconfirm_skipped = True
+                flaky_note = (f"reconfirm skipped: the re-ask's {_reask_budget():.0f}s "
+                              f"wall budget is spent")
+            else:
+                flaky, flaky_note = _reconfirm_candidate_failures(
+                    self.python, self.worktree, to_reconfirm,
+                    repeats=int(_gate_cfg("test_repeat_runs", REPEAT_RUNS) or 0),
+                    timeout=min(REPEAT_TIMEOUT, left),
+                    env=self._child_env(isolate_home=True))
         data = {**counts, "failed_node_ids": node_ids,
                 "base_probe": probe_note, "home": self.home_isolation,
                 "red_set_cached": cached}
+        if reconfirm_skipped:
+            data["reconfirm_skipped"] = True
         if own:
             # Which failing nodes live in a file this diff touched — a fact about
             # the diff, not a charge list. Since #4649 the charge list is
@@ -5472,7 +5578,16 @@ class Gate:
                 said += (f"; the touched files' by-node probe wrote its bodies to "
                          f"`{node_bodies.name}`")
             data["failure_excerpt_note"] = said
-        red_item = self._file_red_tree(pre_existing) if (pre_existing and conclusive) else None
+        to_file = pre_existing if (pre_existing and conclusive and file_red_tree) else []
+        if to_file:
+            to_file, unconfirmed, confirm_note = self._confirm_for_filing(to_file, known_red)
+            if unconfirmed:
+                data["red_tree_unconfirmed"] = unconfirmed
+                data["red_tree_confirm_note"] = confirm_note
+        # The last pytest of the red path has run (finding 12): the backlog write,
+        # the excerpts, the lineage read and the selection shadow need no lock.
+        _release_tests_lock(self)
+        red_item = self._file_red_tree(to_file) if to_file else None
         if red_item:
             data["red_tree_item"] = red_item
             if self.item_id and int(red_item) == int(self.item_id):
@@ -7188,3 +7303,587 @@ def _shrink_note(buckets: dict) -> str:
         return ""
     more = f" (+{len(found) - 1} more)" if len(found) > 1 else ""
     return f"; guardrail_shrink: {found[0]}{more}"
+
+
+# --------------------------------------------------------------------------- #
+# 2026-12-24 (gate-tests review): the `tests` rung's queue, fast tier and wall
+# budgets. Appended at the foot so no line a doc or test cites above moves.
+# `architecture/automod.md` §4.2g holds the account and the measurements.
+# --------------------------------------------------------------------------- #
+
+#: The two `blocker_kind` values this rung produces (COMMON contract with the
+#: autocode reaper, which honours `retry_after_s` and charges no re-gate attempt
+#: for `tests_lock_timeout`).
+BLOCKER_TESTS_LOCK = "tests_lock_timeout"
+BLOCKER_SUITE_INFRA = "suite_infra"
+
+#: How many recent `tests` holds (rung seconds minus `lock_wait_s`) size the queue
+#: and the suite timeout, and the figure used when the ledger has fewer than
+#: `TESTS_HOLD_MIN_SAMPLES` of them.
+TESTS_HOLD_SAMPLES = 40
+TESTS_HOLD_MIN_SAMPLES = 5
+TESTS_HOLD_DEFAULT_S = 1200.0
+#: The whole queue's outer bound (`automod.gate.tests_lock_max_wait_s`). Past the
+#: derived wait the gate keeps queueing only while the holder is alive and inside
+#: `1.25 x` the longest recent hold; this caps even that.
+TESTS_LOCK_HARD_MAX_S = 7200.0
+
+#: The parallel full run's timeout (`automod.gate.suite_timeout_s`, 0 = derived):
+#: `1.5 x` the p90 recent hold, never under the old 1800 s literal, never over the cap.
+SUITE_TIMEOUT_FLOOR_S = 1800.0
+SUITE_TIMEOUT_CAP_S = 5400.0
+SUITE_TIMEOUT_P90_FACTOR = 1.5
+
+#: One wall budget over the serial re-ask AND the reconfirm repeats
+#: (`automod.gate.reask_budget_s`). Before, each re-asked FILE had its own 1800 s.
+REASK_BUDGET_S = 1800.0
+#: A re-ask or reconfirm call is not started with less than this left.
+REASK_MIN_CALL_S = 20.0
+
+#: Below this share of the recent median `collected`, a parallel run whose every
+#: failure passed its serial re-ask is not laundered to green (finding 10).
+EARLY_END_FRACTION = 0.9
+
+#: The fast tier (`automod.gate.fast_tier`): the direct affected-test selection plus
+#: always-run rails, run before the full suite and outside `gate-tests.lock`.
+FAST_TIER_DEFAULTS = {
+    "enabled": True,
+    "workers": 4,
+    "max_files": 160,
+    "timeout_s": 900,
+    # 18 of the 20 transitive shadow misses (2026-12-09..23) sat in these two:
+    # one reads the round's diff, the other reads docs by glob.
+    "rails": ["tests/test_skill_lint_size.py",
+              "tests/test_architecture_coverage_doc_claims.py"],
+}
+
+
+def _quantile(vals: list[float], q: float) -> float | None:
+    if not vals:
+        return None
+    s = sorted(vals)
+    return float(s[min(len(s) - 1, max(0, int(round(q * (len(s) - 1)))))])
+
+
+def _recent_tests_holds(ledger=None, limit: int = TESTS_HOLD_SAMPLES) -> list[float]:
+    """Seconds the newest `tests` rungs held `gate-tests.lock`, newest first.
+
+    A hold is the rung's `seconds` minus its `lock_wait_s` — the only two figures
+    every non-reused `tests` row has carried since #4834. A reused rung never
+    queued, and a blocked one (a lock timeout among them) never held, so both are
+    skipped: a starved row must not size the next queue by its own starvation.
+    """
+    holds: list[float] = []
+    for row in reversed(_predating_ledger_tail(ledger)):
+        if row.get("event") != "gate" or row.get("rung") != "tests":
+            continue
+        if row.get("reused") or row.get("external_blocker"):
+            continue
+        secs, waited = row.get("seconds"), row.get("lock_wait_s")
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                   for v in (secs, waited)):
+            continue
+        hold = float(secs) - float(waited)
+        if hold > 0:
+            holds.append(hold)
+            if len(holds) >= limit:
+                break
+    return holds
+
+
+def _holder_age(holder: dict | None) -> float | None:
+    from datetime import datetime
+    try:
+        since = datetime.fromisoformat(str((holder or {}).get("since")))
+        return max(0.0, time.time() - since.timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def _holder_progressing(path: Path, ceiling: float) -> bool:
+    """Whether `gate-tests.lock` is held by a live process inside a normal hold.
+
+    The payload is rewritten by every `acquire`, so while the flock is held it names
+    the holder. Alive (`pid_alive`) and holding for less than `ceiling` seconds is
+    what "making progress" can mean from outside; a holder past the longest hold
+    the ledger has seen is not waited on further.
+    """
+    holder = S.read_lock_payload(path)
+    if not holder or not S.pid_alive(holder.get("pid") or 0):
+        return False
+    age = _holder_age(holder)
+    return age is not None and age < float(ceiling)
+
+
+def _tests_lock_budget(gate) -> dict:
+    """How long this gate queues for `gate-tests.lock`, from recent hold times.
+
+    `SERIAL_MAX_WAIT` (2400 s) was set when "a full suite is ~6 min"; a hold is now
+    p50 ~19 min, p90 ~39 min (ledger, 14 days to 2026-12-24), so one holder plus one
+    waiter ahead outlasted it and 21 rungs in two weeks failed `LockHeld`. The wait
+    is `max(SERIAL_MAX_WAIT, 2 x p90 hold)`; past it the queue goes on while the
+    holder is alive and inside `1.25 x` the longest recent hold, up to
+    `tests_lock_max_wait_s`. With fewer than `TESTS_HOLD_MIN_SAMPLES` holds on the
+    ledger the constant alone applies.
+    """
+    holds = _recent_tests_holds()
+    floor = float(getattr(gate, "SERIAL_MAX_WAIT", Gate.SERIAL_MAX_WAIT))
+    try:
+        hard = float(_gate_cfg("tests_lock_max_wait_s", TESTS_LOCK_HARD_MAX_S)
+                     or TESTS_LOCK_HARD_MAX_S)
+    except (TypeError, ValueError):
+        hard = TESTS_LOCK_HARD_MAX_S
+    enough = len(holds) >= TESTS_HOLD_MIN_SAMPLES
+    h50 = _quantile(holds, 0.5) if enough else None
+    h90 = _quantile(holds, 0.9) if enough else None
+    hmax = max(holds) if enough else None
+    max_wait = max(floor, 2.0 * h90) if h90 else floor
+    max_wait = min(max_wait, max(hard, floor))
+    return {"max_wait": round(max_wait, 1), "hard_max": round(max(hard, max_wait), 1),
+            "hold_p50": round(h50 or TESTS_HOLD_DEFAULT_S, 1),
+            "hold_p90": round(h90, 1) if h90 else None,
+            "hold_ceiling": round(max(1.25 * hmax, floor) if hmax else floor, 1),
+            "samples": len(holds)}
+
+
+def _suite_timeout(gate=None) -> float:
+    """The parallel full run's timeout: `suite_timeout_s`, or derived from holds.
+
+    The literal 1800 was a cliff the growing suite was walking toward (hold p90
+    2345 s, max 3362 s over 14 days); a timeout there is now `suite_infra`, not the
+    round's failure, but a run killed at 1800 s still judged nothing.
+    """
+    try:
+        cfg = float(_gate_cfg("suite_timeout_s", 0) or 0)
+    except (TypeError, ValueError):
+        cfg = 0.0
+    if cfg > 0:
+        return cfg
+    holds = _recent_tests_holds()
+    h90 = _quantile(holds, 0.9) if len(holds) >= TESTS_HOLD_MIN_SAMPLES else None
+    derived = SUITE_TIMEOUT_P90_FACTOR * h90 if h90 else SUITE_TIMEOUT_FLOOR_S
+    return float(min(SUITE_TIMEOUT_CAP_S, max(SUITE_TIMEOUT_FLOOR_S, derived)))
+
+
+def _reask_budget() -> float:
+    try:
+        return float(_gate_cfg("reask_budget_s", REASK_BUDGET_S) or REASK_BUDGET_S)
+    except (TypeError, ValueError):
+        return REASK_BUDGET_S
+
+
+def _release_tests_lock(gate) -> None:
+    """Release `gate-tests.lock` if this gate holds it (idempotent)."""
+    lock = getattr(gate, "_tests_lock", None)
+    if lock is not None:
+        try:
+            lock.release()
+        finally:
+            gate._tests_lock = None
+
+
+def _lock_timeout_verdict(exc: "S.LockHeld", budget: dict) -> tuple[bool, str, dict]:
+    waited = float(getattr(exc, "waited_s", 0.0) or 0.0)
+    ahead = int(getattr(exc, "ahead", 0) or 0)
+    holder = getattr(exc, "holder", None) or {}
+    age = _holder_age(holder) or 0.0
+    retry = int(min(3600, max(60, max(0.0, budget["hold_p50"] - age)
+                              + ahead * budget["hold_p50"])))
+    who = str(holder.get("owner") or "an unknown holder")
+    detail = (f"{BLOCKER_TESTS_LOCK}: queued {waited:.0f}s for gate-tests.lock behind {who} "
+              f"({ahead} more waiting ahead) — the queue, not your diff; nothing was "
+              f"judged and no attempt is spent. Gate again after ~{retry}s.")
+    return False, detail, {
+        "external_blocker": True, "external_failures": [],
+        "external_reason": "tests lock queue", "blocker_kind": BLOCKER_TESTS_LOCK,
+        "retry_after_s": retry, "lock_wait_s": round(waited, 1),
+        "lock_queue_ahead": ahead, "lock_holder": who, "lock_budget": budget}
+
+
+def _suite_infra_verdict(exc: BaseException, why: str) -> tuple[bool, str, dict]:
+    timeout = getattr(exc, "timeout", None)
+    said = f" after {float(timeout):.0f}s" if timeout else ""
+    detail = (f"{BLOCKER_SUITE_INFRA}: {why}{said} ({type(exc).__name__}) — the suite run "
+              f"did not finish, so this rung judged nothing about the diff. Gate again "
+              f"on a quieter box.")
+    return False, detail, {
+        "external_blocker": True, "external_failures": [],
+        "external_reason": "suite infrastructure", "blocker_kind": BLOCKER_SUITE_INFRA,
+        "retry_after_s": 300}
+
+
+def _tests_under_queue(gate, fn) -> tuple[bool, str, dict]:
+    """The `tests` rung under `gate-tests.lock`: queue, fast tier, wait, run, release."""
+    lock = S.Lock(S.GATE_TESTS_LOCK_PATH, owner=f"gate-{gate.round_id}")
+    ticket = None
+    try:
+        ticket = lock.enqueue()
+    except Exception:  # noqa: BLE001 — no queue place is the old unordered poll
+        ticket = None
+    try:
+        try:
+            tier = _fast_tier(gate)
+        except Exception as exc:  # noqa: BLE001 — a tier is never the verdict
+            tier = {"ran": False, "skipped": f"error: {type(exc).__name__}: {exc}"[:300]}
+        verdict = tier.pop("verdict", None)
+        if verdict is not None:
+            ok, detail, data = verdict
+            return ok, detail, {**(data or {}), "fast_tier": tier, "lock_wait_s": 0.0}
+        budget = _tests_lock_budget(gate)
+        started = time.time()
+        kwargs = {"hard_max": budget["hard_max"],
+                  "keep_waiting": lambda _w: _holder_progressing(
+                      lock.path, budget["hold_ceiling"])}
+        if ticket is not None:
+            kwargs["ticket"] = ticket
+        try:
+            lock.acquire_wait(budget["max_wait"], **kwargs)
+        except S.LockHeld as exc:
+            ticket = None                      # consumed by `acquire_wait`
+            ok, detail, data = _lock_timeout_verdict(exc, budget)
+            if tier:
+                data["fast_tier"] = tier
+            return ok, detail, data
+        ticket = None
+        gate._tests_lock = lock
+        waited = time.time() - started
+        try:
+            ok, detail, data = fn()
+        except subprocess.TimeoutExpired as exc:
+            ok, detail, data = _suite_infra_verdict(exc, "a pytest run timed out")
+        finally:
+            _release_tests_lock(gate)
+            try:
+                lock.release()
+            except Exception:  # noqa: BLE001
+                pass
+        out = {**(data or {}), "lock_wait_s": round(waited, 1)}
+        if tier:
+            out["fast_tier"] = tier
+        return ok, detail, out
+    finally:
+        if ticket is not None:
+            ticket.close()
+
+
+def _reask_by_node(node_ids: list[str], runner, deadline: float) -> dict:
+    """Re-run failing nodes serially, one pytest per FILE, by node id (finding 1).
+
+    The re-ask used to re-run every failing FILE whole: `test_architecture_coverage_
+    doc_claims.py` took 373 s serially to confirm 10 red nodes, and rung p50 was
+    1,063 s with no doc-claims file re-run against 2,224 s with both. By node id it
+    asks only what failed. A file is still run whole when one of its failures has
+    no `::` (a collection error: the file IS the node) or when the by-node call
+    resolved nothing (pytest exit 4 on an id it cannot find, which runs NOTHING —
+    #2999's shape). `runner(targets, label, timeout) -> (done, text, counts)`.
+
+    One deadline over every call. A file that cannot be started inside it, or whose
+    call times out, is in `timed_out`: its nodes stay red for the base probe and the
+    reconfirm to attribute — a re-ask exists only to clear load flakes, and not
+    asking is never a pass.
+    """
+    by_file: dict[str, list[str]] = {}
+    for nid in node_ids:
+        by_file.setdefault(nid.split("::", 1)[0], []).append(nid)
+    runs, no_verdict, timed_out, whole = [], [], [], []
+    for f, ids in by_file.items():
+        by_node = all("::" in i for i in ids)
+        attempts = [(list(ids), f"rerun-{Path(f).name}")] if by_node else []
+        attempts.append(([f], f"rerun-{Path(f).name}" + ("-whole" if by_node else "")))
+        result = None
+        for tgt, label in attempts:
+            left = deadline - time.time()
+            if left < REASK_MIN_CALL_S:
+                break
+            try:
+                done, text, counts = runner(tgt, label,
+                                            min(float(Gate.SERIAL_RERUN_CEILING_S), left))
+            except subprocess.TimeoutExpired:
+                break
+            resolved = not (done.returncode == 4 or (done.returncode != 0
+                                                     and not counts.get("collected")))
+            if resolved or tgt == [f]:
+                result = (done, text, counts)
+                if tgt == [f] and by_node:
+                    whole.append(f)
+                break
+        if result is None:
+            timed_out.append(f)
+            continue
+        done, text, counts = result
+        runs.append((f, done, text, counts))
+        if done.returncode != 0 and not counts.get("collected"):
+            no_verdict.append(f)
+    return {"runs": runs, "no_verdict": no_verdict, "timed_out": timed_out,
+            "whole_file": whole}
+
+
+def _fast_tier_cfg() -> dict:
+    raw = _gate_cfg("fast_tier", None)
+    cfg = dict(FAST_TIER_DEFAULTS)
+    if isinstance(raw, dict):
+        cfg.update({k: v for k, v in raw.items() if v is not None})
+    elif raw is False or str(raw).strip().lower() in ("off", "false", "0", "no"):
+        cfg["enabled"] = False
+    return cfg
+
+
+def fast_tier_rails(cfg: dict | None = None) -> list[str]:
+    """The always-run rails, as configured (also read by the selection shadow)."""
+    rails = (cfg or _fast_tier_cfg()).get("rails") or []
+    return [str(r) for r in rails if isinstance(r, str) and r.strip()]
+
+
+def _fast_tier(gate) -> dict:
+    """A small tripwire run before the full suite; `{"verdict": ...}` fails fast.
+
+    The full suite stays the verdict on green. What runs here is the DIRECT
+    affected-test selection (`affected_tests.select`) plus the always-run rails, at
+    `fast_tier.workers` parallelism, before `gate-tests.lock` is taken — the queue
+    is where rounds lose most time (lock wait p90 ~20 min), and the rung holds its
+    queue ticket meanwhile. A failure is believed only the way the full run's is:
+    red-set nodes are not the round's, the rest are re-asked by node, probed at base
+    and reconfirmed (`_tests_failed`), and only a CONCLUSIVE new failure fails the
+    rung here. Anything else — green, pre-existing, flaky, unattributable, a
+    timeout — proceeds to the full suite. Skipped when the selection would be a
+    forced full run, is larger than `max_files`, or the rung is a delta-only run.
+    """
+    cfg = _fast_tier_cfg()
+    if not cfg.get("enabled"):
+        return {"ran": False, "skipped": "off"}
+    changed = list(getattr(getattr(gate, "report", None), "changed_paths", None) or [])
+    if not changed:
+        return {"ran": False, "skipped": "no changed paths recorded"}
+    if gate._tests_delta_only() is not None:
+        return {"ran": False, "skipped": "delta-only partial run"}
+    try:
+        landing = S.landing_lock()
+    except Exception:  # noqa: BLE001
+        landing = None
+    if landing and str(landing.get("owner") or "") == f"land-{gate.round_id}":
+        # The promoter's under-lock re-gate: this diff already passed a full run,
+        # and the tier's minutes would be spent holding the landing.
+        return {"ran": False, "skipped": "landing re-gate"}
+    started = time.time()
+    sel = _affected_tests.select(Path(gate.worktree), changed)
+    if sel.get("full_run"):
+        return {"ran": False, "skipped": f"forced full run: {sel.get('reason')}"[:300],
+                "seconds": round(time.time() - started, 1)}
+    rails = [r for r in fast_tier_rails(cfg) if (Path(gate.worktree) / r).is_file()]
+    files = sorted(set(sel.get("direct") or []) | set(rails))
+    max_files = int(cfg.get("max_files") or FAST_TIER_DEFAULTS["max_files"])
+    if not files:
+        return {"ran": False, "skipped": "empty selection"}
+    if len(files) > max_files:
+        return {"ran": False, "skipped": f"{len(files)} files > max_files {max_files}",
+                "seconds": round(time.time() - started, 1)}
+    workers, _why = gate._test_workers()
+    workers = max(1, min(int(cfg.get("workers") or 1), workers, len(files)))
+    timeout = float(cfg.get("timeout_s") or FAST_TIER_DEFAULTS["timeout_s"])
+    summary = {"ran": True, "files": len(files), "rails": len(rails),
+               "direct": len(sel.get("direct") or []), "workers": workers}
+    base_cmd = [str(gate.python), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                "-m", TESTS_MARK_EXPR]
+    env = gate._child_env(isolate_home=True)
+    if (Path(gate.worktree) / "web" / "node_modules" / ".bin" / "vite").exists():
+        env[FRONTEND_PINS_ENV] = "1"
+    par = ["-n", str(workers), "--dist", "loadfile"] if workers > 1 else []
+    try:
+        r = _run(base_cmd + par + files, cwd=gate.worktree, env=env, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {**summary, "outcome": "timeout", "seconds": round(time.time() - started, 1)}
+    text = r.stdout + r.stderr
+    if r.returncode == 0:
+        return {**summary, "outcome": "green", "seconds": round(time.time() - started, 1)}
+    node_ids, _refused = _split_node_ids(text, gate.worktree)
+    if not node_ids:
+        return {**summary, "outcome": f"no node named (exit {r.returncode})",
+                "seconds": round(time.time() - started, 1)}
+    known = _fresh_red_set_nodes(gate)
+    pre = [n for n in node_ids if n in known]
+    ask = [n for n in node_ids if n not in known]
+    deadline = time.time() + max(REASK_MIN_CALL_S, timeout - (time.time() - started))
+
+    def runner(targets, _label, to):
+        done = _run(base_cmd + list(targets), cwd=gate.worktree, env=env, timeout=to)
+        out = done.stdout + done.stderr
+        return done, out, _parse_pytest_summary(out)
+    res = _reask_by_node(ask, runner, deadline)
+    text2 = "\n".join(t for _f, _d, t, _c in res["runs"])
+    named = set(_failed_node_ids(text2, gate.worktree))
+    stuck = set(res["timed_out"]) | set(res["no_verdict"])
+    still = sorted({n for n in named}
+                   | {n for n in ask if n.split("::", 1)[0] in stuck} | set(pre))
+    summary["failed"] = node_ids[:EVENT_ID_CAP_FAST]
+    if not still:
+        return {**summary, "outcome": "flinched under load, passed serially",
+                "seconds": round(time.time() - started, 1)}
+    counts = _merge_pytest_counts([c for _f, _d, _t, c in res["runs"]])
+    counts["workers"] = 1
+    ok, detail, data = gate._tests_failed(text2 + ("\n" + text if (pre or stuck) else ""),
+                                          counts, files, node_ids=still,
+                                          reconfirm_deadline=deadline + REPEAT_TIMEOUT,
+                                          file_red_tree=False)
+    summary["seconds"] = round(time.time() - started, 1)
+    new = list((data or {}).get("new_failures") or [])
+    if (not ok and new and not (data or {}).get("unattributed_failures")
+            and not (data or {}).get("reconfirm_skipped")):
+        summary.update(outcome="failed fast", new=new[:EVENT_ID_CAP_FAST])
+        lead = (f"fast tier ({len(files)} affected test file(s), {summary['seconds']:.0f}s, "
+                f"before the full suite): ")
+        return {**summary, "verdict": (False, _clip_detail(lead + str(detail)),
+                                       {**(data or {}), "fast_tier_verdict": True})}
+    summary["outcome"] = ("pre-existing or flaky only" if ok else "not conclusive")
+    return summary
+
+
+#: How many node ids the compact `fast_tier` summary on the ledger row carries.
+EVENT_ID_CAP_FAST = 20
+
+
+def _fresh_red_set_nodes(gate, *, exclude_own: bool = False) -> set[str]:
+    """Nodes recorded as failing at this gate's base, within `red_set_max_age_s`.
+
+    `exclude_own`: an entry this same round last wrote (its fast tier's probe) is
+    not independent evidence, so it counts as nothing known."""
+    try:
+        entry = S.read_red_set(gate.base, float(_gate_cfg("red_set_max_age_s",
+                                                          RED_SET_MAX_AGE_S)))
+    except Exception:  # noqa: BLE001 — a cache is not the gate
+        entry = None
+    if exclude_own and entry and str(entry.get("by") or "") == str(gate.round_id):
+        return set()
+    return set((entry or {}).get("nodes") or [])
+
+
+#: The fixed word a session-ended-early refusal carries (finding 10).
+EARLY_END_REFUSED = "parallel session ended early"
+
+
+def _early_end_refusal(collected: int, median: int, node_ids: list[str]) -> dict:
+    """Why a parallel run whose every failure passed its re-ask is NOT green.
+
+    Shaped like `_refused_whole_suite_rerun`'s answer so `rung_tests` routes it the
+    same way (`whole_suite_rerun_refused`). External (`suite_infra`): the run that
+    would have judged the rest of the suite did not happen, which says nothing
+    about the diff either way, and `EXTERNAL_RETRY_CAP` bounds a wrong guess.
+    """
+    return {
+        "reason": EARLY_END_REFUSED,
+        "detail": (f"{EARLY_END_REFUSED}: it ran {collected} tests against a recent median "
+                   f"of {median} (under {EARLY_END_FRACTION:.0%}), and its {len(node_ids)} "
+                   f"failure(s) passed a serial re-ask — so the unrun rest is unjudged, not "
+                   f"green. Gate again on a quieter box."),
+        "data": {"external_blocker": True, "external_failures": [],
+                 "external_reason": "suite infrastructure",
+                 "blocker_kind": BLOCKER_SUITE_INFRA, "retry_after_s": 300,
+                 "serial_rerun": "refused", "early_end": True,
+                 "collected": collected, "collected_median": median,
+                 "parallel_failing_nodes_total": len(node_ids)},
+    }
+
+
+def _confirm_for_filing(self, nodes: list[str], known_red: set[str]
+                        ) -> tuple[list[str], list[str], str]:
+    """`(to_file, unconfirmed, note)`: a second base sample before a red-tree filing.
+
+    Finding 4: a node the base probe reproduced ONCE was final — cached for 6 h and
+    filed as a `high` red-tree item. 6 of the 38 red-tree items created 2026-12-09..23
+    named only a node other runs record as flaky. A node this rung's probe answered
+    for the first time (not already in the red set from an earlier round) is asked
+    at base once more, by node, in a fresh worktree and data root; only a node that
+    fails both samples is filed. An unconfirmed node is still not the round's — it
+    did reproduce at base — it is just not filed. Filing is never the verdict, so an
+    inconclusive second sample files nothing new. Only on the production tree
+    (`_files_red_tree`); `automod.gate.red_tree_second_sample: false` files on one.
+    """
+    if not _gate_cfg("red_tree_second_sample", True) or not self._files_red_tree():
+        return list(nodes), [], ""
+    fresh = [n for n in nodes if n not in known_red]
+    if not fresh:
+        return list(nodes), [], ""
+    failed, note = _failures_at_base(
+        self.python, self.live, self.base, fresh, W.round_dir(self.round_id),
+        self._child_env(isolate_home=True), by_node=True, missing_file="omit")
+    confirmed = set(failed) if _probe_conclusive(note) else set()
+    to_file = [n for n in nodes if n in known_red or n in confirmed]
+    unconfirmed = [n for n in fresh if n not in confirmed]
+    return to_file, unconfirmed, f"second base sample: {note}"
+
+
+Gate._confirm_for_filing = _confirm_for_filing
+
+
+def _delta_has_dependents(gate, files: list[str]) -> bool:
+    """Whether a test file OTHER than `files` imports one of them or names its path.
+
+    Finding 9: 26 test files import another test module, and the delta-only partial
+    run re-ran the changed file alone. The direct affected-test selection answers
+    exactly this question (imports, read by AST, plus mentions of the path or its
+    dotted name). Fails toward the full run: an error is a dependent.
+    """
+    try:
+        sel = _affected_tests.select(Path(gate.worktree), list(files))
+    except Exception:  # noqa: BLE001
+        return True
+    if sel.get("full_run"):
+        return True
+    return bool(set(sel.get("direct") or []) - set(files))
+
+
+def _promoted_round_ids(ledger=None) -> set[str]:
+    """Round ids with a `promoted` row in the ledger (the current file, not archives).
+
+    A substring pre-filter keeps this to the ~200 matching lines of a ~27 MB file, so
+    the lineage baseline (`_predating_baseline`) pays milliseconds, not a full parse.
+    Unreadable is the empty set: then no row is a baseline and the lineage rule falls
+    back to its count rail, the posture it already takes with no baseline.
+    """
+    path = S.LEDGER_PATH if ledger is None else Path(ledger)
+    out: set[str] = set()
+    try:
+        with open(path, "rb") as fh:
+            for raw in fh:
+                if b'"promoted"' not in raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(row, dict) and row.get("event") == "promoted" \
+                        and row.get("round_id"):
+                    out.add(str(row["round_id"]))
+    except OSError:
+        return set()
+    return out
+
+
+#: Finding 3's ownership rule needs this many prior full runs before "never flinched"
+#: means anything.
+OWNED_FLINCH_MIN_RUNS = 5
+
+
+def _owned_flinches(gate, flinched: list[str], history: dict[str, int],
+                    runs: int) -> tuple[list[str], str]:
+    """`(owned, mode)`: parallel-only nodes that are this round's own (finding 3).
+
+    A node that failed under parallel load and passed its serial re-ask is owned when
+    it flinched in NONE of the last `runs` (>= `OWNED_FLINCH_MIN_RUNS`) full runs and
+    lives in a file this round touched (a node the round added is in such a file by
+    construction). `automod.gate.own_parallel_flinch`: `advisory` (ships) names them
+    as the round's in the detail and on the ledger row (`parallel_only_owned`) and
+    passes; `enforce` fails the rung on them; `off` computes nothing.
+
+    Why advisory and not enforce: replayed over the 3,136 full runs in the rounds
+    store (2026-09-27..12-23), the rule names 18 rounds, and in only 8 did the node
+    flinch again in the next 20 runs — 10 of 18 would have been false failures.
+    """
+    mode = str(_gate_cfg("own_parallel_flinch", "advisory") or "off").strip().lower()
+    if mode not in ("advisory", "enforce") or not flinched or runs < OWNED_FLINCH_MIN_RUNS:
+        return [], mode
+    try:
+        touched = gate._touched_paths()
+    except Exception:  # noqa: BLE001 — no diff known, nothing owned
+        touched = set()
+    return [n for n in flinched
+            if not history.get(n) and n.split("::", 1)[0] in touched], mode

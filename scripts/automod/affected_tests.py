@@ -40,6 +40,11 @@ out.
 Mode `automod.gate.test_selection`: `shadow` (ships) or `off`. A round may not
 change it (`spec.GATE_SELECTION_DENIED_KEYS`). There is no `select` mode: that
 is a separate change, made only on the evidence this one collects.
+
+Since 2026-12-24 the gate's fast tier (`gate._fast_tier`, `automod.md` §4.2g)
+runs the DIRECT selection plus always-run rails before the full suite, as a
+tripwire that can only fail fast on a conclusive new failure; the full suite is
+still every rung's verdict. The shadow counts that set too (`ACCOUNTING`).
 """
 from __future__ import annotations
 
@@ -216,7 +221,16 @@ def blamed_nodes(data: dict) -> list[str]:
     return [n for n in failed if n not in not_ours]
 
 
-def shadow(root: Path, changed: list[str], data: dict) -> dict:
+#: Shadow rows carry `accounting`: 1 (absent) counted the direct selection alone;
+#: 2 (2026-12-24) adds `tier_files` / `missed_tier` — the direct selection PLUS the
+#: gate's always-run rails (`automod.gate.fast_tier.rails`), which is exactly what
+#: the fast tier runs. 18 of the 20 transitive misses 2026-12-09..23 sat in two rail
+#: files, so the tier's miss count restarts at accounting 2 rather than inheriting
+#: misses a rail now covers. `missed_direct` keeps its accounting-1 meaning.
+ACCOUNTING = 2
+
+
+def shadow(root: Path, changed: list[str], data: dict, rails=()) -> dict:
     sel = select(root, list(changed))
     blamed = blamed_nodes(data or {})
     def outside(files: list[str]) -> list[str]:
@@ -224,10 +238,14 @@ def shadow(root: Path, changed: list[str], data: dict) -> dict:
             return []
         chosen = set(files)
         return [n for n in blamed if n.split("::", 1)[0] not in chosen]
+    present = [r for r in rails if (Path(root) / r).is_file()]
+    tier = sorted(set(sel["direct"]) | set(present))
     return {"full_run": sel["full_run"], "reason": sel["reason"],
             "selected_files": len(sel["selected"]), "direct_files": len(sel["direct"]),
             "test_files": sel["test_files"], "blamed": len(blamed),
             "missed": outside(sel["selected"]), "missed_direct": outside(sel["direct"]),
+            "accounting": ACCOUNTING, "rails": len(present),
+            "tier_files": len(tier), "missed_tier": outside(tier),
             "seconds": sel["seconds"], "changed": len(changed)}
 
 
@@ -260,7 +278,12 @@ def _record(gate, only, result) -> None:
     changed = list(getattr(getattr(gate, "report", None), "changed_paths", None) or [])
     if not changed:
         return
-    row = shadow(Path(gate.worktree), changed, data)
+    try:
+        from scripts.automod.gate import fast_tier_rails
+        rails = fast_tier_rails()
+    except Exception:  # noqa: BLE001 — no rails is accounting over the direct set
+        rails = []
+    row = shadow(Path(gate.worktree), changed, data, rails)
     data["selection_shadow"] = row
     from scripts.automod import state as S
     S.append_event({"event": EVENT, "round_id": getattr(gate, "round_id", ""),
@@ -285,7 +308,14 @@ def report(events: list[dict]) -> dict:
                                       for n in r.get("missed") or []]},
             "direct": {"mean_selected_share": mean_share("direct_files"),
                        "misses": [(r.get("round_id"), n) for r in rows
-                                  for n in r.get("missed_direct") or []]}}
+                                  for n in r.get("missed_direct") or []]},
+            # The fast tier's own count, from accounting 2 on only (see ACCOUNTING).
+            "tier": {"rungs": len([r for r in rows
+                                   if int(r.get("accounting") or 1) >= ACCOUNTING]),
+                     "mean_selected_share": mean_share("tier_files"),
+                     "misses": [(r.get("round_id"), n) for r in rows
+                                if int(r.get("accounting") or 1) >= ACCOUNTING
+                                for n in r.get("missed_tier") or []]}}
 
 
 def main(argv=None) -> int:

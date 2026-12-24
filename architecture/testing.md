@@ -1092,6 +1092,15 @@ hundred rounds. The computation costs about 8.5 s after the rung.
 `python -m scripts.automod.affected_tests report` reads the rows;
 `... select <paths>` is the dry run above. `tests/test_affected_tests.py`.
 
+**Since 2026-12-24 the direct selection also runs, as the gate's fast tier**
+(`automod.md` §4.2g): direct plus two always-run rails
+(`automod.gate.fast_tier.rails`), before the full suite, failing the rung only on
+a conclusive new failure; the full suite stays the verdict. The shadow rows carry
+`accounting: 2` from then on, with `tier_files` and `missed_tier` (direct plus the
+rails) beside the unchanged `missed` and `missed_direct`, and `report` counts the
+tier's misses over accounting-2 rows only, so the count restarts where the rails
+began.
+
 ### The citation rails, counted
 
 2,214 collected tests (8.5 %) are citation rails by this count: the 1,395 in the

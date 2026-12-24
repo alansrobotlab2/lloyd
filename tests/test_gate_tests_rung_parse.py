@@ -613,6 +613,10 @@ def _prior_full_run(state: Path, unexercised: list[str], absent: list[str],
         # with no quarantine to excuse depend on reading exactly that.
         report["changed_paths"] = list(changed_paths)
     (out / "gate.json").write_text(json.dumps(report), encoding="utf-8")
+    # The baseline round LANDED: since 2026-12-24 (gate-tests review finding 11) only a
+    # round with a `promoted` ledger row is a lineage baseline.
+    with open(state / "promotions.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"event": "promoted", "round_id": round_id}) + "\n")
     return out
 
 

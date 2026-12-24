@@ -257,6 +257,7 @@ def file_red_tree_item(base: str, node_ids, round_id: str, changed_paths=(), *,
 
 def close_healed_red_tree(base: str, round_id: str, live_root: Path | None = None, *,
                           touched=(), ledger: Path | None = None,
+                          own_item: int | None = None,
                           boards: tuple[str, ...] | None = B.DEFAULT_BOARDS,
                           backlog_dir: Path | None = None) -> list[int]:
     """Close every open `red-tree` item a full green run at `base` proves healed.
@@ -273,12 +274,23 @@ def close_healed_red_tree(base: str, round_id: str, live_root: Path | None = Non
     case; a fix made in non-test code still closes here, and if it never
     lands the next report at this base files the item again (see the
     cooldown in `file_red_tree_item`).
+
+    `own_item` is the item the gating round is BOUND to, and it is never closed
+    here whatever the diff touched. The touched-files skip above misses a fix
+    made outside the failing test files: #5331's fix was a doc edit, its own green
+    suite closed #5331 at 03:30 and the round was abandoned at 04:06, so the item
+    was closed on a fix that never landed and the failures were re-tracked under
+    #5335. The round's green run is the fix, not the heal, exactly as for a touched
+    file; its landing closes the item through the verdict, its abandonment leaves
+    it open.
     """
     from scripts.automod import state as S
     ledger = ledger or S.LEDGER_PATH
     touched_files = {str(p) for p in (touched or ())}
     closed: list[int] = []
     for item in B.open_red_tree_items(boards, backlog_dir=backlog_dir):
+        if own_item is not None and int(item.id) == int(own_item):
+            continue
         fm = B._red_tree_fm(item)
         item_base = str(fm.get("red_tree_base") or "")
         if not item_base or not B._is_ancestor(live_root, item_base, base):

@@ -3281,8 +3281,9 @@ serving two engines and up to four turns.
 The one test that failed, three runs in three, asserts that the blast-radius
 rail answers inside its 90 ms budget; under eight workers the first call of
 that file (it pays the graph module's imports) did not. That is a fact about
-the box during the run. Every file with a failure is run again serially, and
-that run is the verdict:
+the box during the run. Every file with a failure is run again serially (by
+node id within the file since 2026-12-24, red-set nodes first excluded: §4.2g),
+and that run is the verdict:
 
 - it passes → the rung passes, and `parallel_only_failures` in the rung data
   (and in the pass line) names what flinched, so a load-sensitive test is a
@@ -3310,6 +3311,125 @@ It is read at call time now; the content tests take a budget no load can spend
 and the budget keeps its own test. A gate rung must not depend on the wall
 clock (§4, the quiet-hours tests) — nor on how busy the machine is.
 `tests/test_gate_parallel_tests.py`.
+
+### 4.2g The tests rung's queue, re-ask and fast tier (2026-12-24)
+
+By December the `tests` rung was 91% of all gate time and had outgrown the
+60-minute implement turn: over the 14 days to 2026-12-24 a hold of
+`gate-tests.lock` (rung seconds minus `lock_wait_s`) was p50 1,137 s, p90
+2,345 s, max 3,362 s, and the lock wait totalled 53 h. The §4.2f account above
+still holds for how the full run is made; what changed is what happens around
+it. The full suite stays the pass condition throughout. Every switch below is
+under `automod.gate` in `config.yaml` and read by each gate process at start.
+
+**The queue is FIFO, sized from measured holds, and a timeout is not the
+round's failure.** `SERIAL_MAX_WAIT` (2,400 s) dates from "a full suite is
+~6 min"; 21 `tests` rungs in two weeks failed `LockHeld` after it, each
+recorded as the round's own failed rung with empty data (`_rung`'s generic
+exception arm), and 7 of 9 in one week were followed directly by
+`round_aborted`. The queue was unordered polling (gates every 5 s, the vault
+probe every 2 s), so SM_20261221_115115 timed out twice behind holders that
+began waiting after it. Now:
+
+- `state.Lock.acquire_wait` queues by ticket for a lock named in
+  `FIFO_LOCK_NAMES` (`gate-tests.lock`, all three consumers: the gate, the
+  vault-land probe, the promoter's under-lock re-gate). A ticket is a file in
+  `<lock>.queue/`, flocked by its owner for life, so a dead waiter's ticket is
+  dropped by the next reader; a live waiter that has not touched its ticket for
+  `TICKET_STALE_S` (60 s) is passed over without losing its place.
+- The wait is `max(SERIAL_MAX_WAIT, 2 × p90 hold)` over the newest 40 holds
+  (`_tests_lock_budget`), and past it the gate keeps queueing while the holder
+  is alive and inside `1.25 ×` the longest recent hold, up to
+  `tests_lock_max_wait_s` (7,200). Undo: `tests_lock_max_wait_s: 2400`.
+- A queue that still times out returns the external-blocker shape:
+  `external_blocker`, `blocker_kind: tests_lock_timeout`, `retry_after_s`
+  (the holder's expected remainder plus one p50 hold per waiter ahead, clamped
+  to [60, 3600]), `lock_wait_s`, `lock_queue_ahead`. A `TimeoutExpired` from a
+  suite subprocess is `blocker_kind: suite_infra`, `retry_after_s: 300`.
+  `_rung` copies `blocker_kind`, `retry_after_s`, `external_reason` and
+  `lock_queue_ahead` onto the durable `gate` row for the autocode reaper.
+- The parallel run's timeout was the literal 1,800 s, a cliff under a p90 hold
+  of 2,345 s. It is `suite_timeout_s` (0 = derived: `1.5 ×` p90 hold, clamped
+  to [1,800, 5,400]). Undo: `suite_timeout_s: 1800`.
+
+**The serial re-ask is by node, red set first, under one wall budget.** All
+112 full-run reports on disk for the week took the re-ask path, and it re-ran
+every failing FILE whole: rung p50 1,063 s with no doc-claims file re-run
+(n=55), 1,682 s with `test_architecture_coverage_doc_claims.py` (n=32),
+2,224 s with that and `test_vllm_doc_claims.py` (n=21). Now a node already in
+the fresh red set for this base is not re-asked and goes to attribution red
+(where `_base_failures` answers it from the same cache); the rest are re-asked
+by node id, one pytest per file (`_reask_by_node`), whole-file only for a
+collection error or an id pytest cannot resolve (exit 4). One budget,
+`reask_budget_s` (1,800), covers the re-ask and the reconfirm repeats; a file
+the budget cannot reach keeps its nodes red for the base probe, and a
+reconfirm with under 20 s left is skipped, the nodes staying the round's (the
+fail-closed reading of `repeats off`). Expected gain, from the review: 15–20 h
+a week of rung time.
+
+**Only exit 1 takes the re-ask, and a short session is not laundered.** An
+interrupted (2), internal-error (3) or usage-error (4) session that printed
+FAILED lines goes to attribution unlaundered. A session whose every failure
+passed its re-ask is green only if it ran at least `EARLY_END_FRACTION` (90%)
+of the recent median `collected`; otherwise it is refused as `parallel session
+ended early`, `suite_infra`.
+
+**A fast tier runs before the full suite, outside the lock** (`fast_tier`).
+The rung takes its queue ticket, then runs the direct affected-test selection
+(`affected_tests.select`) plus the always-run rails
+(`tests/test_skill_lint_size.py`, `tests/test_architecture_coverage_doc_claims.py`:
+18 of the 20 transitive shadow misses 2026-12-09..23 sat in those two) at 4
+workers, while queued. Why before the lock: the lock wait is where rounds lose
+the most time, the tier's minutes overlap it, and a round the tier fails never
+takes the lock at all, which shortens every other round's queue. A failure there
+is believed only as a full-run failure is: red-set nodes are not the round's,
+the rest are re-asked by node, probed at base and reconfirmed
+(`_tests_failed`, which never files a red-tree item from the tier), and only a
+conclusive NEW failure fails the rung (`fast_tier_verdict`). Green,
+pre-existing, flaky, unattributable or timed out all proceed to the full suite.
+Skipped when the selection is a forced full run, over `max_files` (160), or the
+rung is a delta-only run. Replayed against the week's 178 `test_selection_shadow`
+rows (2026-12-17..24): 30 were forced full; of 47 red rungs with blamed nodes,
+36 were eligible at ≤ 160 files and the tier would have caught a blamed node in
+35 of them (direct selection alone: 30), rungs whose holds summed 17.1 h
+(p50 1,691 s) plus 3.8 h of lock wait. The cost is the tier's own wall on a
+green round that would not have queued: not measured; estimated at 4–7 min,
+bounded below by the doc-claims rail (~370 s serially in the one junit report
+read). Undo: `fast_tier.enabled: false`. The `test_selection_shadow` rows keep
+flowing; from accounting 2 they also carry `tier_files` and `missed_tier` (the
+direct selection plus the rails), so the tier's miss count restarts there
+rather than inheriting misses a rail now covers.
+
+**Smaller rules on the same rung.**
+
+- *Second base sample before filing* (`red_tree_second_sample`): 6 of 38
+  red-tree items since 12-09 named only a node other runs record as flaky. A
+  node this rung's probe reproduced for the first time is sampled at base once
+  more, by node, before it is filed; an unconfirmed one is still not the
+  round's, just not filed (`red_tree_unconfirmed`). An entry this round's own
+  tier wrote to the red set does not count as earlier evidence.
+- *The lock goes after the red path's last pytest*: the backlog write, the
+  excerpts, the lineage read and the selection shadow (p50 12 s) no longer hold
+  it.
+- *The delta-only partial run* falls back to the full suite for a non-`test_*`
+  file under a test tree (a shared helper) and for a test file another test
+  imports or names (direct selection).
+- *The lineage baseline* (`_predating_baseline`) is the newest green full run
+  of a round with a `promoted` ledger row; a never-landed round's quarantined
+  skips no longer excuse the next round's.
+- *A zero-history parallel-only node in a touched file* is named the round's
+  own (`parallel_only_owned`, `own_parallel_flinch: advisory`). Not enforced:
+  replayed over the 3,136 full runs in the rounds store, the rule names 18
+  rounds and in only 8 did the node flinch again in the next 20 runs.
+- *The red-tree closer* skips the item the gating round is bound to (#5331
+  was closed by its own round's green suite and the round was then abandoned).
+
+Not done here: filing one item for a node that flinches in N of the last 20
+runs (needs a backlog filer of its own); a fresh data root for the head side
+of the attribution; the worker-count trial (§4.2f table, a coordinator
+measurement). Tests: `tests/test_automod_ar_tests_lock_queue.py`,
+`test_automod_ar_tests_reask.py`, `test_automod_ar_fast_tier.py`,
+`test_automod_ar_tests_rung_rules.py`, `test_automod_ar_red_tree_own_item.py`.
 
 ### 4.3 Rungs that run candidate code run it against scratch state
 

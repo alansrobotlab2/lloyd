@@ -86,12 +86,14 @@ def test_a_failure_under_load_that_passes_serially_is_a_pass_and_is_named(tmp_pa
     script.append((0, "53 passed in 1.39s\n"))
     r, _text, counts = g._run_suite(None)
     assert r.returncode == 0, "a fact about the box was taken for a fact about the change"
-    # Whole again, for the same reason: this grades that the re-ask named THAT FILE and
-    # nothing else, and it can only say so about the argv it did not edit.
+    # Whole again, for the same reason: this grades that the re-ask named THAT NODE and
+    # nothing else, and it can only say so about the argv it did not edit. By node id
+    # since 2026-12-24 (gate-tests review finding 1): a whole-file re-ask re-ran every
+    # sibling of the failing node, 373 s for one doc-claims file.
     assert calls[1] == [sys.executable, "-m", "pytest", "-q", "-m", GATE_MARK_EXPR,
                         f"--junitxml={g.junit_reports[1]}", "-o", "junit_family=xunit1",
-                        "tests/test_edit_diagnostics.py"], (
-        f"re-asked serially, that file only: {calls[1]}")
+                        LOAD_FLAKE], (
+        f"re-asked serially, that node only: {calls[1]}")
     assert counts["failed"] == 0 and counts["passed"] == 5896
     assert counts["parallel_only_failures"] == [LOAD_FLAKE]
     assert counts["serial_retry_files"] == ["tests/test_edit_diagnostics.py"]
@@ -1435,7 +1437,11 @@ def test_each_retried_file_is_judged_in_its_own_invocation(tmp_path, monkeypatch
     script.append((1, f"FAILED tests/test_edit_diagnostics.py::test_the_rail_costs_under_150ms"
                       f" - x\nFAILED {red} - assert 0 == 1\n2 failed, 20193 passed in 470s\n"))
     # tests/test_edit_diagnostics.py first (sorted): the usage error that used to
-    # abort the whole retry, exactly as pytest reports it.
+    # abort the whole retry, exactly as pytest reports it. Asked by node since
+    # 2026-12-24, so an exit 4 is re-asked once as the whole file before the file is
+    # recorded as having no verdict.
+    script.append((4, "ERROR: file or directory not found: "
+                      f"{CENSUS_TOKEN}\nno tests ran in 0.00s\n"))
     script.append((4, "ERROR: file or directory not found: "
                       f"{CENSUS_TOKEN}\nno tests ran in 0.00s\n"))
     script.append((1, f"FAILED {red} - assert 0 == 1\n1 failed, 60 passed in 3s\n"))
@@ -1443,11 +1449,14 @@ def test_each_retried_file_is_judged_in_its_own_invocation(tmp_path, monkeypatch
                         lambda python, root, ids, **k: ([], "repeats off for this node"))
     monkeypatch.setattr(G, "_failures_at_base", lambda *a, **k: (set(), "probe off"))
     ok, detail, data = g.rung_tests()
-    assert [c[-1] for c in calls[1:3]] == ["tests/test_edit_diagnostics.py",
-                                           "tests/test_fleet_watchdog.py"], (
-        f"the retry did not run one invocation per file: {calls[1:3]}")
+    assert [c[-1] for c in calls[1:4]] == [
+        "tests/test_edit_diagnostics.py::test_the_rail_costs_under_150ms",
+        "tests/test_edit_diagnostics.py", red], (
+        f"the retry did not run one invocation per file: {calls[1:4]}")
     assert ok is False
-    assert data["failed_node_ids"] == [red], (
+    # The file with no verdict keeps its node red (never a pass for not asking), and
+    # the file beside it got its own verdict.
+    assert red in data["failed_node_ids"], (
         "the file beside the usage error got no verdict")
     assert "cannot say which tests broke" not in detail, detail
     assert data["serial_retry_no_verdict"] == ["tests/test_edit_diagnostics.py"]

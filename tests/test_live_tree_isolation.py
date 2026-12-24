@@ -212,8 +212,9 @@ def test_the_tests_rung_asks_for_the_isolated_home():
     """Every rung that executes CANDIDATE test code, and no others — the
     tool-choice rungs deliberately run from the live tree."""
     src = (ROOT / "scripts" / "automod" / "gate.py").read_text()
-    assert src.count("isolate_home=True") == 3, \
-        "expected the suite, the base probe and the flake re-confirm"
+    assert src.count("isolate_home=True") == 5, \
+        ("expected the suite, the base probe, the flake re-confirm, and since 2026-12-24 "
+         "the fast tier and the red-tree second base sample")
     suite = src.split("base_cmd = [str(self.python)", 1)[1][:400]
     assert "self._child_env(isolate_home=True)" in suite, \
         "the tests rung is the one that runs the candidate's own fixtures"
