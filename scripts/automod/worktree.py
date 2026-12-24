@@ -217,6 +217,14 @@ def squash_onto(worktree: Path, base: str, message: str, *,
 
     A single-commit branch is left alone: there is nothing to squash, and
     rewriting it would change a sha the gate recorded for no gain.
+
+    The commit is built from the gated HEAD's own tree with `commit-tree` and
+    the branch moved with `update-ref` (2026-12-23 landing review, finding 9):
+    neither reads the index or the working directory, so an uncommitted file
+    in the worktree can neither be swept into what lands nor stop the squash.
+    It used to (`reset --soft` + `commit` needed a clean tree), the squash and
+    the reword were then both skipped, and #5339 failed its landing on a
+    foreign co-author line the reword would have removed.
     """
     old = head(worktree)
     if not old:
@@ -226,12 +234,9 @@ def squash_onto(worktree: Path, base: str, message: str, *,
     count = git(worktree, "rev-list", "--count", f"{base}..{old}")
     if count.returncode != 0 or int(count.stdout.strip() or 0) < 2:
         return None, "one commit or none: nothing to squash"
-    if git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip():
-        return None, "worktree has uncommitted changes"
     old_tree = git(worktree, "rev-parse", f"{old}^{{tree}}").stdout.strip()
-    # The history is kept BEFORE the branch moves: killed between the reset
-    # and the commit, the branch sits at `base` and the round's commits would
-    # otherwise be reachable only through the reflog.
+    # The history is kept BEFORE the branch moves, so no kill can leave the
+    # round's commits reachable only through the reflog.
     prior = git(worktree, "rev-parse", "-q", "--verify", keep_ref).stdout.strip() if keep_ref else ""
     if keep_ref and git(worktree, "update-ref", keep_ref, old).returncode != 0:
         return None, f"could not write {keep_ref}; branch untouched"
@@ -240,18 +245,38 @@ def squash_onto(worktree: Path, base: str, message: str, *,
         if keep_ref:
             git(worktree, *(("update-ref", keep_ref, prior) if prior
                             else ("update-ref", "-d", keep_ref)))
-    if git(worktree, "reset", "--soft", base).returncode != 0:
-        _unkeep()
-        return None, "reset --soft failed"
-    commit = git(worktree, "commit", "-q", "--no-verify", "-m", message)
-    new = head(worktree)
-    new_tree = git(worktree, "rev-parse", "HEAD^{tree}").stdout.strip() if new else ""
-    if commit.returncode != 0 or not new or new == base or new_tree != old_tree:
-        git(worktree, "reset", "--hard", old)
+    made = git(worktree, "commit-tree", old_tree, "-p", base, "-m", message)
+    new = (made.stdout or "").strip() if made.returncode == 0 else ""
+    new_tree = git(worktree, "rev-parse", f"{new}^{{tree}}").stdout.strip() if new else ""
+    if not new or new == base or new_tree != old_tree:
         _unkeep()
         return None, (f"squash did not reproduce the gated tree "
-                      f"({(commit.stderr or '').strip()[:160]}); branch restored")
+                      f"({(made.stderr or '').strip()[:160]}); branch restored")
+    # Compare-and-swap on the checked-out branch: only from `old`, and the
+    # index and working tree are not touched.
+    if git(worktree, "update-ref", "-m", "automod: squash at landing", "HEAD", new, old).returncode != 0:
+        _unkeep()
+        return None, "update-ref of the branch failed; branch restored"
     return new, f"squashed {count.stdout.strip()} commits ({old[:8]} → {new[:8]}), same tree"
+
+
+def restore_branch(worktree: Path, gated: str) -> bool:
+    """Put the worktree's branch back on `gated` (the head `gate.json` names)
+    after a landing that rewrote it (squash, reword) failed before its merge.
+
+    `update-ref` of HEAD: the index and the working tree are left alone, and
+    after a squash or a reword they already hold `gated`'s tree, so the
+    worktree reads clean exactly as it did when it was gated. Without this a
+    failed fast-forward left the branch on the squashed sha, which no
+    `gate.json` names, and the reaper read the round as never judged (the
+    2026-12-23 landing review, finding 2). True when the branch is on `gated`.
+    """
+    if not gated:
+        return False
+    if head(worktree) == gated:
+        return True
+    git(worktree, "update-ref", "-m", "automod: restore the gated head", "HEAD", gated)
+    return head(worktree) == gated
 
 
 def reword_onto(worktree: Path, base: str, reword, *,
@@ -286,8 +311,9 @@ def reword_onto(worktree: Path, base: str, reword, *,
     commits = (listed.stdout or "").split()
     if listed.returncode != 0 or not commits:
         return None, "no commits to reword"
-    if git(worktree, "status", "--porcelain", "--untracked-files=no").stdout.strip():
-        return None, "worktree has uncommitted changes"
+    # No clean-tree requirement: every commit is built with `commit-tree` from
+    # its own tree and the branch is moved with `update-ref`, neither of which
+    # reads the index or the working directory (finding 9, as `squash_onto`).
     parent, changed = base, 0
     for sha in commits:
         meta = git(worktree, "log", "-1", "--format=%an%x00%ae%x00%aI%x00%B", sha).stdout
@@ -313,9 +339,9 @@ def reword_onto(worktree: Path, base: str, reword, *,
     old_tree = git(worktree, "rev-parse", f"{old}^{{tree}}").stdout.strip()
     if git(worktree, "rev-parse", f"{parent}^{{tree}}").stdout.strip() != old_tree:
         return None, "rewording did not reproduce the gated tree; branch untouched"
-    if git(worktree, "reset", "--soft", parent).returncode != 0:
-        git(worktree, "reset", "--soft", old)
-        return None, "reset --soft failed; branch restored"
+    if git(worktree, "update-ref", "-m", "automod: reword at landing", "HEAD", parent,
+           old).returncode != 0:
+        return None, "update-ref of the branch failed; branch untouched"
     if keep_ref and git(worktree, "rev-parse", "-q", "--verify", keep_ref).returncode != 0:
         git(worktree, "update-ref", keep_ref, old)
     return parent, f"reworded {changed} of {len(commits)} commit(s) ({old[:8]} → {parent[:8]}), same tree"

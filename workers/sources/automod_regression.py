@@ -1394,6 +1394,8 @@ def pending_promotions(now: float | None = None) -> list[dict]:
     events = S.read_events(limit=4000)
     checked = {str(e.get("commit") or "") for e in events
                if e.get("event") == "regression_check" and S.regression_measured(e)}
+    checked |= {str(e.get("commit") or "") for e in events
+                if e.get("event") == NOT_APPLICABLE_EVENT}
     reverted = S.reverted_commits(events)
     skips: dict[str, int] = {}
     for e in events:
@@ -1549,6 +1551,11 @@ def run_pending(max_checks: int | None = None) -> list[dict]:
             if not pending:
                 break
             subject = pending[0]
+            if regression_not_applicable(subject.get("changed_paths")):
+                record_not_applicable(subject)
+                done.append({"commit": subject["commit"], "status": "not_applicable",
+                             "summary": "touched only docs or tests", "regressed": False})
+                continue
             logger.info("measuring %s against %s (%d pending)", subject["commit"][:8],
                         str(subject.get("parent"))[:8], len(pending))
             _arm_watchdog(subject["commit"])
@@ -2465,3 +2472,38 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# ── a landing that cannot move the measurement is not measured (the 2026-12-23
+# landing review, finding 12) ───────────────────────────────────────────────
+#
+# Both arms of the check run the retrieval eval on one pinned corpus. A landing
+# that changed only markdown, `tests/` or `architecture/` runs identical code in
+# both arms, so the comparison can only report noise: 22 of 70 checks in the
+# week to 2026-12-23, about 2.4 hours of GPU and CPU beside the suite. Such a
+# promotion gets one `regression_not_applicable` row — the queue reads it as
+# answered, and the scorecard can count it apart from a measurement — and no
+# run. `eval/` is deliberately NOT inert here (it holds the corpora and the
+# pins the check reads), nor is anything the landing allowlist calls inert for
+# a restart.
+
+NOT_APPLICABLE_EVENT = "regression_not_applicable"
+_INERT_PREFIXES = ("tests/", "architecture/")
+
+
+def regression_not_applicable(changed_paths) -> bool:
+    """True when every changed path is markdown, under `tests/` or under
+    `architecture/`. An empty or unknown list is never inert: it is measured."""
+    paths = [str(p) for p in (changed_paths or []) if str(p).strip()]
+    return bool(paths) and all(p.endswith(".md") or p.startswith(_INERT_PREFIXES)
+                               for p in paths)
+
+
+def record_not_applicable(subject: dict) -> None:
+    from scripts.automod import state as S
+    paths = [str(p) for p in subject.get("changed_paths") or []]
+    S.append_event({"event": NOT_APPLICABLE_EVENT, "commit": subject.get("commit"),
+                    "parent": subject.get("parent"), "round_id": subject.get("round_id"),
+                    "status": "not_applicable", "n_paths": len(paths),
+                    "detail": "touched only markdown, tests/ or architecture/: both arms "
+                              "would run identical code on one pinned corpus"})

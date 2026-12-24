@@ -536,6 +536,7 @@ def _die_loudly_on_signal(round_id: str):
             return
         S.append_event({"event": "land_failed", "round_id": round_id, "ok": False,
                         "external_blocker": True, "killed_by_signal": int(signum),
+                        "blocker_kind": "signal",
                         "detail": (f"the landing process was killed by signal {int(signum)} before it "
                                    f"promoted anything — a foreground `round land` under a Bash "
                                    f"timeout does this; use automod_land")})
@@ -610,14 +611,18 @@ def land(round_id: str, *, dry_run: bool = False, force: bool = False) -> dict:
             S.append_event({"event": "land_wait_rounds", "round_id": round_id, "ok": ok,
                             "detail": why, "waited_s": round(time.time() - waited_from, 1)})
             if not ok:
-                P._land_failed(round_id, why, external=True, waited_rounds=True)
-        lock = _land_lock(round_id, dry_run=dry_run,
-                          wait_settle=dry_run or bool(eager))
-        try:
-            result = P.promote(round_id, wt, report["base"],
-                               gate_report=report, dry_run=dry_run)
-        finally:
-            lock.release()
+                P._land_failed(round_id, why, external=True, waited_rounds=True,
+                               blocker_kind="idle_timeout")
+        if not dry_run and P.chase_outside_lock():
+            result = _land_queued(round_id, wt, report, eager=bool(eager))
+        else:
+            lock = _land_lock(round_id, dry_run=dry_run,
+                              wait_settle=dry_run or bool(eager))
+            try:
+                result = P.promote(round_id, wt, report["base"],
+                                   gate_report=report, dry_run=dry_run)
+            finally:
+                lock.release()
         if not dry_run:
             W.remove(round_id, keep_branch=False, repo=LIVE_ROOT)
     except Exception as exc:  # noqa: BLE001 — recorded, then re-raised unchanged
@@ -634,6 +639,50 @@ def land(round_id: str, *, dry_run: bool = False, force: bool = False) -> dict:
     if not dry_run and result.get("deferred"):
         result["flush"] = maybe_flush(by=f"land {round_id}")
     return result
+
+
+def _land_queued(round_id: str, wt: Path, report: dict, *, eager: bool) -> dict:
+    """`promote` with the chase OUTSIDE the automod lock (`chase_outside_lock`).
+
+    Holds the landing-queue lock (`S.land_queue_lock_path`) for the whole
+    landing, so one landing chases at a time as before and a flush or an
+    arch-review commit waits for it. Takes the automod lock (`_land_lock`, the
+    chamber's settle wait included) and calls `promote(chase=False)`, which
+    reads live HEAD before it writes anything and raises `HeadMoved` instead of
+    chasing under the lock. On that, the automod lock is released and the
+    chase runs holding only the queue (`P.chase_to_live`), so `round start` is
+    free meanwhile; then the merge is tried again, at most `P.max_chases()`
+    re-gates in all. A `HeadMoved` after a chase is a race the re-check
+    caught (`land_head_moved`); before any chase it is just `main` having
+    moved since the gate, the common chase.
+
+    Lock order: land-queue, then automod (then gate-tests and gate-canary,
+    inside a chase the eager path still runs in its drain). The chase itself
+    takes gate-tests and gate-canary holding land-queue alone. Nothing holding
+    a later lock waits for an earlier one (state.py "The landing queue").
+    """
+    queue = S.Lock(S.land_queue_lock_path(), owner=f"land-{round_id}").acquire_wait(
+        LAND_LOCK_MAX_WAIT, poll=LAND_LOCK_POLL)
+    try:
+        base, gate_report, chases = report["base"], report, 0
+        while True:
+            lock = _land_lock(round_id, wait_settle=eager)
+            try:
+                return P.promote(round_id, wt, base, gate_report=gate_report, chase=False)
+            except P.HeadMoved as moved:
+                print(f"[land] {round_id}: {moved}; chasing outside the automod lock")
+                if chases:
+                    S.append_event({"event": "land_head_moved", "round_id": round_id,
+                                    "ok": True, "chases": chases, "detail": str(moved)[:300]})
+            finally:
+                lock.release()
+            if chases >= P.max_chases():
+                P._land_failed(round_id, f"main kept moving: chased {chases} time(s); "
+                                         f"land it again", external=True,
+                               blocker_kind="ff_race", chases=chases)
+            base, gate_report, chases = P.chase_to_live(round_id, wt, base, gate_report, chases)
+    finally:
+        queue.release()
 
 
 def _clear_dead_landing_record(round_id: str) -> None:
@@ -1004,12 +1053,17 @@ def gate_detached(round_id: str, *, by: str, skip_smoke: bool = False,
     return {"pid": pid, "log": str(log)}
 
 
-def flush(*, now: bool = False, by: str = "cli", reason: str = "") -> dict:
+def flush(*, now: bool = False, by: str = "cli", reason: str = "", gap: bool = False) -> dict:
     """`round flush [--now]`: restart once for everything the land train holds
     and open its window (`P.flush_pending`). Waits for implement turns and for
     idle like a landing; `--now` does neither and every turn in flight dies
     with the restart and is re-offered."""
-    return P.flush_pending(reason or f"flush by {by}", kill_turns=now, by=by)
+    # A flush the natural-gap trigger started says so in `by` (`maybe_flush`
+    # passes the trigger's reason through), so the detached spawn needs no
+    # flag of its own.
+    gap = gap or P.GAP_FLUSH_REASON in str(by)
+    return P.flush_pending(reason or f"flush by {by}", kill_turns=now, by=by,
+                           **({"gap": True} if gap else {}))
 
 
 def flush_detached(*, by: str, now: bool = False) -> dict:
@@ -1699,6 +1753,9 @@ def main(argv=None) -> int:
                          "dies with the restart and is re-offered")
     fl.add_argument("--by", default="cli", help="who asked, for the ledger")
     fl.add_argument("--reason", default="")
+    fl.add_argument("--gap", action="store_true",
+                    help="started at a natural gap: refuse a busy pool and cap the idle wait "
+                         "(automod.landing.gap_flush_idle_max_s)")
     sc = sub.add_parser("scorecard", help="how the unattended loop is doing, from the ledger")
     sc.add_argument("--since", default="7d")
     sc.add_argument("--json", action="store_true")
@@ -1775,7 +1832,7 @@ def main(argv=None) -> int:
                                          skip_idle=args.skip_idle),
                          indent=2, default=str))
     elif args.cmd == "flush":
-        print(json.dumps(flush(now=args.now, by=args.by, reason=args.reason),
+        print(json.dumps(flush(now=args.now, by=args.by, reason=args.reason, gap=args.gap),
                          indent=2, default=str))
     elif args.cmd == "scorecard":
         from scripts.automod import scorecard as SC

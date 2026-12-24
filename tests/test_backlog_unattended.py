@@ -2185,8 +2185,9 @@ def test_a_landing_owns_its_marker_and_a_dry_run_leaves_it_alone(monkeypatch, tm
         return {"promoted": True}
     monkeypatch.setattr(R.P, "promote", promote)
     monkeypatch.setattr(R.W, "remove", lambda *a, **k: None)
-    monkeypatch.setattr(R.S, "Lock", lambda owner="": type("L", (), {
-        "acquire": lambda self: self, "release": lambda self: None})())
+    monkeypatch.setattr(R.S, "Lock", lambda *a, owner="": type("L", (), {
+        "acquire": lambda self: self, "acquire_wait": lambda self, *a, **k: self,
+        "release": lambda self: None})())
     monkeypatch.setattr(S, "require_enabled", lambda *a, **k: None)
     # The chamber is production's business, not this test's — and stubbing the
     # WAIT alone was not enough. `_land_lock` re-reads `current.json` after it

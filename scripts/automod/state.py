@@ -824,24 +824,53 @@ def set_pause(seconds: float, cap: float = 1800.0, *,
     `expires_at` on the set row is what dates it.
     """
     seconds = max(0.0, min(float(seconds), cap))
-    refreshed = pause_remaining() > 0.0
+    remaining = pause_remaining()
+    refreshed = remaining > 0.0
     PAUSE_PATH.parent.mkdir(parents=True, exist_ok=True)
     started = time.time()
     expiry = started + seconds
-    PAUSE_PATH.write_text(str(expiry), encoding="utf-8")
+    # Never shorten a lease somebody holds (2026-12-21, twice): `_flush_locked`
+    # overwrote an 1800 s hand-session lease with its 120 s one and then
+    # cleared it. A longer lease already on disk stays exactly as written, and
+    # is not this process's to clear (`clear_pause` compares the text).
+    kept = refreshed and started + remaining >= expiry
+    if kept:
+        expiry = started + remaining
+    else:
+        text = str(expiry)
+        PAUSE_PATH.write_text(text, encoding="utf-8")
+        _PAUSE_WRITTEN["text"] = text
     _record_edge({"event": PAUSE_SET_EVENT, "by": str(by or _caller())[:100],
                   "started_at": now_iso(), "seconds": seconds,
                   "expires_at": expiry, "refreshed": refreshed,
+                  **({"kept_longer_lease": True} if kept else {}),
                   "path": str(PAUSE_PATH)})
     return expiry
 
 
+#: The lease text this process last wrote, so `clear_pause` removes only its
+#: own lease and never one a hand session or another process took (the
+#: 2026-12-23 landing review, finding 8).
+_PAUSE_WRITTEN: dict = {"text": None}
+
+
 def clear_pause(*, by: str | None = None) -> bool:
-    """Release the lease and record it — True only if a lease file was removed."""
+    """Release the lease this process wrote and record it — True only if a
+    lease file was removed. A lease whose text is not the one this process
+    last wrote belongs to somebody else and is left standing to expire."""
+    try:
+        text = PAUSE_PATH.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        text = None
+    if text is not None and text != (_PAUSE_WRITTEN.get("text") or "").strip():
+        return False
     try:
         PAUSE_PATH.unlink()
     except FileNotFoundError:
         return False
+    _PAUSE_WRITTEN["text"] = None
     _record_edge({"event": PAUSE_CLEAR_EVENT, "by": str(by or _caller())[:100],
                   "path": str(PAUSE_PATH)})
     return True
@@ -1972,6 +2001,9 @@ def landing_lock(path: Path | None = None) -> dict | None:
     `round.land` takes the lock (`round.py`) before the promoter writes
     `current.json` as `landing`, and holds it across the under-lock re-gate
     and `wait_idle` — measured 449 s on 2026-09-17, tests rung 408 s of it.
+    (With `automod.landing.chase_outside_lock` the re-gate runs under the
+    landing-queue lock instead, `land_queue_lock_path`, and this one is held
+    only for the merge — and, on an eager landing, its idle wait.)
     Through that whole window the two reads the implement loop had —
     `read_current()` and `git worktree list` — both said nothing was landing,
     and the round it dispatched at 18:22:05Z could not open while its own
@@ -2337,3 +2369,65 @@ def vault_land_outcome(*, item_id=None, session_id: str | None = None,
         "paths": wanted,
         "ledger": str(ledger or LEDGER_PATH),
     }
+
+
+# ---------------------------------------------------------------------------
+# The landing queue (the 2026-12-23 landing review, finding 1)
+# ---------------------------------------------------------------------------
+#
+# A landing whose `main` moved re-runs the whole gate (the chase). Until this
+# lock it did so holding the automod lock, which `round start` takes without
+# waiting: 754 lock-held minutes in the week to 2026-12-23, 471 of them the loop
+# at zero turns. With `automod.landing.chase_outside_lock` on, `round.land`
+# holds THIS lock across the chase and takes the automod lock only for the
+# merge, re-checking live HEAD inside it. One landing chases at a time, as
+# before; rounds start meanwhile.
+#
+# Lock order, everywhere: land-queue, then automod, then gate-tests, then
+# gate-canary. Nothing that holds a later lock in that list waits for an
+# earlier one, so no wait-for cycle exists (tests/test_automod_ar_land_queue.py
+# replays it). A non-blocking `acquire` cannot deadlock and may be taken in any
+# order.
+
+def land_queue_lock_path() -> Path:
+    """Beside the automod lock, derived from it so a test that redirects
+    `LOCK_PATH` (conftest does, for every test) redirects this too."""
+    return LOCK_PATH.parent / "land-queue.lock"
+
+
+def round_gates_unlanded(*, exclude: str = "", work_root: Path | None = None) -> list[str]:
+    """Round ids whose gate is running, or passed and not yet landed, or whose
+    landing is running. One `scandir` of the open round worktrees (`~/lloyd-work`),
+    never the 2,000-odd round directories.
+
+    What a commit onto live `main` would force to re-run its whole suite at
+    landing: `arch_review` defers on it (finding 4 — in 9 of 19 chases the first
+    moved commit was an arch-review doc commit, and in all 19 the moved range
+    shared no path with the round). A passed gate is one whose `gate.json` is
+    `ok` and names the head the worktree still holds; a round that already
+    `promoted` has had its worktree removed. Never raises: an unreadable round
+    is not counted.
+    """
+    from scripts.automod import worktree as W
+    root = work_root or W.WORK_ROOT
+    out: list[str] = []
+    try:
+        names = sorted(e.name for e in os.scandir(root) if e.is_dir())
+    except OSError:
+        return out
+    for rid in names:
+        if rid == exclude or not W.valid_round_id(rid):
+            continue
+        try:
+            if gate_in_progress(rid) or land_in_progress(rid):
+                out.append(rid)
+                continue
+            report = read_json(ROUNDS_DIR / rid / "gate.json") or {}
+            if report.get("ok") is not True or not report.get("head"):
+                continue
+            wt = root / rid / "home" / "lloyd"
+            if wt.is_dir() and W.head(wt) == str(report.get("head")):
+                out.append(rid)
+        except Exception:  # noqa: BLE001 — an unreadable round is not a gate
+            continue
+    return out

@@ -410,7 +410,7 @@ def wait_for_rounds(ceiling: float, *, source: str = "autocode",
 
 
 def wait_idle(max_wait: float | None = None, *, drain: bool = True,
-              pause_pool: bool = True) -> tuple[bool, str]:
+              pause_pool: bool = True, hard_cap: float | None = None) -> tuple[bool, str]:
     """Drain, then require N consecutive quiet polls before touching anything.
 
     "Quiet" means all three counters are zero. `harness_runs` is the one that
@@ -456,6 +456,11 @@ def wait_idle(max_wait: float | None = None, *, drain: bool = True,
     """
     global _POOL_PAUSED_BY_US, _pool_pause_refreshed_at
     max_wait, hard_max = _idle_budget(max_wait)
+    if hard_cap is not None:
+        # A whole-wait cap, pool jobs included: a flush started at a natural
+        # gap must not hold the loop behind a worker job (finding 6).
+        hard_max = min(hard_max, float(hard_cap))
+        max_wait = min(max_wait, hard_max)
     if pause_pool and pool_paused() is False and set_pool_paused(True):
         _POOL_PAUSED_BY_US = True
         _pool_pause_refreshed_at = time.time()
@@ -1139,8 +1144,14 @@ def settle_attribution(round_id: str, worktree: Path, base: str) -> tuple[str | 
                               author=landing_author(worktree))
     stray = foreign_coauthors(worktree, base)
     if stray:
+        # A dirty worktree used to skip the reword and fail here charged to the
+        # round (#5339). The reword no longer needs a clean tree; should dirt
+        # still be present when this fires, it is the worktree's state at
+        # landing, not the gated change, and the reaper may land it again.
+        dirty = bool(W.git(worktree, "status", "--porcelain",
+                           "--untracked-files=no").stdout.strip())
         _land_failed(round_id, f"the branch would credit {stray[0]!r} on main ({note})",
-                     external=False)
+                     external=dirty, **({"blocker_kind": "dirty_worktree"} if dirty else {}))
     return new, note
 
 
@@ -1352,7 +1363,8 @@ def _regate_after_move(round_id: str, worktree: Path, live: Path, base: str,
                      f"main moved to {live_head[:8]} since the gate ran; rebased and "
                      f"retested, and the `{failed.get('name')}` rung failed: "
                      f"{failed.get('detail', '')[:300]}",
-                     external=True, rung=failed.get("name"), moved_to=live_head)
+                     external=True, rung=failed.get("name"), moved_to=live_head,
+                     **_chase_blocker(failed))
     # The failure path above has always left a row; the SUCCESS below left none, so
     # a caught-and-recovered move was indistinguishable from a routine re-gate —
     # the ordinary `gate` rows are the same either way. One row on the passing path
@@ -1471,7 +1483,8 @@ def _venv_swap_blocked(live: Path, gate_report: dict | None) -> str | None:
 
 
 def promote(round_id: str, worktree: Path, base: str, *,
-            gate_report: dict | None = None, dry_run: bool = False) -> dict:
+            gate_report: dict | None = None, dry_run: bool = False,
+            chase: bool = True) -> dict:
     live = LIVE_ROOT
     mark_merged(False)
     head = W.head(Path(worktree))
@@ -1520,7 +1533,7 @@ def promote(round_id: str, worktree: Path, base: str, *,
     train = restart_deferred()[0]
     if train and not landing_is_eager(W.changed_paths(Path(worktree), base), gate_report):
         return merge_round(round_id, worktree, base, gate_report=gate_report,
-                           dry_run=dry_run)
+                           dry_run=dry_run, chase=chase)
 
     # One promotion under observation at a time. A second landing overwrote
     # `current.json`, so the first promotion never settled, never advanced the
@@ -1547,6 +1560,10 @@ def promote(round_id: str, worktree: Path, base: str, *,
     live_head = subprocess.run(["git", "-C", str(live), "rev-parse", "HEAD"],
                                capture_output=True, text=True, timeout=W.GIT_READ_TIMEOUT_S).stdout.strip()
     if live_head != base:
+        if not chase:
+            # The caller chased outside the automod lock and `main` moved
+            # again before this lock was taken: it chases again out there.
+            raise HeadMoved(f"main moved to {live_head[:8]} after the chase (base {base[:8]})")
         # The tree is shared. Rebase and retest rather than refuse — the
         # gate's own preflight does the rebase; see `_regate_after_move`.
         base, head, gate_report = _regate_after_move(round_id, Path(worktree), live,
@@ -1672,15 +1689,20 @@ def promote(round_id: str, worktree: Path, base: str, *,
         # rounds were parked, re-triaged and re-implemented from scratch
         # while their commits sat on kept branches. As a `land_failed` with
         # `external_blocker`, the item keeps its attempt and its branch.
-        _land_failed(round_id, why, external=True, waited_idle=True)
+        _land_failed(round_id, why, external=True, waited_idle=True,
+                     blocker_kind="idle_timeout")
     if restart:
         set_drain(True, drain_ttl())
     merged = False
+    gated = head   # what `gate.json` names; the branch goes back here on any pre-merge failure
     try:
         status, body = _get(f"{BACKEND}/health")
         turns = (body or {}).get("turns") or {}
         if restart and (turns.get("active") or turns.get("queued") or turns.get("harness_runs")):
-            raise PromoteError(f"a turn started during the drain handshake: {turns}")
+            # On the ledger as the infrastructure's, like the idle give-up: it
+            # used to be a bare raise, which only `land_refused` recorded.
+            _land_failed(round_id, f"a turn started during the drain handshake: {turns}",
+                         external=True, blocker_kind="drain_handshake")
 
         # The idle wait can take fifteen minutes, and the human is still
         # committing. One more chase, inside the drain so nothing starts
@@ -1691,6 +1713,7 @@ def promote(round_id: str, worktree: Path, base: str, *,
         if live_now != base:
             base, head, gate_report = _regate_after_move(round_id, Path(worktree), live,
                                                          base, live_now)
+            gated = head
             refresh_pool_pause(force=True)
             if restart:
                 # A job claimed while the gate ran would die in the restart.
@@ -1700,7 +1723,8 @@ def promote(round_id: str, worktree: Path, base: str, *,
                                  "a worker job started while the landing re-gated: "
                                  + ", ".join(sorted({str(j.get("source")) for j in jobs}))
                                  + " — not restarting over it",
-                                 external=True, waited_idle=True)
+                                 external=True, waited_idle=True,
+                                 blocker_kind="drain_handshake")
                 set_drain(True, drain_ttl())
             live_head = live_now
             changed = W.changed_paths(Path(worktree), base)
@@ -1757,8 +1781,9 @@ def promote(round_id: str, worktree: Path, base: str, *,
             _land_failed(round_id,
                          f"fast-forward failed after rebasing and retesting: "
                          f"{merge.stderr.strip()[:300]}",
-                         external=True)
+                         external=True, blocker_kind="ff_race")
         merged = True
+        _carry_red_set(round_id, head, gate_report)
 
         if not restart:
             # Asked again now that the files have moved: a module imported
@@ -1880,8 +1905,10 @@ def promote(round_id: str, worktree: Path, base: str, *,
             # take this same path and stop, restore and restart the services
             # for a tree that was already exactly where it belonged. With
             # uncommitted edits tolerated in that tree, the restore would also
-            # have stashed them out from under the human's editor.
+            # have stashed them out from under the human's editor. The branch
+            # goes back on the gated head: the squash and the reword ran first.
             S.clear_current()
+            W.restore_branch(Path(worktree), gated)
             raise
         # Any failure between the merge and the verification: revert now
         # rather than waiting for the guardian's next tick. Uncommitted edits
@@ -2333,7 +2360,7 @@ def _revert_in_place(live: Path, commits: list[str]) -> str:
 
 
 def _rollback_inline(live: Path, target: str, commits: list[str], *,
-                     venv_swapped: bool = False) -> dict:
+                     venv_swapped: bool = False, restart: bool = True) -> dict:
     """Take this landing's `commits` (oldest first) off `main`, inline.
 
     The guardian's route rule: `reset --keep target` only when HEAD is the
@@ -2346,7 +2373,16 @@ def _rollback_inline(live: Path, target: str, commits: list[str], *,
 
     Every leg must succeed — the tree move, both restarts, both health
     waits — or this raises (`RollbackLegFailed` once the tree has moved).
-    Returns the evidence record (tag, patch) with `route` and `restored`."""
+    Returns the evidence record (tag, patch) with `route` and `restored`.
+
+    `restart=False` is the land train's merge undone before any flush ran it
+    (finding 7 of the 2026-12-23 landing review): nothing running loaded the
+    merged code, so the services are neither stopped nor restarted and no lease
+    is taken — the tree alone moves back. A reverted landing that had changed a
+    service definition or the guardian has the reverted definitions applied
+    again (`_apply_service_changes`), as the landing applied its own (finding
+    11): a revert that leaves supervisord or the staged guardian on the
+    reverted change is not symmetric with the landing."""
     commits = [str(c) for c in commits if c]
     if not commits or not target:
         raise PromoteError("nothing named to roll back")
@@ -2359,10 +2395,11 @@ def _rollback_inline(live: Path, target: str, commits: list[str], *,
     route = ("reset" if head == commits[-1]
              and mod.range_is_exactly(str(live), target, head, commits) else "revert")
     stopped = moved = False
-    S.set_pause(RESTART_LEASE)   # our own stop is not a crash
+    if restart:
+        S.set_pause(RESTART_LEASE)   # our own stop is not a crash
     try:
-        stopped = True
-        for program in ("lloyd-backend", "lloyd-mcp"):
+        for program in (("lloyd-backend", "lloyd-mcp") if restart else ()):
+            stopped = True
             stop_process(program, wait=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         evidence = _preserve_evidence(live, S.BROKEN_DIR / stamp, f"guardian-broken-{stamp}")
@@ -2386,7 +2423,11 @@ def _rollback_inline(live: Path, target: str, commits: list[str], *,
                 # `.venvs/lloyd` may now be missing: said on the row, not only raised.
                 evidence["venv_swap_back_failed"] = f"{type(exc).__name__}: {exc}"[:300]
                 raise PromoteError(f"swap_venv_back failed: {exc}") from exc
-        for program, health in (("lloyd-mcp", MCP_HEALTH), ("lloyd-backend", f"{BACKEND}/health")):
+        svc = _reverted_service_paths(live, commits)
+        if svc:
+            evidence["service_changes"] = _apply_service_changes(svc)
+        for program, health in ((("lloyd-mcp", MCP_HEALTH), ("lloyd-backend", f"{BACKEND}/health"))
+                                if restart else ()):
             S.set_pause(RESTART_LEASE)
             ok, msg = _restart_program(program)
             if not ok:
@@ -2405,7 +2446,8 @@ def _rollback_inline(live: Path, target: str, commits: list[str], *,
             raise leg from exc
         raise
     finally:
-        S.clear_pause()
+        if restart:
+            S.clear_pause()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -2603,6 +2645,7 @@ def _release_stranded_locked(live: Path, *, by: str) -> dict | None:
             entry["merged_ts"] = e.get("merged_ts") or entry["queued_ts"]
             S.append_pending(entry)
         requeued.append(c)
+    _backfill_promoted(entries, cur, by=by)
     S.clear_current()
     S.append_event({"event": "current_cleared", "ok": True, "by": by,
                     "round_id": cur.get("round_id"), "commit": cur.get("commit"),
@@ -2660,7 +2703,8 @@ def merge_announcement(title: str, n_files: int, pending: int, restart: bool) ->
 
 
 def merge_round(round_id: str, worktree: Path, base: str, *,
-                gate_report: dict | None = None, dry_run: bool = False) -> dict:
+                gate_report: dict | None = None, dry_run: bool = False,
+                chase: bool = True) -> dict:
     """Land a round by merging it, and leave the restart to the flush.
 
     The same refusals, chase and squash as `promote`, in the same order —
@@ -2677,7 +2721,16 @@ def merge_round(round_id: str, worktree: Path, base: str, *,
     treats as any other; killed before the merge, an entry whose commit is
     not, which the flush drops. A `landing` record (a flush or an eager
     landing mid-restart) still refuses — though under the automod lock that
-    record's writer cannot be running, so it is a dead one."""
+    record's writer cannot be running, so it is a dead one.
+
+    A retryable failure keeps the round (2026-12-23 landing review, finding
+    2): the chase repeats while `main` keeps moving, up to `max_chases`;
+    HEAD is read again just before the fast-forward, and a race there goes
+    back to the chase rather than failing; and any failure before the merge
+    puts the branch back on the gated head (`W.restore_branch`), because the
+    squash and the reword rewrite it first. With `chase=False` the caller
+    already chased outside the automod lock (`round.land`, `chase_outside_lock`)
+    and a moved `main` raises `HeadMoved` for it to chase again there."""
     live = LIVE_ROOT
     mark_merged(False)
     head = W.head(Path(worktree))
@@ -2697,11 +2750,44 @@ def merge_round(round_id: str, worktree: Path, base: str, *,
             + (" (matched by content, not SHA — this change was reverted before "
                "and has been re-derived)" if tree_hash and not S.is_denied(commit=head)
                else ""))
-    live_head = _live_head(live)
-    if live_head != base:
-        base, head, gate_report = _regate_after_move(round_id, Path(worktree), live,
+    chases = 0
+    while True:
+        try:
+            base, head, gate_report, live_head, changed, tree_hash, chases = _chase_for_merge(
+                round_id, Path(worktree), live, base, head, gate_report, changed,
+                tree_hash, chases, chase=chase)
+            return _merge_once(round_id, worktree, live, base, head, gate_report,
+                               changed, tree_hash, live_head, dry_run=dry_run)
+        except _FastForwardRace as race:
+            # `main` moved between the chase and the fast-forward. The branch is
+            # back on the gated head and nothing is pending: chase again, or
+            # hand the move to the caller that chases outside the lock.
+            if not chase:
+                raise HeadMoved(str(race)) from race
+            continue
+
+
+def _chase_for_merge(round_id: str, worktree: Path, live: Path, base: str, head: str,
+                     gate_report: dict | None, changed: list[str], tree_hash,
+                     chases: int, *, chase: bool):
+    """Chase a moved `main` until the round's base is live HEAD, at most
+    `max_chases()` re-gates in all for this landing; the refusals after each
+    are `merge_round`'s as before."""
+    while True:
+        live_head = _live_head(live)
+        if live_head == base:
+            return base, head, gate_report, live_head, changed, tree_hash, chases
+        if not chase:
+            raise HeadMoved(f"main moved to {live_head[:8]} after the chase (base {base[:8]})")
+        if chases >= max_chases():
+            _land_failed(round_id, f"main kept moving: chased {chases} time(s) and it moved "
+                                   f"again, to {live_head[:8]}; land it again",
+                         external=True, blocker_kind="ff_race", chases=chases,
+                         moved_to=live_head)
+        base, head, gate_report = _regate_after_move(round_id, worktree, live,
                                                      base, live_head)
-        changed = W.changed_paths(Path(worktree), base)
+        chases += 1
+        changed = W.changed_paths(worktree, base)
         tree_hash = S.changed_tree_hash(worktree, head, changed)
         if S.is_denied(commit=head, tree_hash=tree_hash):
             _land_failed(round_id, f"{head[:8]} (rebased) is on the rollback denylist",
@@ -2712,6 +2798,13 @@ def merge_round(round_id: str, worktree: Path, base: str, *,
             _land_failed(round_id, "after rebasing onto a moved main the landing must "
                          "restart the services itself; land it again", external=True)
 
+
+def _merge_once(round_id: str, worktree: Path, live: Path, base: str, head: str,
+                gate_report: dict | None, changed: list[str], tree_hash, live_head: str,
+                *, dry_run: bool) -> dict:
+    """`merge_round` from the overlap check to the end, on a base that IS live
+    HEAD. Raises `_FastForwardRace` when `main` moved before the fast-forward,
+    with the branch restored and nothing pending."""
     from scripts.automod import backlog as B
     title = B.work_title_for_round(S.LEDGER_PATH, round_id)
     live_dirty = W.dirty_paths(live)
@@ -2745,6 +2838,7 @@ def merge_round(round_id: str, worktree: Path, base: str, *,
              "queued_ts": time.time()}
     S.append_pending(entry)   # the rollback point: verified before the tree moves
 
+    gated = head   # what `gate.json` names; the branch goes back here on any pre-merge failure
     merged = False
     try:
         if squash_enabled():
@@ -2764,18 +2858,28 @@ def merge_round(round_id: str, worktree: Path, base: str, *,
             head = entry["commit"] = result["commit"] = reworded
             S.append_pending(entry)
         result["attribution"] = note
+        # Read HEAD again, last thing before the fast-forward: a commit that
+        # landed during the squash is a race to chase, not a failure.
+        now_head = _live_head(live)
+        if now_head != live_head:
+            raise _FastForwardRace(f"main moved to {now_head[:8]} before the fast-forward")
         mark_merged(True)
         merge = subprocess.run(
             ["git", "-C", str(live), "merge", "--ff-only", f"automod/{round_id}"],
             capture_output=True, text=True)
         if merge.returncode != 0:
             mark_merged(False)
+            if _live_head(live) != live_head:
+                raise _FastForwardRace(f"main moved during the fast-forward: "
+                                       f"{merge.stderr.strip()[:200]}")
             _land_failed(round_id, f"fast-forward failed after rebasing and retesting: "
-                                   f"{merge.stderr.strip()[:300]}", external=True)
+                                   f"{merge.stderr.strip()[:300]}", external=True,
+                         blocker_kind="ff_race")
         merged = True
         on_disk = _live_head(live)
         if on_disk != head:
             raise PromoteError(f"live HEAD is {on_disk[:8]}, expected {head[:8]} after the merge")
+        _carry_red_set(round_id, head, gate_report)
         # Vite serves the live tree and HMR picks a merge up at once, so a
         # frontend change is live now whatever the train holds.
         if any(p.startswith("web/") for p in changed):
@@ -2787,10 +2891,18 @@ def merge_round(round_id: str, worktree: Path, base: str, *,
     except Exception as failure:
         S.remove_pending([entry["commit"]])
         if not merged:
+            # Nothing moved on `main`: put the branch back on the head the gate
+            # judged, so the round is exactly as gated and can land again.
+            W.restore_branch(Path(worktree), gated)
             raise
+        # Nothing this merge changed was restarted — the flush restarts, and
+        # it has not run — so only the tree is undone: stopping and restarting
+        # both services here, undrained, would kill every turn in flight for a
+        # merge nothing was running (finding 7).
         outcome = _undo_batch_and_record(
             live, {"commit": head, "commits": [head], "rollback_target": live_head,
-                   "changed_paths": changed}, trigger="promote_failed", round_id=round_id)
+                   "changed_paths": changed}, trigger="promote_failed", round_id=round_id,
+            restart=False)
         S.append_event({"event": "land_failed", "round_id": round_id, "ok": False,
                         "external_blocker": True,
                         "rolled_back": outcome == UNDO_ROLLED_BACK, "rollback": outcome,
@@ -2856,8 +2968,8 @@ def flush_due(rounds_in_flight: int | None = None, *, now: float | None = None) 
     batch_max = int(_landing_num("restart_batch_max", RESTART_BATCH_MAX))
     if len(needs) >= max(1, batch_max):
         return True, f"{len(needs)} landings need a restart (batch max {batch_max})"
-    if rounds_in_flight == 0:
-        return True, "no implement turn in flight: a natural gap"
+    if rounds_in_flight == 0 and not gap_flush_declined_recently(now):
+        return True, GAP_FLUSH_REASON
     return False, (f"{len(needs)} landing(s) wait for a restart, oldest {age / 60:.0f} min; "
                    f"{rounds_in_flight if rounds_in_flight is not None else '?'} turn(s) in flight")
 
@@ -2914,10 +3026,12 @@ def _guardian_rollback_module(live: Path):
 
 
 def _undo_batch(live: Path, commits: list[str], target: str, *,
-                venv_swapped: bool = False) -> dict:
+                venv_swapped: bool = False, restart: bool = True) -> dict:
     """Take a batch the promoter merged off `main`, inline, by the route its
-    range allows (`_rollback_inline`, the guardian's rule)."""
-    return _rollback_inline(live, target, commits, venv_swapped=venv_swapped)
+    range allows (`_rollback_inline`, the guardian's rule). `restart=False`
+    moves the tree only, for a merge nothing running had picked up."""
+    return _rollback_inline(live, target, commits, venv_swapped=venv_swapped,
+                            **({} if restart else {"restart": False}))
 
 
 # What `_undo_batch_and_record` did: everything off `main` and both services
@@ -2948,7 +3062,7 @@ def _mark_handed_off(record: dict) -> None:
 
 
 def _undo_batch_and_record(live: Path, record: dict, *, trigger: str,
-                           round_id: str = "") -> str:
+                           round_id: str = "", restart: bool = True) -> str:
     """`_undo_batch` for a record, with the ledger row, and the outcome.
 
     A batch that cannot be undone inline is handed to the guardian as one
@@ -2961,11 +3075,15 @@ def _undo_batch_and_record(live: Path, record: dict, *, trigger: str,
     rid = round_id or record.get("round_id")
     try:
         ev = _undo_batch(live, commits, target,
-                         **({"venv_swapped": True} if record.get("venv_swapped") else {}))
+                         **({"venv_swapped": True} if record.get("venv_swapped") else {}),
+                         **({} if restart else {"restart": False}))
         S.append_event({"event": "rollback_succeeded", "trigger": trigger,
                         "commit": commits[-1], "commits": commits, "batch": len(commits),
                         "restored": ev.get("restored"), "route": ev.get("route"),
-                        "round_id": rid, "stash": ev.get("patch"), "tag": ev.get("tag")})
+                        "round_id": rid, "stash": ev.get("patch"), "tag": ev.get("tag"),
+                        **({"tree_only": True} if not restart else {}),
+                        **({"service_changes": ev["service_changes"]}
+                           if ev.get("service_changes") else {})})
         return UNDO_ROLLED_BACK
     except RollbackLegFailed as exc:
         ev = getattr(exc, "evidence", None) or {}
@@ -2990,7 +3108,7 @@ def _undo_batch_and_record(live: Path, record: dict, *, trigger: str,
 
 
 def flush_pending(reason: str = "", *, kill_turns: bool = False, by: str = "",
-                  force_restart: bool = False) -> dict:
+                  force_restart: bool = False, gap: bool = False) -> dict:
     """Restart once for everything the train holds, and open its one window.
 
     Today's post-merge landing block, applied to the batch: `wait_for_rounds`
@@ -3027,7 +3145,8 @@ def flush_pending(reason: str = "", *, kill_turns: bool = False, by: str = "",
                            f"since {other.get('started_iso')})")
     S.write_flush_marker(pid=me, by=by)
     try:
-        return _flush(reason, kill_turns=kill_turns, by=by, force_restart=force_restart)
+        return _flush(reason, kill_turns=kill_turns, by=by, force_restart=force_restart,
+                      **({"gap": True} if gap else {}))
     finally:
         S.clear_flush_marker(pid=me)
 
@@ -3036,13 +3155,20 @@ def _flush_failed(detail: str, **extra) -> None:
     S.append_event({"event": "flush_failed", "ok": False, "detail": str(detail)[:500], **extra})
 
 
-def _flush(reason: str, *, kill_turns: bool, by: str, force_restart: bool) -> dict:
+def _flush(reason: str, *, kill_turns: bool, by: str, force_restart: bool,
+           gap: bool = False) -> dict:
     live = LIVE_ROOT
     # First, so a commit a killed landing merged is in `entries` and gets the
     # same rounds wait and drain as any other pending landing.
     release_stranded_landing(by=f"flush {by}".strip())
     entries = S.read_pending()
     needs = force_restart or any(e.get("restart") for e in entries)
+    gap_cap = gap_flush_idle_max() if gap and needs and not kill_turns else 0.0
+    if gap_cap:
+        busy = _gap_pool_busy()
+        if busy:
+            _decline_gap_flush(busy)
+            raise FlushNotStarted(busy)
     rounds_s = settle_s = 0.0
     if needs and not kill_turns:
         t0 = time.time()
@@ -3060,20 +3186,38 @@ def _flush(reason: str, *, kill_turns: bool, by: str, force_restart: bool) -> di
             _flush_failed(str(exc), waited_for_settle=True)
             raise FlushNotStarted(str(exc)) from exc
         settle_s = time.time() - t0
+    # The landing queue first, then the automod lock — the one order every
+    # holder takes them in (state.py "The landing queue"). A landing chasing
+    # outside the automod lock holds the queue, and a restart under its chase
+    # would 503 the chase's review grader; the automod lock alone stopped a
+    # flush there only because the chase used to hold it.
+    deadline = time.time() + FLUSH_LOCK_MAX_WAIT
     try:
-        lock = S.Lock(owner="flush").acquire_wait(FLUSH_LOCK_MAX_WAIT, poll=10.0)
+        queue = S.Lock(S.land_queue_lock_path(), owner="flush").acquire_wait(
+            FLUSH_LOCK_MAX_WAIT, poll=10.0)
     except S.LockHeld as exc:
-        _flush_failed(f"the automod lock stayed held: {exc}")
+        _flush_failed(f"the landing queue stayed held: {exc}")
         raise FlushNotStarted(str(exc)) from exc
     try:
-        return _flush_locked(live, reason, kill_turns=kill_turns, by=by,
-                             force_restart=force_restart, rounds_s=rounds_s, settle_s=settle_s)
+        try:
+            lock = S.Lock(owner="flush").acquire_wait(max(0.0, deadline - time.time()), poll=10.0)
+        except S.LockHeld as exc:
+            _flush_failed(f"the automod lock stayed held: {exc}")
+            raise FlushNotStarted(str(exc)) from exc
+        try:
+            return _flush_locked(live, reason, kill_turns=kill_turns, by=by,
+                                 force_restart=force_restart, rounds_s=rounds_s,
+                                 settle_s=settle_s,
+                                 **({"idle_cap": gap_cap} if gap_cap else {}))
+        finally:
+            lock.release()
     finally:
-        lock.release()
+        queue.release()
 
 
 def _flush_locked(live: Path, reason: str, *, kill_turns: bool, by: str,
-                  force_restart: bool, rounds_s: float, settle_s: float) -> dict:
+                  force_restart: bool, rounds_s: float, settle_s: float,
+                  idle_cap: float = 0.0) -> dict:
     global _POOL_PAUSED_BY_US
     keep = _live_pending(live)
     if not keep:
@@ -3135,10 +3279,14 @@ def _flush_locked(live: Path, reason: str, *, kill_turns: bool, by: str,
                 if pool_paused() is False and set_pool_paused(True):
                     _POOL_PAUSED_BY_US = True
                 ok, why = True, "turns in flight are killed (--now)"
+            elif idle_cap:
+                ok, why = wait_idle(hard_cap=idle_cap)
             else:
                 ok, why = wait_idle()
             idle_s = time.time() - t0
             if not ok:
+                if idle_cap:
+                    _decline_gap_flush(f"the natural-gap flush gave up its capped idle wait: {why}")
                 raise FlushNotStarted(why)
             set_drain(True, drain_ttl())
             if not kill_turns:
@@ -3307,3 +3455,229 @@ def round_cause(round_id: str, spec_text: str | None = None) -> dict:
         return {}
     return (_cause_declared_in(spec_text, rows, RC.FIXED_CAUSES)
             or _cause_declared_in(_bound_item_text(spec_text), rows, RC.FIXED_CAUSES))
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# A retryable landing failure keeps the round; the chase outside the lock
+# (the 2026-12-23 landing review, findings 1 and 2)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# In the 14 days to 2026-12-23, 8 gate-passed rounds were thrown away by a
+# landing failure that was not theirs: 4 fast-forward races (main moved during
+# the chase), 4 tests-lock timeouts in the chase. Each was re-implemented from
+# scratch, 37 to 235 minutes apiece. And the chase ran the whole gate holding
+# the automod lock: 19 of 70 landings chased, 754 lock-held minutes, 471 of them
+# the loop idle at zero turns because `round start` refuses on that lock.
+
+#: How many re-gates one landing may run before it says `main` is moving faster
+#: than it can retest. One chase was the only one there was; the four races
+#: above each needed exactly one more.
+MAX_CHASES = 3
+
+
+class HeadMoved(PromoteError):
+    """Live `main` moved after a chase run outside the automod lock. Not a
+    failure and never on the ledger: `round.land` releases the lock, chases
+    again outside it, and comes back (`chase_outside_lock`)."""
+
+
+class _FastForwardRace(Exception):
+    """`main` moved between the chase and the fast-forward. Raised with the
+    branch already back on the gated head and the pending entry removed;
+    `merge_round` chases again. Never escapes `merge_round` except as
+    `HeadMoved`."""
+
+
+def max_chases() -> int:
+    """`automod.landing.max_chases`, clamped to [1, 10]."""
+    return max(1, min(10, int(_landing_num("max_chases", MAX_CHASES))))
+
+
+def chase_outside_lock() -> bool:
+    """`automod.landing.chase_outside_lock`: `round.land` holds the landing-queue
+    lock (`S.land_queue_lock_path`) for the chase and the automod lock only for
+    the merge. False when unset, which is the landing path as it was."""
+    return bool(S.landing_cfg(LIVE_ROOT).get("chase_outside_lock", False))
+
+
+def _chase_blocker(failed: dict) -> dict:
+    """`blocker_kind` for a chase whose re-gate failed, from the failed rung:
+    the rung's own `blocker_kind` when the gate wrote one (the external-blocker
+    contract: `tests_lock_timeout`, `grader_timeout`, `operator_hold`,
+    `suite_infra`), else read off what is unmistakable in its detail. `{}`
+    when it is the round's own failure — the chase stays an external row as it
+    always was, and only the kind is added."""
+    data = failed.get("data") or {}
+    kind = str(data.get("blocker_kind") or "")
+    detail = str(failed.get("detail") or "")
+    if not kind and failed.get("name") == "tests" and "lock held" in detail:
+        kind = "tests_lock_timeout"
+    if not kind and failed.get("name") == "preflight" and "uncommitted changes" in detail:
+        kind = "dirty_worktree"
+    if not kind and failed.get("name") == "preflight" and data.get("conflicts"):
+        kind = "rebase_conflict"
+    return {"blocker_kind": kind} if kind else {}
+
+
+def chase_to_live(round_id: str, worktree: Path, base: str, gate_report: dict | None,
+                  chases: int = 0) -> tuple[str, dict | None, int]:
+    """Chase live `main` OUTSIDE the automod lock: re-gate while it differs from
+    the round's base, at most `max_chases()` in all. `(base, gate_report,
+    chases)`. Called by `round.land` holding the landing-queue lock; the
+    promoter then re-checks HEAD under the automod lock (`chase=False`) and
+    raises `HeadMoved` if it moved again, which brings the landing back here.
+    The refusals are the ones `merge_round` makes after a chase."""
+    live = LIVE_ROOT
+    while True:
+        live_head = _live_head(live)
+        if live_head == base:
+            return base, gate_report, chases
+        if chases >= max_chases():
+            _land_failed(round_id, f"main kept moving: chased {chases} time(s) and it moved "
+                                   f"again, to {live_head[:8]}; land it again",
+                         external=True, blocker_kind="ff_race", chases=chases,
+                         moved_to=live_head)
+        base, head, gate_report = _regate_after_move(round_id, Path(worktree), live,
+                                                     base, live_head)
+        chases += 1
+        changed = W.changed_paths(Path(worktree), base)
+        if S.is_denied(commit=head, tree_hash=S.changed_tree_hash(worktree, head, changed)):
+            _land_failed(round_id, f"{head[:8]} (rebased) is on the rollback denylist",
+                         external=False)
+
+
+def _carry_red_set(round_id: str, new_head: str, gate_report: dict | None) -> None:
+    """Record the landing round's own pre-existing failures as the red set of
+    the commit it just put on `main` (the gate review, finding 8's complement).
+
+    Same tree: the squash and the reword keep the gated tree byte for byte, so
+    a node the round's tests rung saw fail and excused as failing at its base
+    fails at the new HEAD too, and the next round gated against it need not
+    probe that node again. Merged into whatever is recorded (`merge=True`),
+    and a red set can only ever skip a probe for a node that failed at the
+    round's own head, never hide one. Never raises."""
+    try:
+        tests = next((r for r in (gate_report or {}).get("rungs") or []
+                      if r.get("name") == "tests" and r.get("ok")), None)
+        nodes = [str(n) for n in ((tests or {}).get("data") or {}).get("pre_existing_failures") or []]
+        if nodes and new_head:
+            S.write_red_set(new_head, nodes, by=round_id, merge=True)
+    except Exception as exc:  # noqa: BLE001 — a cache is never the landing
+        print(f"[warn] could not carry the red set onto {str(new_head)[:8]}: {exc}")
+
+
+#: What `_apply_service_changes` acts on. A reverted commit that touched one of
+#: these has the reverted definition applied again after the tree moves back.
+_SERVICE_DEFINITION_PREFIXES = ("agent-services/supervisor/", "agent-services/systemd/",
+                                "agent-services/guardian/")
+
+
+def _reverted_service_paths(live: Path, commits: list[str]) -> list[str]:
+    """The service-definition paths `commits` changed, read from git (`[]` on
+    any failure: a read that fails re-applies nothing, as before)."""
+    out: list[str] = []
+    for c in commits:
+        r = subprocess.run(["git", "-C", str(live), "diff-tree", "--no-commit-id",
+                            "--name-only", "-r", "--no-renames", "-m", str(c)],
+                           capture_output=True, text=True, timeout=W.GIT_READ_TIMEOUT_S)
+        if r.returncode != 0:
+            continue
+        out += [p for p in r.stdout.split() if p.startswith(_SERVICE_DEFINITION_PREFIXES)
+                and p not in out]
+    return out
+
+
+def _backfill_promoted(entries: list[dict], cur: dict, *, by: str) -> list[str]:
+    """Write the `promoted` row a killed landing never wrote, for every commit
+    of `entries` that is in `main` and has none (the 2026-12-23 landing review,
+    finding 10). Idempotent: a commit that already has a `promoted` row gets
+    nothing, so a second release writes nothing.
+
+    `settled_landings`, the regression queue and the reaper all join on that
+    row: without it the landing settles with no item closing, is never
+    measured, and the reaper reads a round whose commit is on `main` as never
+    landed. The window is milliseconds on the train's merge, up to 30 s with a
+    `web/` probe, and the whole restart on an eager landing. Returns the
+    commits written for."""
+    live = LIVE_ROOT
+    head = _live_head(live)
+    have = {str(e.get("commit") or "") for e in S.ledger_rows()
+            if e.get("event") == "promoted"}
+    wrote: list[str] = []
+    for e in entries:
+        c = str(e.get("commit") or "")
+        if not c or c in have or c in wrote or not (head and _is_ancestor(live, c, head)):
+            continue
+        S.append_event({"event": "promoted", "round_id": e.get("round_id") or cur.get("round_id"),
+                        "title": e.get("title") or cur.get("title"), "commit": c,
+                        "parent": e.get("parent") or cur.get("parent"),
+                        "changed_paths": list(e.get("changed_paths") or cur.get("changed_paths") or []),
+                        "tree_hash": e.get("tree_hash") or cur.get("tree_hash"),
+                        "vault_commits": list(e.get("vault_commits") or []),
+                        "errors_until": None, "errors_window_s": None,
+                        "restarted": None, "deferred": True, "restart_pending": True,
+                        "backfilled": True, "by": by,
+                        "detail": "the landing was killed between its merge and this row; "
+                                  "written when its stranded record was released"})
+        wrote.append(c)
+    if wrote:
+        with contextlib.suppress(Exception):
+            _start_regression_runner()
+    return wrote
+
+
+# ── a natural gap is a gap only when the pool is empty (finding 6) ──────────
+#
+# The natural-gap trigger counts implement turns only. In the week to
+# 2026-12-23, three of the twenty gap flushes then held the loop 10, 14 and 28
+# minutes in `wait_idle` behind a pool job (a scheduled task, a triage turn),
+# with `flush.running` holding every new round. Now a gap flush refuses a busy
+# pool before it pauses anything, caps its whole idle wait, and either refusal
+# keeps the gap trigger quiet for `GAP_FLUSH_RETRY_S` so the next look does not
+# spawn another flush just to refuse again. The age trigger (`restart_after_s`)
+# and the batch trigger are untouched, so nothing waits longer than it did.
+
+GAP_FLUSH_REASON = "no implement turn in flight: a natural gap"
+GAP_FLUSH_IDLE_MAX_S = 300.0
+GAP_FLUSH_RETRY_S = 600.0
+
+
+def gap_flush_idle_max() -> float:
+    """`automod.landing.gap_flush_idle_max_s`: the cap on a natural-gap flush's
+    whole idle wait. 0 turns the rule off: no pool check, no cap, no quiet
+    period — the gap flush as it was."""
+    return max(0.0, _landing_num("gap_flush_idle_max_s", GAP_FLUSH_IDLE_MAX_S))
+
+
+def _gap_declined_path() -> Path:
+    """Beside `pending_restart.json`, so whatever isolates the train isolates this."""
+    return S.PENDING_PATH.parent / "flush-gap-declined.json"
+
+
+def gap_flush_declined_recently(now: float | None = None) -> bool:
+    """Whether a natural-gap flush was refused within `GAP_FLUSH_RETRY_S`."""
+    if not gap_flush_idle_max():
+        return False
+    rec = S.read_json(_gap_declined_path()) or {}
+    try:
+        ts = float(rec.get("ts") or 0)
+    except (TypeError, ValueError):
+        return False
+    return ((time.time() if now is None else float(now)) - ts) < GAP_FLUSH_RETRY_S
+
+
+def _decline_gap_flush(why: str) -> None:
+    with contextlib.suppress(Exception):
+        S.write_json(_gap_declined_path(), {"ts": time.time(), "why": str(why)[:300]})
+    S.append_event({"event": "flush_gap_declined", "ok": True, "detail": str(why)[:300],
+                    "retry_after_s": GAP_FLUSH_RETRY_S})
+
+
+def _gap_pool_busy() -> str:
+    """Why the pool is not empty, `""` when it is (or cannot say: the capped
+    idle wait is then the guard)."""
+    jobs = pool_in_flight()
+    if not jobs:
+        return ""
+    return ("a natural gap, but the worker pool is busy: "
+            + ", ".join(sorted({str(j.get("source")) for j in jobs})))

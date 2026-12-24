@@ -80,13 +80,19 @@ def test_a_branch_that_is_not_on_top_of_live_is_left_for_the_fast_forward_to_ref
     assert new is None and "not an ancestor" in note and W.head(r) == old
 
 
-def test_uncommitted_edits_in_the_worktree_stop_the_squash(branch):
-    """`reset --soft` + commit would otherwise sweep them into what lands."""
+def test_uncommitted_edits_in_the_worktree_are_neither_swept_in_nor_a_refusal(branch):
+    """The commit is built from the gated tree with `commit-tree`, so a dirty
+    worktree no longer stops the squash (#5339, finding 9) and its dirt never
+    reaches what lands: the edit stays uncommitted where it was."""
     r, base = branch
     old = W.head(r)
+    old_tree = git(r, "rev-parse", f"{old}^{{tree}}").stdout.strip()
     (r / "a.py").write_text("A = 'not gated'\n")
     new, note = W.squash_onto(r, base, "msg")
-    assert new is None and "uncommitted" in note and W.head(r) == old
+    assert new and "squashed 3 commits" in note and W.head(r) == new
+    assert git(r, "rev-parse", "HEAD^{tree}").stdout.strip() == old_tree, "only the gated tree"
+    assert (r / "a.py").read_text() == "A = 'not gated'\n", "the dirt is left where it was"
+    assert git(r, "status", "--porcelain", "--untracked-files=no").stdout.split() == ["M", "a.py"]
 
 
 def test_a_squash_that_cannot_reproduce_the_tree_restores_the_branch(branch, monkeypatch):
@@ -95,9 +101,10 @@ def test_a_squash_that_cannot_reproduce_the_tree_restores_the_branch(branch, mon
     real = W.git
 
     def sabotage(repo, *args, **kw):
-        if args[:1] == ("commit",):
-            (Path(repo) / "a.py").write_text("A = 'tampered'\n")
-            real(repo, "add", "-A")
+        if args[:1] == ("commit-tree",):
+            # A commit of some OTHER tree: the base's own.
+            args = ("commit-tree", real(repo, "rev-parse", f"{base}^{{tree}}").stdout.strip(),
+                    *args[2:])
         return real(repo, *args, **kw)
     monkeypatch.setattr(W, "git", sabotage)
     new, note = W.squash_onto(r, base, "msg")
@@ -114,14 +121,14 @@ def test_a_squash_killed_between_its_reset_and_its_commit_keeps_the_history(bran
     real = W.git
 
     def killed(repo, *args, **kw):
-        if args[:1] == ("commit",):
+        if args[:1] == ("commit-tree",):
             raise KeyboardInterrupt("SIGTERM mid-squash")
         return real(repo, *args, **kw)
     monkeypatch.setattr(W, "git", killed)
     with pytest.raises(KeyboardInterrupt):
         W.squash_onto(r, base, "msg", keep_ref="refs/automod/rounds/SM_X")
     monkeypatch.setattr(W, "git", real)
-    assert W.head(r) == base, "the reset ran"
+    assert W.head(r) == old, "the branch moves only by the final update-ref"
     assert git(r, "rev-parse", "refs/automod/rounds/SM_X").stdout.strip() == old
 
 
@@ -130,9 +137,9 @@ def test_a_squash_that_fails_leaves_keep_ref_as_it_found_it(branch, monkeypatch)
     real = W.git
 
     def sabotage(repo, *args, **kw):
-        if args[:1] == ("commit",):
-            (Path(repo) / "a.py").write_text("A = 'tampered'\n")
-            real(repo, "add", "-A")
+        if args[:1] == ("commit-tree",):
+            args = ("commit-tree", real(repo, "rev-parse", f"{base}^{{tree}}").stdout.strip(),
+                    *args[2:])
         return real(repo, *args, **kw)
     monkeypatch.setattr(W, "git", sabotage)
     new, _ = W.squash_onto(r, base, "msg", keep_ref="refs/automod/rounds/SM_X")

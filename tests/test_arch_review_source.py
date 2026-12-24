@@ -134,6 +134,10 @@ def tree(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "STATE_DIR", state)
     monkeypatch.setattr(S, "LEDGER_PATH", state / "promotions.jsonl")
     monkeypatch.setattr(S, "LOCK_PATH", state / "lock")
+    # A doc commit now waits for a round whose gate runs or passed unlanded
+    # (`S.round_gates_unlanded`); its evidence is read from here, never from
+    # production's round directories.
+    monkeypatch.setattr(S, "ROUNDS_DIR", state / "rounds")
     monkeypatch.setattr(B, "BACKLOG_DIR", vault / "backlog")
     # The per-turn change ledger the live-write revert reads (#1462): a tmp
     # root and an empty in-memory cache, so no test reads another's turns.

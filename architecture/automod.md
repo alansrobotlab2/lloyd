@@ -1906,6 +1906,105 @@ zero-turn gaps, `infra_failed` within 3 minutes of a flush (must stay 0), and
 any `rollback_succeeded` with `batch > 1`. `tests/test_land_train.py`,
 `tests/test_guardian_rollback.py` (batch), `tests/test_loop_depth.py` (train).
 
+#### 3.2i.1 The chase outside the lock; a retryable failure keeps the round (2026-12-24)
+
+From the 2026-12-23 landing review. Landing was safe and wasteful in one place:
+the rebase-and-retest ("chase", `_regate_after_move`), a fresh full gate run when
+live `main` moved after the round's gate. 19 of 70 landings in the week chased,
+for 754 minutes, all of it holding the automod lock that `round start` takes
+without waiting, so 471 of those minutes were the loop at zero turns. And a
+landing failure the round did not cause threw the gated round away: the reaper
+refuses a round with any `land_failed`, so a race or a lock timeout cost a whole
+re-implementation (37 to 235 minutes each). Replayed over the live ledger since
+2026-12-01: 45 chases, 7 `land_failed`, of which 6 were retryable kinds (2
+fast-forward races, 3 tests-lock timeouts in the chase, 1 dirty-worktree
+co-author refusal) and 1 a real rebase conflict.
+
+**Retryable failures keep the round** (`merge_round`, `promote`). The chase
+repeats while `main` keeps moving, at most `automod.landing.max_chases` (3)
+re-gates per landing. HEAD is read again last thing before `merge --ff-only`; a
+move there, or a fast-forward refused because HEAD moved, raises the private
+`_FastForwardRace`, and `merge_round` chases again instead of failing. Any failure
+before the merge puts the round's branch back on the head `gate.json` names
+(`W.restore_branch`, an `update-ref` of HEAD): the squash and the reword run
+first, so after a refused fast-forward the branch used to sit on a sha no gate
+had judged, which the reaper reads as ungated. Every retryable failure is an
+external `land_failed` with a `blocker_kind`: `ff_race` (gave up after
+`max_chases`), `idle_timeout` (the idle or rounds wait), `drain_handshake` (a
+turn or job started during the drain; the handshake was a bare raise before,
+seen only as `land_refused`), `signal`, `dirty_worktree`, and for a failed chase
+the failed rung's own kind when the gate wrote one (`tests_lock_timeout`,
+`suite_infra`, ...; `_chase_blocker`). The reaper's retry of an external
+`land_failed` (autocode, at most 3 landings per round) is what consumes them.
+
+**The chase outside the automod lock** (`automod.landing.chase_outside_lock`,
+on; `round._land_queued`). `round land` takes a second lock,
+`land-queue.lock` (`S.land_queue_lock_path`, beside the automod lock), for the
+whole landing, takes the automod lock (with the chamber's settle wait in front
+of it for an eager landing) and calls `promote(chase=False)`. Under the lock the
+promoter never chases: it reads live HEAD before it writes anything, and a HEAD
+that is not the round's base raises `HeadMoved`. The landing then releases the
+automod lock, chases holding only the queue (`P.chase_to_live`) and tries the
+merge again — under a second of automod lock — inside the same `max_chases`
+budget; a `HeadMoved` after a chase is a race the re-check caught and is written
+as `land_head_moved`.
+One landing still chases at a time (the queue lock); rounds start meanwhile.
+`_flush` takes the queue before the automod lock, so a restart never lands
+under a chase's review grader; `arch_review.commit_reviewed` and `commit_doc`
+take both without waiting and defer on either. The eager path's second chase
+inside its drain (after `wait_idle`, pool paused) still runs under the automod
+lock: releasing it there would hand a paused pool to the next landing. Off:
+`round land` holds the automod lock across `promote`, which chases under it, as
+before.
+
+**The lock order** is land-queue, then automod, then gate-tests, then
+gate-canary, for every holder: a landing (queue; tests and canary inside the
+chase, released; then automod; then tests and canary again only in an eager
+drain chase), a flush (queue, automod), an arch-review commit (queue, automod,
+both non-blocking), `round start` and the stranded-record sweep (automod alone,
+non-blocking), a round's gate and the vault probe (tests, canary). Nothing holding
+a later lock waits for an earlier one, so no wait-for cycle can form; a
+non-blocking acquire cannot wait at all. `tests/test_automod_ar_land_queue.py`
+records every acquisition during a landing with a chase and during a flush and
+fails on any lock taken while a later-ranked one is held.
+
+**Fewer needless chases.** An arch-review doc commit now waits while any round
+has a gate running, a gate passed and not landed, or a landing running
+(`S.round_gates_unlanded`, one `scandir` of `~/lloyd-work`; `commit_reviewed`
+returns `deferred` and the content is retried every tick). In 11 of the 45
+December chases the moved range was arch-review commits and nothing else; those
+chases do not happen. A commit stored longer than `DEFER_FOR_GATES_MAX_S` (6 h)
+stops waiting for gates, so a busy loop cannot hold a doc for ever. **Not done:
+the tests-lock handoff wait** (finding 3). A gate that takes `gate-tests.lock`
+the second the previous round's tests rung releases it runs its suite on a base
+that moves when that round lands 20–80 s later (6 of 19 chases). Waiting for that
+landing and then redoing the preflight rebase inside the tests rung would leave
+every rung before `tests` (pyright, prose_consumers, frontend, static) judged on
+the pre-rebase tree, and `gate.json` would name a base no chase then re-tests:
+that is narrowing the retest, which this change keeps whole. The sound version
+restarts `Gate.run` from preflight with the tests lock held; it belongs to the
+gate. The chase's retest is never narrowed or skipped: about a dozen of ~400
+chases found a real new failure.
+
+**Smaller fixes in the same pass.**
+
+| what | where | rule |
+|---|---|---|
+| a train merge undone in the tree only | `merge_round` → `_undo_batch_and_record(restart=False)` → `_rollback_inline(restart=False)` | the merge restarted nothing, so nothing is stopped, restarted or leased; `rollback_succeeded.tree_only`. The only realistic trigger was the 30 s Vite probe after a `web/` merge, which used to kill every turn in flight |
+| a reverted service definition is applied again | `_rollback_inline` → `_reverted_service_paths` → `_apply_service_changes` | a revert of a commit that touched `agent-services/{supervisor,systemd,guardian}/` re-runs `reread`/`update`, the unit links and the guardian restage, as the landing did; `rollback_succeeded.service_changes`. The guardian's own rollback route does not yet (below) |
+| a stranded landing gets its `promoted` row | `_release_stranded_locked` → `_backfill_promoted` | every requeued commit in `main` with no `promoted` row gets one (`backfilled: true`), once; the regression runner is started. `settled_landings`, the regression queue and the reaper join on that row |
+| the red set carries to the new head | `_carry_red_set`, after the merge on both paths | the landing round's `pre_existing_failures` become the red set of the commit it put on `main` (same tree), so the next round's base probe skips them; merged, never replacing |
+| a natural gap needs an empty pool | `_flush(gap=True)` (`round flush` reads the trigger's reason off `--by`, or `--gap`), `automod.landing.gap_flush_idle_max_s` (300) | a gap-triggered flush refuses a busy pool before pausing anything and caps its whole idle wait (`wait_idle(hard_cap=)`); either refusal writes `flush_gap_declined` and keeps the gap trigger quiet for `GAP_FLUSH_RETRY_S` (600). Three gap flushes held the loop 10–28 min behind a pool job in the week to 12-23. 0 turns it off |
+| docs and tests are not regression-checked | `automod_regression.run_pending` | a promotion whose paths are all `.md`, `tests/` or `architecture/` gets one `regression_not_applicable` row and no run (22 of 70 checks in the week, ~2.4 h); `eval/` is measured |
+
+The guardian pause lease (`S.set_pause`/`clear_pause`, §7.4) now has an owner;
+the squash builds its commit with `commit-tree` (§6.1).
+
+**Undo.** `chase_outside_lock: false` puts the chase back under the automod lock;
+`max_chases: 1` is the old single chase (the race retry and the branch restore
+stay: they are bug fixes); `gap_flush_idle_max_s: 0` is the old gap flush.
+`tests/test_automod_ar_land_queue.py`, `tests/test_automod_ar_landing_fixes.py`.
+
 ### 3.2j The ReasoningBank A/B: lessons from refusals, measured live (#1489, 2026-09-25)
 
 `scripts/automod/reasoning_bank.py` distils the review rung's refusals into
@@ -3798,10 +3897,14 @@ same way. Alan's rule: work on a branch, squash when it is promoted.
   `reset --soft <live HEAD>` plus one commit, and it is only kept when the new
   commit's tree equals the gated HEAD's — otherwise the branch is reset back
   and the round lands as it was gated. What was tested is what lands, byte
-  for byte; only its history differs. A one-commit round is left alone, a
-  branch not on top of live is left for the fast-forward to refuse, and
-  uncommitted edits in the worktree stop it (a soft reset would sweep them
-  in).
+  for byte; only its history differs. A one-commit round is left alone, and
+  a branch not on top of live is left for the fast-forward to refuse. Since
+  2026-12-24 the commit is built from the gated tree with `commit-tree` and
+  the branch moved with `update-ref` (the reword likewise), so uncommitted
+  edits in the worktree neither reach what lands nor stop the squash: they
+  used to stop both the squash and the reword, and #5339's landing then
+  failed on a foreign co-author line the reword would have removed. A
+  pre-merge failure puts the branch back on the gated head (§3.2i.1).
 - **The record is rewritten before the merge.** `current.json`'s `commit` is
   what the guardian rolls back by and what `/health.commit` is verified
   against, so it must name the squashed sha; `squashed_from` carries the
@@ -4079,6 +4182,37 @@ while HEAD keeps moving with ordinary human commits, so every rollback that
 does not settle makes the next one wider (the 26-commit incident, §9.1).
 `HEAD == last-known-good` never rolls back: everything broken with nothing
 promoted is infrastructure, not a bad change.
+
+**The pause lease has an owner (2026-12-24).** The lease file is one global
+expiry, and on 2026-12-21 a flush overwrote an 1800 s hand-session lease with
+its own 120 s one and then cleared it, twice (12:36 over `nemochonk-fitness`,
+20:05 over `primary-switch`). `S.set_pause` now never shortens a lease on disk
+(`kept_longer_lease` on the `pause_set` row) and `S.clear_pause` removes only the
+text this process last wrote, so a longer or foreign lease is left to expire.
+**Not yet bounded: how long a lease may defer a settle.** The paused branch of
+`guardian.tick` returns before `maybe_settle`, so a lease held past a window's
+end freezes `current.json` at `observing`, which `flush_due` and every landing
+wait behind. The fix is guardian-side (a staged, stdlib-only snapshot) and was
+not made here: in the paused branch, when `current` is `observing` and
+`now > errors_until_ts + SETTLE_DEFER_MAX_S` (1800), call `maybe_settle` with a
+`settled_during_pause: true` marker — the window had already run unpaused up to
+the lease, and settling is not an action on the services. It needs the guardian
+selftest, a restage and its own review.
+
+**Rollback is not yet symmetric with landing on the guardian's route.** The
+promoter's inline rollback re-applies a reverted service definition (§3.2i.1).
+`guardian.do_rollback` / `rollback.py` do not: after a revert of a commit that
+touched `agent-services/supervisor/` nothing runs `supervisorctl reread`/`update`,
+and `touched_guardian` on the record is written and read by nobody, so a
+reverted guardian change keeps running from the snapshot. The guardian-side
+change, not made here: after the tree moves in `_rollback_once`, read the blamed
+commits' paths (`git diff-tree --name-only -r`), run `reread` and `update` through
+its own supervisor transport when any is under `agent-services/supervisor/`, and
+when any is under `agent-services/guardian/` write a `restage_requested` flag the
+unit's next `ExecStartPre` honours (the guardian cannot restart itself mid-rollback).
+Separately, the guardian stashes the live checkout's uncommitted work on every
+route including the in-place revert, which the promoter's inline rollback
+deliberately does not; aligning them is the same change.
 
 **Which tape: the log cursor moves on every tick.** `Guardian.drain_logs()`
 runs at the top of `tick()`, above every early return, and `evaluate_errors`

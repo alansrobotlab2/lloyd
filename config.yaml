@@ -1946,6 +1946,27 @@ automod:
     restart_after_s: 2700
     restart_batch_max: 4
     batch_suspend_after_rollback_s: 21600
+    # A natural-gap flush (no implement turn in flight) refuses a busy worker
+    # pool and caps its whole idle wait at this many seconds; either refusal
+    # keeps the gap trigger quiet for 10 min (2026-12-24, landing review
+    # finding 6: three gap flushes held the loop 10-28 min behind a pool job
+    # in the week to 12-23). The age and batch triggers are untouched.
+    # 0: the gap flush as before (no pool check, no cap).
+    gap_flush_idle_max_s: 300
+    # The chase outside the automod lock (2026-12-24, finding 1; §3.2i).
+    # On: `round land` holds a landing-queue lock (land-queue.lock) for the
+    # rebase-and-retest and takes the automod lock only for the merge,
+    # re-checking live HEAD there and chasing again outside it if main moved.
+    # Rounds start while a landing retests: 471 min of zero-turn idle a week
+    # was the loop waiting on that lock. One landing still chases at a time;
+    # a flush and an arch-review commit wait for the queue. false: the chase
+    # runs under the automod lock, as before.
+    chase_outside_lock: true
+    # How many rebase-and-retests one landing runs before it gives up on a
+    # main that keeps moving (an external `land_failed`, `ff_race`; the
+    # reaper lands it again). Clamped to [1, 10]. Was one chase, and a race
+    # after it cost the gated round (12-14 and 12-22).
+    max_chases: 3
     # Measured close (scripts/automod/measured_close.py). off | on, SHIPS OFF.
     # On: a landed item with `class: improvement` and a `metric` naming a
     # fitness bench owes that bench's measurement after it closes. The owed-check

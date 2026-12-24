@@ -1525,8 +1525,12 @@ def commit_doc(root: Path, rel: str, message: str) -> tuple[bool, str]:
         drain_active = lambda: False  # noqa: E731
     if drain_active():
         return False, "a landing is draining the backend"
+    held = _landing_defers_commit()
+    if held:
+        return False, held
     try:
-        with S.Lock(owner=f"{NAME} commit"):
+        with S.Lock(S.land_queue_lock_path(), owner=f"{NAME} commit"), \
+                S.Lock(owner=f"{NAME} commit"):
             if rel not in _porcelain(root, rel):
                 return False, "nothing to commit"
             ok, err = _git_ok(root, "commit", "-q", "-m", message, "--", rel)
@@ -1701,7 +1705,7 @@ def _live_doc_blobs(live: Path, rel: str) -> dict[str, str]:
 
 
 def commit_reviewed(live: Path, rel: str, content: bytes, base_blob: str,
-                    message: str) -> tuple[str, str]:
+                    message: str, *, defer_for_gates: bool = True) -> tuple[str, str]:
     """Land reviewed doc content on live `main`, or say why not.
 
     Returns `(outcome, detail)`: `committed` with the sha, `deferred` (a
@@ -1722,9 +1726,15 @@ def commit_reviewed(live: Path, rel: str, content: bytes, base_blob: str,
         drain_active = lambda: False  # noqa: E731
     if drain_active():
         return "deferred", "a landing is draining the backend"
+    held = _landing_defers_commit() if defer_for_gates else ""
+    if held:
+        return "deferred", held
     want = _blob_sha(content)
     try:
-        with S.Lock(owner=f"{NAME} commit"):
+        # The landing queue, then the automod lock: the order every holder
+        # takes them in (state.py "The landing queue"). Both without waiting.
+        with S.Lock(S.land_queue_lock_path(), owner=f"{NAME} commit"), \
+                S.Lock(owner=f"{NAME} commit"):
             blobs = _live_doc_blobs(live, rel)
             if blobs["head"] == want and blobs["index"] == want and blobs["work"] == want:
                 return "noop", "live already holds the reviewed content"
@@ -1757,7 +1767,7 @@ def store_pending(unit: str, rel: str, content: bytes, base_blob: str, message: 
     path = d / f"{_safe_name(unit)}.md"
     path.write_bytes(content)
     return {"rel": rel, "message": message, "content_path": str(path),
-            "base_blob": base_blob}
+            "base_blob": base_blob, "stored_ts": time.time()}
 
 
 def _prune_keepers(d: Path, unit: str, written: Path) -> None:
@@ -1890,8 +1900,9 @@ def commit_pending(state: dict, root: Path | None = None) -> list[dict]:
                 done.append({"unit": unit, "commit": "", "doc": rel,
                              "note": f"stored content unreadable: {exc}"})
                 continue
-            outcome, detail = commit_reviewed(root, rel, content,
-                                              str(pending.get("base_blob") or ""), message)
+            outcome, detail = commit_reviewed(
+                root, rel, content, str(pending.get("base_blob") or ""), message,
+                defer_for_gates=not _deferred_too_long(pending))
             if outcome == "deferred":
                 continue
             row.pop("pending_commit", None)
@@ -2445,3 +2456,44 @@ async def _review_in(wt: Path, live: Path, base_sha: str, item: QueueItem, paylo
                  "verdict_source": (parsed or {}).get("source") or "",
                  "parsed": parsed is not None},
     }
+
+
+# ── a doc commit waits for a gated round to land (the 2026-12-23 landing review,
+# finding 4) ────────────────────────────────────────────────────────────────
+#
+# A commit onto live `main` while a round's gate runs, or after it passed and
+# before it lands, sends that round's landing into a full re-gate (the chase):
+# in 9 of the 19 chases of the week to 2026-12-23 the first moved commit was an
+# arch-review doc commit, and in all 19 the moved range shared no path with the
+# round. So the commit waits — the content is already kept in the state dir and
+# retried every tick — until no round is gating, gated-and-unlanded, or landing.
+# A stored commit older than `DEFER_FOR_GATES_MAX_S` goes in anyway: with rounds
+# back to back the loop is rarely free, and a doc held for ever is a doc lost
+# to the next review's conflict.
+
+DEFER_FOR_GATES_MAX_S = 6 * 3600.0
+
+
+def _landing_defers_commit() -> str:
+    """Why a doc commit should wait for a round, `""` when it need not."""
+    from scripts.automod import state as S
+    try:
+        rounds = S.round_gates_unlanded()
+    except Exception:  # noqa: BLE001 — a read that fails defers nothing
+        return ""
+    if not rounds:
+        return ""
+    return (f"round {rounds[0]} has a gate running or passed and not yet landed"
+            + (f" (+{len(rounds) - 1} more)" if len(rounds) > 1 else "")
+            + "; a commit now would make its landing re-run the whole gate")
+
+
+def _deferred_too_long(pending: dict) -> bool:
+    """A stored commit held past `DEFER_FOR_GATES_MAX_S` no longer waits for
+    gates (the drain and the locks still hold it). A row from before
+    `stored_ts` existed is treated as old."""
+    try:
+        stored = float(pending.get("stored_ts") or 0)
+    except (TypeError, ValueError):
+        stored = 0.0
+    return time.time() - stored > DEFER_FOR_GATES_MAX_S
