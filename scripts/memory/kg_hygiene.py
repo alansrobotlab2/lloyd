@@ -1242,22 +1242,86 @@ def suffix_review_packet(memory_graph_dir: Path,
 def suffix_held_review_records(memory_graph_dir: Path,
                                today: dt.date | None = None, *,
                                hold_rulings: dict[str, dict] | None = None) -> list[dict]:
-    """The clusters of this tier a human has ruled HOLD, oldest approval first (#4998).
+    """Every standing HOLD ruling, oldest approval first (#4998, #5301).
 
-    Same records as the packet, same derivation, partitioned by the ruling instead of
-    filtered away — because a population that is only subtracted is invisible, and the
-    packet has to say where its missing rows went or the next reader re-files the same
-    question. Each record carries the ruling itself under `ruling` (`ruled_on`,
-    `reason`, `split_row`) so the packet can name who decided and when rather than
-    asserting a decision with no date behind it.
+    The ruling file, not the newest SAFE population, defines this arm. A ruling can
+    predate every plan or a pair can have left the plans since it was ruled; both still
+    have to be named. Existing waiting/retracted walks supply plan evidence when they
+    have it. Otherwise the record is built from the ruling and any historical plan row,
+    with explicit no-row/no-approval fields rather than invented approval ages.
+
+    Every record also carries the newest plan verdict (`newest_date`, `newest_found`,
+    `newest_status`, `newest_decision`, `newest_reasons`, `newest_files`). A standing
+    HOLD therefore cannot be mistaken for work still waiting, and a ruled departure is
+    published here rather than in RETRACTED. The ruling itself remains under `ruling`.
     """
+    today = today or dt.date.today()
+    memory_graph_dir = Path(memory_graph_dir)
     held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
             else hold_rulings)
+    waiting, retracted, newest = _suffix_waiting_and_retracted(
+        memory_graph_dir, today=today)
+    planned = {r["key"]: r for r in waiting + retracted}
+    plans = _suffix_dated_plans(memory_graph_dir)
     out: list[dict] = []
-    for rec in _suffix_cluster_records(memory_graph_dir, today=today):
-        ruling = held.get(suffix_ruling_key(rec["key"]))
-        if ruling is not None:
-            out.append({**rec, "ruling": ruling})
+    for key, ruling in held.items():
+        rec = dict(planned.get(key) or {})
+        if not rec:
+            # No current or previous-packet population row: use any historical row for
+            # names and approval evidence, folding the join key exactly as the ruling
+            # loader does. A pair absent from every plan is still published from its
+            # ruling, with no fabricated approval date.
+            first = None
+            latest_row = None
+            for date in sorted(plans):
+                rows = [
+                    row for path in sorted(plans[date])
+                    for row in _jsonl_rows(path)
+                    if row.get("tier") == SUFFIX_TIER
+                    and suffix_ruling_key(_suffix_plan_key(row)) == key
+                ]
+                if rows:
+                    latest_row = rows[0]
+                    if first is None and any(
+                            row.get("status") == "SAFE" for row in rows):
+                        first = date
+            canonical = str((latest_row or {}).get("canonical")
+                            or ruling.get("canonical") or key)
+            variants = [
+                str(v[0]) for v in ((latest_row or {}).get("variants") or [])
+                if isinstance(v, (list, tuple)) and v
+            ]
+            if not variants and ruling.get("variant"):
+                variants = [str(ruling["variant"])]
+            rec.update({
+                "key": key,
+                "canonical": canonical,
+                "variants": variants,
+                "gate_decision": str((latest_row or {}).get("decision") or ""),
+                "gate_reasons": _suffix_gate_reasons(latest_row or {}),
+                "first_approved": first.isoformat() if first else None,
+                "age_days": (today - first).days if first else 0,
+                "overdue": False,
+                "apply": SUFFIX_APPLY_FORM,
+            })
+        if "newest_date" not in rec:
+            verdict = (_suffix_latest_verdict(plans, newest, key) if newest else {
+                "found": False, "status": None, "decision": None,
+                "reasons": {}, "files": [], "date": None,
+            })
+            rec.update({
+                "newest_date": verdict["date"],
+                "newest_found": verdict["found"],
+                "newest_status": verdict["status"],
+                "newest_decision": verdict["decision"],
+                "newest_reasons": verdict["reasons"],
+                "newest_files": verdict["files"],
+            })
+        rec["ruling"] = ruling
+        out.append(rec)
+    out.sort(key=lambda r: (
+        r["first_approved"] or r["ruling"].get("ruled_on") or "",
+        r["canonical"], r["key"]))
     return out
 
 
@@ -1469,9 +1533,11 @@ def write_suffix_review_packet(memory_graph_dir: Path,
            if retracted_records else " - none since the previous packet"),
         "",
         "Every numbered cluster below is status SAFE in the plan files named above, and",
-        "the decision printed beside each row is the verdict that made it so. A cluster",
-        "the newest plans no longer approve is NOT in this list: it is in the retraction",
-        "section at the foot of the file. The rule is that a SUFFIX merge is never",
+        "the decision printed beside each row is the verdict that made it so.",
+        *(["A cluster the newest plans no longer approve without a HOLD ruling is NOT in",
+           "this list: it is in the retraction section at the foot of the file."]
+          if retracted_records else []),
+        "The rule is that a SUFFIX merge is never",
         "applied on schedule",
         "(`architecture/knowledge-graph.md` rule 2), so each one waits here until a",
         f"person runs `{SUFFIX_APPLY_FORM}` for it. Writing this packet applied",
@@ -1510,9 +1576,23 @@ def write_suffix_review_packet(memory_graph_dir: Path,
             lines.append(
                 f"   - {ruling.get('verdict', 'HOLD')}"
                 + (f" by {ruling['ruled_by']}" if ruling.get("ruled_by") else "")
-                + (f" on {ruling['ruled_on']}" if ruling.get("ruled_on") else "")
-                + (f" (split row {ruling['split_row']})" if ruling.get("split_row") else "")
-                + f"; first approved {rec['first_approved']}, approved {rec['age_days']} days ago")
+                + (f" on {ruling['ruled_on']}" if ruling.get("ruled_on") else ""))
+            if rec.get("first_approved"):
+                lines.append(
+                    f"   - first approved {rec['first_approved']}, "
+                    f"approved {rec['age_days']} days ago")
+            else:
+                lines.append("   - no plan row approves this pair; the standing ruling is the evidence")
+            if rec["newest_found"]:
+                lines.append(
+                    f"   - newest plan files ({rec['newest_date']}): status "
+                    f"{rec['newest_status'] or '(blank status)'}, gate decision "
+                    f"\"{rec['newest_decision'] or '(none recorded)'}\"; the standing HOLD, "
+                    "not this verdict, decides whether to merge")
+            else:
+                lines.append(
+                    f"   - no row in the newest plan files ({rec['newest_date']}); "
+                    "the standing HOLD is the only decision")
             if ruling.get("reason"):
                 lines.append(f"   - why: {ruling['reason']}")
             lines.append("")

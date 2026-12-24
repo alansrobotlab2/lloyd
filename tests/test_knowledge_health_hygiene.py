@@ -2038,8 +2038,8 @@ def test_the_packet_the_row_names_lists_every_waiting_cluster(tmp_path):
     body = packet.read_text(encoding="utf-8")
     assert "3 gate-approved SUFFIX cluster(s)" in body, body
     assert "more than 30 days" in body, body
-    assert body.count("--apply --tiers SUFFIX_SAFE") == 4, (
-        f"the apply form must appear once per cluster and once in the preamble: {body}")
+    assert body.count("--apply --tiers SUFFIX_SAFE") == 5, (
+        f"three waiting rows, one preamble, and the held section's negative: {body}")
 
     ages = [int(a) for a in re.findall(r"waiting (\d+) days", body)]
     assert ages == sorted(ages, reverse=True) and len(ages) == 3, (
@@ -2435,7 +2435,7 @@ def test_the_daily_note_line_stops_nagging_about_clusters_already_ruled(tmp_path
                           name="entity-merges-2026-09-24-20260924T160000Z.jsonl")
     hygiene = _hygiene_with_queue(graph, today)
     review = hygiene["merge_queue"]["suffix_review"]
-    assert (review["waiting"], review["over_threshold"], review["held"]) == (0, 0, 3), review
+    assert (review["waiting"], review["over_threshold"], review["held"]) == (0, 0, 14), review
     assert khr.suffix_queue_note(hygiene) is None, \
         "three 75-day-old clusters, every one of them ruled HOLD by a person on 2026-11-09"
 
@@ -2446,7 +2446,7 @@ def test_the_daily_note_line_stops_nagging_about_clusters_already_ruled(tmp_path
                           name="entity-merges-2026-10-01-20261001T160000Z.jsonl")
     hygiene = _hygiene_with_queue(graph, today)
     review = hygiene["merge_queue"]["suffix_review"]
-    assert (review["waiting"], review["over_threshold"], review["held"]) == (1, 1, 3), review
+    assert (review["waiting"], review["over_threshold"], review["held"]) == (1, 1, 14), review
     line = khr.suffix_queue_note(hygiene)
     assert line and line.startswith("1 gate-approved suffix merge clusters are waiting"), line
     assert "1 of them over 30 days, the oldest 68 days" in line, line
@@ -2487,7 +2487,7 @@ def test_a_retracted_cluster_changes_the_packet_and_not_the_daily_note_line(tmp_
     hygiene = _hygiene_with_queue(graph, today)
     review = hygiene["merge_queue"]["suffix_review"]
     assert (review["waiting"], review["over_threshold"], review["held"],
-            review["retracted"]) == (1, 1, 0, 1), review
+            review["retracted"]) == (1, 1, 14, 1), review
     assert review["derived_plan_date"] == "2026-12-16", review
 
     # The alarm is a WAITING-queue alarm: it reports the one real wait, and the
@@ -2504,7 +2504,7 @@ def test_a_retracted_cluster_changes_the_packet_and_not_the_daily_note_line(tmp_
     text = path.read_text(encoding="utf-8")
     assert "## Retracted by a later gate verdict" in text, text
     assert "1 cluster(s) of this tier are RETRACTED by a later gate verdict" in text, text
-    numbered = text.split("## Retracted by a later gate verdict")[0]
+    numbered = text.split("## Held by a human ruling", 1)[0]
     assert "Multi-Agent Pipeline" not in numbered, numbered
 
 

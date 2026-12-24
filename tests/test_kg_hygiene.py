@@ -805,8 +805,8 @@ def test_the_packet_is_a_dated_file_that_states_the_apply_command_and_reads_only
     assert path.name == "suffix-review-2026-11-17.md", path
     text = path.read_text(encoding="utf-8")
 
-    assert text.count(APPLY_FORM) == 4, (
-        f"expected the apply form once in the preamble and once per cluster (3): "
+    assert text.count(APPLY_FORM) == 5, (
+        f"one preamble, three waiting rows, and the held section's negative: "
         f"{text.count(APPLY_FORM)}")
     assert "Hermes" in text and "Decider Service" in text, text
     assert "2026-09-24" in text and "54 days" in text, text
@@ -1070,8 +1070,11 @@ def test_the_written_packet_states_what_has_already_been_applied(tmp_path):
 
     assert "12 cluster(s) of this tier are ALREADY APPLIED" in text, text.splitlines()[:8]
     assert "most recent apply 2026-11-19" in text, text.splitlines()[:8]
-    numbered = [l for l in text.splitlines() if re.match(r"^\d+\. `", l)]
-    assert len(numbered) == 12, numbered
+    waiting_section = text.split("## Held by a human ruling", 1)[0]
+    numbered = [l for l in waiting_section.splitlines() if re.match(r"^\d+\. `", l)]
+    assert len(numbered) == 11, numbered
+    assert len([l for l in text.split("## Held by a human ruling", 1)[1].splitlines()
+                if re.match(r"^\d+\. `", l)]) == 14
 
 
 def test_an_unreadable_apply_report_never_shrinks_the_queue(tmp_path):
@@ -1173,13 +1176,13 @@ def test_a_held_pair_is_out_of_the_packet_and_counted_as_held(tmp_path):
     assert not any(r["overdue"] for r in records), records
 
     held = kg_hygiene.suffix_held_review_records(graph, today=RULING_DAY)
-    assert sorted(h["key"] for h in held) == sorted(HELD_BY_ALAN), sorted(held)
-    assert held[0]["ruling"]["ruled_on"] == "2026-11-09", held[0]
-    assert held[0]["ruling"]["reason"], "a held record with no reason is an unargued claim"
+    assert set(h["key"] for h in held) == set(kg_hygiene.suffix_hold_rulings(graph)), sorted(held)
+    assert len(held) == 14, "every standing seed ruling is published, plan row or not"
+    assert all(h["ruling"]["reason"] for h in held), "every ruling needs its reason"
 
     path = kg_hygiene.write_suffix_review_packet(graph, today=RULING_DAY)
     text = path.read_text(encoding="utf-8")
-    assert "10 cluster(s) of this tier are HELD by a human ruling" in text
+    assert "14 cluster(s) of this tier are HELD by a human ruling" in text
     assert "0 cluster(s) of this tier are ALREADY APPLIED" in text
     assert "OVERDUE" not in text, "no held cluster may carry the stamp it was held for"
     assert "Decider Service" in text
@@ -1189,7 +1192,7 @@ def test_a_held_pair_is_out_of_the_packet_and_counted_as_held(tmp_path):
     # was ANSWERED from one that went missing - and the ten are not in the waiting list
     # above it, which is what the count of one record checked.
     held_section = text.split("## Held by a human ruling")[1]
-    assert len([ln for ln in held_section.splitlines() if ln[:1].isdigit()]) == 10
+    assert len([ln for ln in held_section.splitlines() if ln[:1].isdigit()]) == 14
     for canonical, variant in HELD_BY_ALAN.values():
         assert f"`{canonical}`" in held_section, canonical
         assert f"`{variant}`" in held_section, variant
@@ -1215,7 +1218,7 @@ def test_the_ages_the_alarm_quotes_are_the_waiting_ages(tmp_path):
     assert review["over_threshold"] == 0, review
     assert review["oldest_age_days"] == 27, review
     assert review["oldest_first_approved"] == UNRULED_FIRST_APPROVED, review
-    assert review["held"] == 10, review
+    assert review["held"] == 14, review
     assert review["threshold_days"] == kg_hygiene.SUFFIX_AGE_THRESHOLD_DAYS == 30, review
 
 
@@ -1240,7 +1243,7 @@ def test_a_ruling_written_beside_the_plans_wins_and_the_shipped_seed_survives(tm
     assert "morningbriefing" in rulings, "a hand-written key must fold onto the plan's"
     assert rulings["autolink"]["ruled_by"] == "Alan", "the seed still stands beside it"
     (graph / kg_hygiene.SUFFIX_RULINGS_FILENAME).unlink()
-    assert kg_hygiene.suffix_review_summary(graph, today=RULING_DAY)["held"] == 10
+    assert kg_hygiene.suffix_review_summary(graph, today=RULING_DAY)["held"] == 14
 
 
 #: The pair Alan's 2026-10-05 standing delegation ruled HOLD on 2026-12-16. Row 1 of the
@@ -1299,11 +1302,11 @@ def test_a_pair_ruled_under_delegation_is_held_by_name_and_offers_no_apply(tmp_p
     assert row["ruling"]["ruled_on"] == "2026-12-16", row
 
     summary = kg_hygiene.suffix_review_summary(graph, today=PACKET_DAY)
-    assert summary["waiting"] == 1 and summary["held"] == 11, summary
+    assert summary["waiting"] == 1 and summary["held"] == 14, summary
 
     text = kg_hygiene.write_suffix_review_packet(
         graph, today=PACKET_DAY).read_text(encoding="utf-8")
-    assert "11 cluster(s) of this tier are HELD by a human ruling" in text, text
+    assert "14 cluster(s) of this tier are HELD by a human ruling" in text, text
     held_section = text.split("## Held by a human ruling")[1]
     blocks = [b for b in re.split(r"\n(?=\d+\. `)", held_section) if re.match(r"\d+\. `", b)]
     subagent_rows = [b for b in blocks if b.split("`")[1] == "Subagent"]
@@ -1625,7 +1628,7 @@ def test_the_packet_header_counts_retracted_clusters_beside_applied_and_held(tmp
 
     review = kg_hygiene.suffix_review_summary(graph, today=PACKET_DAY)
     assert review["waiting"] == 1, review
-    assert review["held"] == 1, review
+    assert review["held"] == 14, review
     assert review["retracted"] == 3, review
 
     path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
@@ -1684,7 +1687,7 @@ def test_a_cluster_the_newest_plan_no_longer_approves_is_listed_as_retracted(tmp
     for ruled in ("`Subagent`", "`subagent system`", "`Skill System`"):
         assert ruled not in section, (ruled, section)
     # A retraction is the opposite of an ask, so it never lands in the numbered queue.
-    numbered = text.split("## Retracted by a later gate verdict")[0]
+    numbered = text.split("## Held by a human ruling", 1)[0]
     assert "Subagent" not in numbered, numbered
     assert "Ghost" not in numbered and "Dropped" not in numbered, numbered
 
@@ -1791,7 +1794,10 @@ def test_applied_and_held_clusters_are_never_retracted_and_no_retraction_row_off
     assert "1 cluster(s) of this tier are ALREADY APPLIED" in text, text
     held_section = text.split("## Held by a human ruling")[1].split(
         "## Retracted by a later gate verdict")[0]
-    assert "`Planner` <- `Planner`, `Planning`" in held_section, held_section
+    assert held_section.count("`Planner` <- `Planner`, `Planning`") == 1, held_section
+    assert held_section.count("`Subagent` <- `Subagent`, `subagent system`") == 1, held_section
+    assert held_section.count("`Skill System` <- `Skill System`, `Skill`") == 1, held_section
+    assert held_section.count("`Multi-Agent Pipeline`") == 0, held_section
 
     raw = {r["key"] for r in kg_hygiene._suffix_waiting_and_retracted(
         graph, today=PACKET_DAY)[1]}
@@ -1805,7 +1811,7 @@ def test_applied_and_held_clusters_are_never_retracted_and_no_retraction_row_off
     assert kg_hygiene.suffix_ruling_key("Applied Pair") not in keys, keys
     held_keys = {r["key"] for r in kg_hygiene.suffix_held_review_records(
         graph, today=PACKET_DAY)}
-    assert held_keys == {kg_hygiene.suffix_ruling_key("Planner")}, held_keys
+    assert held_keys == set(kg_hygiene.suffix_hold_rulings(graph)), held_keys
     assert not (held_keys & keys), (held_keys, keys)
     # The apply form appears exactly where it did before this section existed: in the
     # preamble, once for the single waiting cluster, and once in the held section's
@@ -1825,51 +1831,105 @@ def test_applied_and_held_clusters_are_never_retracted_and_no_retraction_row_off
         "without the report the plans show the cluster left; the ledger is what named it"
 
 
-def test_a_held_pair_the_newest_plan_walked_back_is_named_by_neither_reader(tmp_path):
-    """#5258's discovered interaction, pinned as a KNOWN GAP and not as a decision.
+def test_every_standing_hold_is_published_even_when_no_plan_names_the_pair(tmp_path):
+    """#5301 clause 1: a standing ruling, not a newest-plan row, defines HELD.
 
-    Landing the 2026-12-16 HOLD row moves `Subagent` <- `subagent system` out of the
-    retraction section without ever moving it into the held one:
-    `suffix_retracted_review_records` drops any key the ruling dict holds, while
-    `suffix_held_review_records` walks only the newest plans' SAFE population, which the
-    pair left when the
-    gate turned its own answer around. So the packet that #5255 published a retraction
-    line for now prints nothing at all about the pair — the silent departure #5255 was
-    written against, arriving from the opposite direction: not an unexplained exit, but
-    an exit two owners each decline to describe.
+    The ruling can predate every plan on disk. In that case the pair still belongs to the
+    human ruling arm exactly once, with explicit no-plan evidence, rather than vanishing
+    because the sweep never mentioned it.
+    """
+    graph = tmp_path / "memory-graph"
+    graph.mkdir()
+    (graph / "entity-merges-2026-12-16-20261216T160115Z.jsonl").write_text(
+        _row_on("Unrelated Pair", "Unrelated Pairing") + "\n", encoding="utf-8")
+    ruling = {
+        "key": "neverplanned", "canonical": "Never Planned",
+        "variant": "Never Planned System", "verdict": "HOLD",
+        "ruled_on": "2026-12-16", "ruled_by": "Alan",
+        "reason": "The names denote different things.",
+    }
+    (graph / kg_hygiene.SUFFIX_RULINGS_FILENAME).write_text(
+        json.dumps({"rulings": [ruling]}), encoding="utf-8")
 
-    Whether a held pair the newest plan dropped should still be named in the retraction
-    section is a scope ruling #5258 was told NOT to take, and it is recorded owed on that
-    item. This node therefore pins what the code does today so the next reader meets it
-    as a named behaviour instead of rediscovering it in a nightly packet: whoever settles
-    the ruling changes these assertions, and says so in the commit.
+    held = kg_hygiene.suffix_held_review_records(graph, today=PACKET_DAY)
+    by_key = {r["key"]: r for r in held}
+    assert "neverplanned" in by_key, held
+    record = by_key["neverplanned"]
+    assert record["ruling"] == kg_hygiene.suffix_hold_rulings(graph)["neverplanned"]
+    assert record["newest_found"] is False
+    assert record["newest_date"] == "2026-12-16"
+    assert record["newest_status"] is None
+    assert record["newest_decision"] is None
 
-    The last block is the falsifier — with `hold_rulings={}` the same plans put the pair
-    straight back into the retraction section, which is what proves the seed row, and not
-    the fixture, is what silences it.
+
+def test_a_departed_held_pair_publishes_its_newest_verdict_once(tmp_path):
+    """#5301 clauses 2-4: HELD owns a ruled departure and prints its newest verdict.
+
+    `Multi-Agent Pipeline` leaves SAFE without a ruling and is RETRACTED. `Subagent`
+    leaves SAFE with a standing HOLD and is HELD with the newest AMBIGUOUS verdict; it
+    appears in neither waiting nor RETRACTED. The other standing seed HOLDs remain HELD,
+    including pairs absent from all fixture plans.
     """
     graph = _gate_changed_its_mind(tmp_path)
+    held = kg_hygiene.suffix_held_review_records(graph, today=PACKET_DAY)
+    waiting = kg_hygiene.suffix_review_packet(graph, today=PACKET_DAY)
+    retracted = kg_hygiene.suffix_retracted_review_records(graph, today=PACKET_DAY)
 
-    raw = {r["key"] for r in kg_hygiene._suffix_waiting_and_retracted(
-        graph, today=PACKET_DAY)[1]}
-    assert "subagent" in raw, "the gate did walk the pair back; the walk is still visible"
+    ruling_keys = set(kg_hygiene.suffix_hold_rulings(graph))
+    held_keys = [r["key"] for r in held]
+    assert len(held_keys) == len(set(held_keys)) == len(ruling_keys)
+    assert set(held_keys) == ruling_keys
+    by_key = {r["key"]: r for r in held}
+    subagent = by_key["subagent"]
+    assert subagent["newest_found"] is True
+    assert subagent["newest_date"] == "2026-12-16"
+    assert subagent["newest_status"] == "AMBIGUOUS"
+    assert subagent["newest_decision"] == REVIEW_DECISION
+    assert "newest plan files (2026-12-16)" in kg_hygiene.write_suffix_review_packet(
+        graph, today=PACKET_DAY).read_text(encoding="utf-8")
 
-    retracted = {r["key"] for r in kg_hygiene.suffix_retracted_review_records(
-        graph, today=PACKET_DAY)}
-    assert "subagent" not in retracted, retracted
-    held = {r["key"] for r in kg_hygiene.suffix_held_review_records(
-        graph, today=PACKET_DAY)}
-    assert "subagent" not in held, "the held reader walks SAFE clusters only"
+    waiting_keys = {r["key"] for r in waiting}
+    retracted_keys = {r["key"] for r in retracted}
+    assert not (set(held_keys) & waiting_keys)
+    assert not (set(held_keys) & retracted_keys)
+    assert "subagent" not in waiting_keys and "subagent" not in retracted_keys
+    assert "multiagentpipeline" in retracted_keys
 
     summary = kg_hygiene.suffix_review_summary(graph, today=PACKET_DAY)
-    assert summary["held"] == 1 and summary["retracted"] == 3, summary
+    assert summary["held"] == len(ruling_keys) == 14, summary
+    assert summary["retracted"] == 3, summary
 
     text = kg_hygiene.write_suffix_review_packet(
         graph, today=PACKET_DAY).read_text(encoding="utf-8")
-    for form in ("`Subagent`", "`subagent system`"):
-        assert form not in text, (form, "no section of the packet carries the pair")
+    held_section = text.split("## Held by a human ruling", 1)[1].split(
+        "## Retracted by a later gate verdict", 1)[0]
+    retracted_section = text.split("## Retracted by a later gate verdict", 1)[1]
+    assert "`Subagent` <- `Subagent`, `subagent system`" in held_section
+    assert "status AMBIGUOUS" in held_section and REVIEW_DECISION in held_section
+    assert "`Multi-Agent Pipeline`" in retracted_section
+    assert "`Subagent`" not in retracted_section
 
-    unruled = {r["key"] for r in kg_hygiene.suffix_retracted_review_records(
-        graph, today=PACKET_DAY, hold_rulings={})}
-    assert "subagent" in unruled, \
-        "without the seed row the pair is retracted: the ruling is what removes it"
+
+def test_retraction_pointer_requires_the_retraction_section(tmp_path):
+    """#5301 clause 5: prose and heading describe the same packet.
+
+    Compare whitespace-normalised text because the prose is hard-wrapped. With no
+    retraction there is no pointer; with a retraction both the pointer and heading exist.
+    """
+    graph = tmp_path / "memory-graph"
+    graph.mkdir()
+    (graph / "entity-merges-2026-12-16-20261216T160115Z.jsonl").write_text(
+        _row_on("Waiting Pair", "Waiting Pairing") + "\n", encoding="utf-8")
+    path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
+    normalised = " ".join(path.read_text(encoding="utf-8").split())
+    assert "retraction section" not in normalised, normalised
+    assert "## Retracted by a later gate verdict" not in normalised
+
+    previous = graph / "entity-merges-2026-12-15-20261215T160105Z.jsonl"
+    previous.write_text(_row_on("Departed Pair", "Departed Pairing") + "\n",
+                        encoding="utf-8")
+    path = kg_hygiene.write_suffix_review_packet(graph, today=PACKET_DAY)
+    normalised = " ".join(path.read_text(encoding="utf-8").split())
+    assert "retraction section at the foot of the file" in normalised, normalised
+    assert "## Retracted by a later gate verdict" in normalised
+    assert "`Departed Pair`" in normalised
