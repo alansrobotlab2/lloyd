@@ -401,8 +401,8 @@ ALLOWED_GLOBS: tuple[str, ...] = (
     # tests/test_automod_spec.py's #4532 section pins the single moved classification, that
     # no directory entry appeared, and this comment's own wording.
     "agent-services/services/idle-worker/idle-worker.py",
+    "agent-services/docs/services.md", "agent-services/docs/voice-mode-integration.md",
 )
-
 PROTECTED_GLOBS: tuple[str, ...] = (
     "scripts/automod/**",
     "agent-services/guardian/**",

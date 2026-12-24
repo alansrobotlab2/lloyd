@@ -1652,7 +1652,7 @@ def test_the_tts_grant_moves_exactly_one_tracked_agent_services_verdict(monkeypa
                     QMD_TEMPLATE, VOICE_TIMELINE,
                     "agent-services/setup/install-services.sh",
                     "agent-services/scripts/qmd-watcher.sh",
-                    "agent-services/README.md", IDLE_WORKER_GRANT}
+                    "agent-services/README.md", IDLE_WORKER_GRANT, *DOC_GRANTS}
     assert allowed_after == named_grants | set(expected_allowed_model_paths()), (
         f"the named grants over tracked agent-services paths are the {len(named_grants)} "
         f"names this node pins plus whichever of the #3258 turn-1-mini grant is in the index "
@@ -4778,36 +4778,29 @@ def test_the_grant_adds_one_entry_and_edits_no_other():
     assert not dupes, (
         f"{dupes} appear more than once in ALLOWED_GLOBS, so the tuple is no longer a "
         f"readable list of the grants the loop holds")
-    # `+ 3`, not `+ 1`. That constant names the 30 entries exactly as they stood before
-    # #4037, so it holds #4037's own grant as the 31st, #4156's README grant as the 32nd and
-    # #4532's idle-worker grant as the 33rd. Its docstring's "extend the constant rather than
-    # the arithmetic" and this line's `+ 1` cannot both survive a second widening - extending
-    # the constant would make its own name false - so the constant stays a snapshot of that
-    # moment and the delta counts the one-string grants that followed. Teeth undiminished: an
-    # entry beyond #4532's, a rename, a drop or a reorder fails this line, and so does a
-    # wildcard grant, which is a new string too; the membership and ordering assertions
-    # below are what still grade that.
-    assert len(shipped) == len(ALLOWED_GLOBS_BEFORE_4037) + 3, (
+    # `+ 5`, not `+ 1`. That constant names the 30 entries exactly as they stood before
+    # #4037. The delta counts every one-string grant that followed: #4037, #4156, #4532,
+    # and #5411's two documentation grants. Extending the constant would make its name
+    # false, so it stays a snapshot of that moment. Teeth undiminished: another entry, a
+    # rename, a drop or a reorder fails this line; membership and order below grade wildcards.
+    assert len(shipped) == len(ALLOWED_GLOBS_BEFORE_4037) + 5, (
         f"{len(shipped)} entries against the {len(ALLOWED_GLOBS_BEFORE_4037)} shipped "
-        f"before #4037 plus the three one-string grants since: the grant was asked to add "
-        f"exactly one string")
-    # #4156 was the widening this docstring predicted ("the next widening that lands rewrites
-    # this node to name 32"), and #4532 is the one after it, so the strip now removes THREE
-    # one-string grants: #4037's, #4156's and #4532's. Comparing the remainder to the
-    # snapshot in tuple order is the whole point of this node and is strictly stronger than a
-    # set comparison — it still refuses an edit, a removal or a reorder of any of the 30, and
-    # it refuses a fourth entry nobody granted, because then the remainder is 31 long and
-    # cannot equal the snapshot at all.
-    only_grants = (SETUP_DECIDER, "agent-services/README.md", IDLE_WORKER_GRANT)
+        f"before #4037 plus five one-string grants since: the three earlier grants and "
+        f"#5411's two documentation grants")
+    # #4156, #4532 and #5411 followed #4037, so the strip removes all five later one-string
+    # grants. Comparing the remainder to the snapshot in tuple order still refuses an edit,
+    # removal or reorder of any of the original 30, and refuses any additional entry because
+    # then the remainder cannot equal the snapshot at all.
+    only_grants = (SETUP_DECIDER, "agent-services/README.md", IDLE_WORKER_GRANT, *DOC_GRANTS)
     remainder = tuple(g for g in shipped if g not in only_grants)
     assert remainder == ALLOWED_GLOBS_BEFORE_4037, (
-        f"stripping the three verbatim grants does not reproduce the pre-#4037 tuple, so an "
+        f"stripping the five verbatim grants does not reproduce the pre-#4037 tuple, so an "
         f"existing entry was edited, removed or reordered — the 30-entry snapshot names "
-        f"what was expected and the live tuple, minus those three, is {remainder}")
-    assert (shipped[-1] == IDLE_WORKER_GRANT and shipped[-2] == "agent-services/README.md"
-            and shipped[-3] == SETUP_DECIDER), (
-        "all three grants are appended, in landing order; anything else is a diff that is "
-        'not "one string added"')
+        f"what was expected and the live tuple, minus those five, is {remainder}")
+    assert shipped[-5:] == (SETUP_DECIDER, "agent-services/README.md", IDLE_WORKER_GRANT,
+                            *DOC_GRANTS), (
+        "all five grants are appended, in landing order; anything else is a diff that adds "
+        "or moves an entry outside its item")
     # Measured off the shipped tuple, not off `only_grants[1]`: a string this file itself
     # wrote cannot fail, and the claim is about what `spec.py` ships. `fnmatch` is the same
     # matcher `classify` uses, so a wildcard spelling of this one file would turn up here in
@@ -4820,7 +4813,7 @@ def test_the_grant_adds_one_entry_and_edits_no_other():
         "a grant over all 226 tracked agent-services paths")
     assert set(shipped) - set(ALLOWED_GLOBS_BEFORE_4037) == set(only_grants), (
         f"{sorted(set(shipped) - set(ALLOWED_GLOBS_BEFORE_4037) - set(only_grants))} joined "
-        f"the tuple beside the two grants")
+        f"the tuple beside the five grants")
     assert "*" not in SETUP_DECIDER, (
         f"{SETUP_DECIDER!r} is not a verbatim path; #1376 clause 1 refuses a wildcard here "
         f"because fnmatch's `*` crosses `/`")
@@ -5206,8 +5199,8 @@ def test_the_readme_grant_leaves_the_path_exactness_rail_holding_its_corpus():
     assert missing == [], (
         f"{len(missing)} paths that are `unlisted` today escape the violation list, e.g. "
         f"{missing[:4]}: the rail could no longer name everything a tree grant admits")
-    assert "agent-services/docs/services.md" in illegal, (
-        f"the simulation no longer names an ordinary unlisted document among "
+    assert any(p.startswith("agent-services/") and p not in DOC_GRANTS for p in illegal), (
+        f"the simulation no longer names an ordinary unlisted path among "
         f"{len(illegal)} illegal admissions")
     assert "agent-services/README.md" not in illegal, (
         "the README is named verbatim, so it must not be counted as an illegal admission")
@@ -5434,45 +5427,43 @@ def test_the_idle_worker_grant_moves_exactly_one_classification():
         "path is `allowed` that no entry names verbatim")
 
 
-def _grant_tuple_drift(was: "list[str]", now: "list[str]") -> "list[str]":
+def _grant_tuple_drift(was: "list[str]", now: "list[str]",
+                       grants: "tuple[str, ...]" = (IDLE_WORKER_GRANT,)) -> "list[str]":
     """Why a diff that opens spec.py may not move the ALLOWED_GLOBS tuple. Empty means clean.
 
-    One text comparison, two meanings, and what separates them is whether the idle-worker entry
-    was already in the base tuple:
+    One text comparison, two meanings, and what separates them is whether the item's grants
+    were already in the base tuple:
 
-    * absent at base — this is #4532's own round, and the one thing it may do is add that entry,
-      verbatim, in one piece, with everyone else's entries where they were;
+    * absent at base — this is that item's own round, and the one thing it may do is append
+      its verbatim entries, in one piece, with everyone else's entries where they were;
     * present at base — the grant has landed and this is some later round that opened the file
-      for its own reasons (#4482 rewrote the reason sentence above the panel entry, which is a
-      comment, not a grant). Then nothing may be added, nothing removed, and the order nobody
+      for its own reasons. Then nothing may be added, nothing removed, and the order nobody
       touched stays the record #1376's comment says a person reads off one line.
 
-    The second arm is what a landed grant does to the first: a node that asks only "did somebody
-    add the idle-worker entry?" is red on every later round that touches spec.py, and a scope
-    violation read out of a diff that moved no entry at all is how a rail gets deleted rather
-    than obeyed.
+    The default is #4532's single idle-worker grant. Callers for a multi-file item pass its
+    complete grant tuple explicitly; #5411 passes both documentation entries.
     """
     added = [g for g in now if g not in was]
     removed = [g for g in was if g not in now]
     complaints: list[str] = []
-    if IDLE_WORKER_GRANT in was:
+    if all(g in was for g in grants):
         if added or removed:
             complaints.append(
-                f"a round after #4532 moved the tuple: added {added}, removed {removed}. The "
-                "entry list is a grant record, not a scratch pad")
+                f"a round after this grant moved the tuple: added {added}, removed {removed}. "
+                "The entry list is a grant record, not a scratch pad")
         if now != was:
             complaints.append(
                 "the entries kept their contents but not their order, which is the record of "
                 "which item admitted what")
         return complaints
-    if added != [IDLE_WORKER_GRANT]:
+    if added != list(grants):
         complaints.append(
-            f"the grant added {added}; exactly one entry, spelled verbatim, may appear")
+            f"the grant added {added}; exactly its verbatim entries may appear, in tuple order")
     if removed:
         complaints.append(
             f"the grant removed {removed}; an entry deleted to make room is an edit to "
             "someone else's grant")
-    if [g for g in now if g != IDLE_WORKER_GRANT] != was:
+    if [g for g in now if g not in grants] != was:
         complaints.append(
             "the surviving entries kept their contents but not their order, which is the "
             "record of which item admitted what")
@@ -5593,7 +5584,11 @@ def test_the_idle_worker_grant_adds_one_entry_and_edits_no_existing_one():
 
     now = _allowed_globs_as_written(
         (REPO_ROOT / "scripts" / "automod" / "spec.py").read_text(encoding="utf-8"))
-    complaints = _grant_tuple_drift(was, now)
+    added = [g for g in now if g not in was]
+    # This round is #5411's two-file grant after #4532 has landed. Any other
+    # addition keeps the historical #4532 default and is refused.
+    grants = DOC_GRANTS if added == list(DOC_GRANTS) else (IDLE_WORKER_GRANT,)
+    complaints = _grant_tuple_drift(was, now, grants=grants)
     assert not complaints, "; ".join(complaints)
 
 
@@ -5782,3 +5777,90 @@ def test_the_comment_only_widening_moves_one_name_and_nothing_else():
         spec.gitignore_comment_only_change)
     assert spec.COMMENT_ONLY_CHECKS[".gitignore"][1] is None
     assert spec.CONFIG_VALUE_GLOBS == frozenset({"config.yaml"})
+
+
+# ---------------------------------------------------------------------------
+# the stale documentation grants (#5411): exactly two files, no directory widening
+# ---------------------------------------------------------------------------
+
+#: The two documents parent #5409 must edit. The grants bind only after this
+#: change lands: the detached gate imports the live tree's spec, not this
+#: worktree's. No other tracked file currently lives under agent-services/docs/.
+DOC_GRANTS: tuple[str, ...] = (
+    "agent-services/docs/services.md",
+    "agent-services/docs/voice-mode-integration.md",
+)
+
+#: Synthetic siblings keep clause 4 checkable even when another documentation
+#: file is tracked later. The tracked-corpus assertion below is the real-tree
+#: denominator control; these probes make the matcher's boundary explicit.
+DOC_SIBLING_PROBES: tuple[str, ...] = (
+    "agent-services/docs/another.md",
+    "agent-services/docs/nested/another.md",
+)
+
+
+def test_the_document_grants_are_exactly_two_verbatim_entries():
+    """Clause 1: both named files, no directory glob under agent-services/docs/."""
+    assert spec.ALLOWED_GLOBS[-2:] == DOC_GRANTS
+    for path in DOC_GRANTS:
+        assert path in spec.ALLOWED_GLOBS
+        assert "*" not in path
+    assert not [g for g in spec.ALLOWED_GLOBS
+                if g.startswith("agent-services/docs/") and ("*" in g or g.endswith("/"))]
+
+
+def test_the_document_grants_move_exactly_the_two_named_verdicts(monkeypatch):
+    """Clauses 3 and 4: only the two names move, and #1376 still refuses a wildcard."""
+    corpus = tracked_agent_services_paths() + list(DOC_SIBLING_PROBES)
+    assert set(DOC_GRANTS) <= set(tracked_agent_services_paths()), (
+        "the two granted documents must be tracked, or this grant guards no real diff")
+    monkeypatch.setattr(spec, "ALLOWED_GLOBS",
+                        tuple(g for g in spec.ALLOWED_GLOBS if g not in DOC_GRANTS))
+    before = {p: spec.classify(p) for p in corpus}
+    monkeypatch.setattr(spec, "ALLOWED_GLOBS", ALLOWED_GLOBS_AS_SHIPPED)
+    after = {p: spec.classify(p) for p in corpus}
+    assert sorted(p for p in corpus if before[p] != after[p]) == sorted(DOC_GRANTS)
+    assert all((before[p], after[p]) == ("unlisted", "allowed") for p in DOC_GRANTS)
+    for path in DOC_SIBLING_PROBES:
+        assert after[path] == "unlisted", (
+            f"{path} became allowed; a directory grant, not two verbatim entries, admitted it")
+    test_only_a_verbatised_path_under_agent_services_may_be_admitted()
+    assert agent_services_paths_admitted_without_being_named() == []
+
+
+def test_the_document_grants_clear_rung_zero_without_a_wider_glob(monkeypatch):
+    """The gate's actual scope seam: both paths in scope, no protected or unlisted bucket."""
+    assert all(spec.classify(path) == "allowed" for path in DOC_GRANTS)
+    ok, reason, buckets = spec.check_scope(list(DOC_GRANTS))
+    assert (ok, reason) == (True, "in scope"), (ok, reason, buckets)
+    assert buckets["allowed"] == list(DOC_GRANTS)
+    assert not buckets["unlisted"] and not buckets["protected"]
+    assert spec.requires_drill(list(DOC_GRANTS)) is False
+
+    # Call the #1376 rail itself under the prohibited wildcard, as its own
+    # non-vacuity test does. The sibling probes separately prove that no
+    # directory-scoped spelling admits them in the shipped tuple.
+    monkeypatch.setattr(spec, "ALLOWED_GLOBS",
+                        (*ALLOWED_GLOBS_AS_SHIPPED, "agent-services/**"))
+    with pytest.raises(AssertionError, match="became writable without being named"):
+        test_only_a_verbatised_path_under_agent_services_may_be_admitted()
+    monkeypatch.setattr(spec, "ALLOWED_GLOBS", ALLOWED_GLOBS_AS_SHIPPED)
+    widened = _spec_with_tuple(extra=("agent-services/docs/**",))
+    assert all(widened.classify(p) == "allowed" for p in DOC_SIBLING_PROBES)
+    assert all(spec.classify(p) == "unlisted" for p in DOC_SIBLING_PROBES)
+
+
+def test_the_document_grant_diff_does_not_move_unrelated_tuple_entries():
+    """The drift rail accepts this item's two entries, and only in appended order."""
+    complaints = _grant_tuple_drift(
+        [g for g in ALLOWED_GLOBS_AS_SHIPPED if g not in DOC_GRANTS],
+        list(ALLOWED_GLOBS_AS_SHIPPED), grants=DOC_GRANTS)
+    assert complaints == [], complaints
+    reordered = list(ALLOWED_GLOBS_AS_SHIPPED)
+    reordered[-2], reordered[-1] = reordered[-1], reordered[-2]
+    assert _grant_tuple_drift(
+        [g for g in ALLOWED_GLOBS_AS_SHIPPED if g not in DOC_GRANTS],
+        reordered, grants=DOC_GRANTS)
+    assert _grant_tuple_drift(
+        list(ALLOWED_GLOBS_AS_SHIPPED), list(ALLOWED_GLOBS_AS_SHIPPED), grants=DOC_GRANTS) == []
