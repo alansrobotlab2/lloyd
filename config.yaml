@@ -2492,6 +2492,14 @@ workers:
       max_turns: 16
       max_events: 300
       max_items: 80
+      # 2026-12-24 (review of 2026-12-23, finding 7): tick only when the state
+      # machine has a move pending. 873 of 912 persisted ticks had none — 18.8 of
+      # 19.8 engine-hours spent restating statuses items already had. The
+      # replay re-flip bar (b) asks for (>= 46 proposals, 0 pairs) is NOT met:
+      # 31 proposals on 11 items were scored against the machine and no rail
+      # refuses them (architecture/automod.md §12.5). apply stays false.
+      # only_when_pending: false = tick every interval as before.
+      only_when_pending: true
       priority: 68
       # Off: what this key encodes is a per-source decision, not a fleet-wide
       # rule. `source_inner_voice` (workers/sources/_common.py) is its only
@@ -2530,6 +2538,25 @@ workers:
       # 3 -> 1 on 2026-11-22: 112 of 160 open items were owed-check follow-ups,
       # the largest inflow on the board and the one no gauge counted.
       spawn_cap: 1
+      # 2026-12-24 (review of 2026-12-23, architecture/automod.md §3.2k
+      # "owed-check's inflow"): 324 filings in 30 days, 157 of them children of
+      # an owed-check filing, chains up to 8 deep. `spawn_cap` now counts the
+      # follow-ups already settled on the item, and a follow-up a cap withholds
+      # is appended to a carrier instead of re-firing. generation_cap: an item
+      # that many owed filings deep files no child (its root carries the work);
+      # 0 = unbounded, the old behaviour. dedupe: route each filing through the
+      # write-time dedupe `backlog_write_task` uses (`backlog.dedupe`); false =
+      # file unchecked. refile_guard: `work` on a `human-only:` step no round can
+      # take is ruled `outside`, and a pass that closes an item by filing books
+      # its human_clauses as carried (#5351's six-child chain); false = undo.
+      # max_reopens: reopens owed-check grants one item (0 = uncapped).
+      # stall_backoff: a pass that moved nothing backs the item off 2/4/8 days
+      # (a third of passes left every entry owed); false = due again next day.
+      generation_cap: 1
+      dedupe: true
+      refile_guard: true
+      max_reopens: 2
+      stall_backoff: true
       priority: 72
       inner_voice: false
     # OFF since 2026-09-08. This source promoted generated prompt variants
@@ -3328,6 +3355,14 @@ workers:
       window_end_hour: 4
       max_inflight: 1
       max_duration_seconds: 4500
+      # 2026-12-24: the run reserves the engine for itself (no other source
+      # claims while it runs; the round-hold exempt list still does) and lets
+      # in-flight jobs drain up to reserve_drain_seconds before the first engine
+      # bench. Waiting for a quiet pool skipped tool_choice/stale_fact/
+      # memory_history 23 of 29 nights (architecture/automod.md 12.5).
+      # reserve_engine: false = wait its turn as before.
+      reserve_engine: true
+      reserve_drain_seconds: 1500
     # Durable errands (app/errands.py; architecture/assistant.md "Errands").
     # max_open 5 / max_attempts 3 / remind_after_seconds 86400 are code defaults.
     errand:

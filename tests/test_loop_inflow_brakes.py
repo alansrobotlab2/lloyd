@@ -187,7 +187,10 @@ def test_a_work_hold_below_the_cap_is_still_dated_and_counted_by_exactly_one(owe
     assert not fm.get("owed_settled"), "the pass before the cap settles nothing"
     (entry,) = O.entries_of(fm, derived=False)
     assert entry["rechecks"] == O.MAX_RECHECKS - 1, "counted by exactly one"
-    assert entry["note"] == "work named no fileable follow-up"
+    # Since 2026-12-24 the note names the refusal after the old words (review
+    # finding 6): the next session is told what to change, not only that it failed.
+    assert entry["note"].startswith("work named no fileable follow-up: ")
+    assert "witnesses or records" in entry["note"]
     at = datetime.fromisoformat(entry["recheck_after"].replace("Z", "+00:00"))
     assert at == NOW_DT + timedelta(days=1), "a day out, never the next tick"
 

@@ -4297,7 +4297,9 @@ def test_a_rejected_outcome_closes_the_item_tagged_and_keeps_its_clauses(isolate
     `rejected` with the measurement on it, spends no attempt and is never
     re-triaged or parked for a human. Clause outcomes ride along as stated —
     the verdict is on the item, so a `met` clause does not turn it into a
-    landing."""
+    landing. The gain clause the measurement failed is reported `not_met`:
+    since 2026-12-24 a `rejected` with nothing landed and EVERY clause `met` is
+    refused as unlanded finished work (tests/test_automod_ar_rejected_unlanded.py)."""
     from workers.sources import autocode as I
     write_item(isolated, 726); _confirm(726)
     async def fake(prompt, **kw):
@@ -4305,7 +4307,9 @@ def test_a_rejected_outcome_closes_the_item_tagged_and_keeps_its_clauses(isolate
                 "stop_reason": "stop", "num_turns": 9, "errors": [],
                 "structured": {"acceptance": "rejected", "landed": False, "deferred_to": [],
                                "clause_outcomes": [{"clause": 1, "outcome": "met",
-                                                    "evidence": "tests/test_x.py::t", "deferred_to": []}],
+                                                    "evidence": "tests/test_x.py::t", "deferred_to": []},
+                                                   {"clause": 2, "outcome": "not_met",
+                                                    "evidence": "MRR within noise", "deferred_to": []}],
                                "summary": "MRR 0.500 -> 0.497 over 3 runs; within noise, not adopted",
                                "spawned": []}, "structured_error": ""}
     monkeypatch.setattr(C, "run_prompt_in_session", fake)

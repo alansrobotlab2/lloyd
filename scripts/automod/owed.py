@@ -1747,6 +1747,15 @@ def amend_item_clause(path: Path, clause, text: str, why: str, *, item_id: int,
     old = clauses[idx - 1]
     if " ".join(old.split()) == text:
         raise ValueError("the amended text is the clause as it stands")
+    kept = amendment_coverage(old, text)
+    if kept < MIN_AMEND_COVERAGE:
+        # Review finding 10: #5096's clause 1 (the attempt-refund behaviour) became a
+        # doc-citation clause and the item then landed `met` on the new one. An
+        # amendment rewords what was asked; a text that keeps under a quarter of the
+        # old clause's words asks something else, and that is a new item.
+        raise ValueError(f"the amended text keeps {kept:.0%} of clause {idx}'s words (under "
+                         f"{MIN_AMEND_COVERAGE:.0%}): that replaces the clause rather than "
+                         f"rewording it — file the new demand as `work`")
     clauses[idx - 1] = text
     # `store_contract` is the one place the character mark is spelled, and this write
     # goes through it too: a clause this call never asked about but the read path
@@ -1852,7 +1861,9 @@ def settle_clauses_under_discharge(path: Path, evidence: str) -> list[str]:
 
 def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_id: int,
                   session_id: str = "", spawn_cap: int = 3, now: datetime | None = None,
-                  revision: str | None = None) -> dict:
+                  revision: str | None = None, generation_cap: int = 0,
+                  dedupe: bool = False, refile_guard: bool = False,
+                  max_reopens: int = 0, stall_backoff: bool = False) -> dict:
     """Write one owed-check answer onto the item. Returns what was done.
 
     `answers` is the parsed list: {"n", "outcome", "evidence", "ruling",
@@ -1865,9 +1876,20 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
     at most one of them, `reopen` winning. `amended` in the result is the clauses
     `amend_item_clause` actually rewrote: the ledger's `summary` prose is checkable
     against it and against the `clause_amended` event, never against itself.
+
+    The inflow bounds (2026-12-24, review finding 1; the account is in
+    `architecture/automod.md` §3.2k "owed-check's inflow"): `spawn_cap` counts the
+    follow-ups ALREADY on this item's `owed_settled` as well as this pass's, as the
+    cap always said it did; with `generation_cap` N > 0 an item N owed-check filings
+    deep files no child of its own; `dedupe` routes a filing through the write-time
+    dedupe `backlog_write_task` uses. A follow-up any of the three withholds is
+    appended to a carrier (`follow_up_carrier`) and the entry settles, rather than
+    re-firing a pass a day. `refile_guard`, `max_reopens` and `stall_backoff`
+    are findings 5, 10 and 6; each is off at this signature and on from the worker.
     """
     from scripts.automod import backlog as B
     now = now or _now()
+    answers = collapse_duplicate_answers(answers)
     collide = answer_collisions(answers)
     by_n = {int(a["n"]): a for a in answers
             if str(a.get("n", "")).isdigit() and int(a["n"]) not in collide}
@@ -1877,6 +1899,23 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
     keep: list[dict] = []
     notes: list[str] = []
     filed: list[int] = []
+    # 2026-12-24: the follow-ups this item filed on EARLIER passes. `filed` alone is
+    # local to one call, so a cap of 1 "per item" was 1 per pass: 80 of 235 landed
+    # items got a follow-up, some several, and 157 of 324 filings in 30 days were
+    # children of an owed-check filing.
+    prior_filed = [int(r["follow_up"]) for r in settled
+                   if isinstance(r, dict) and str(r.get("follow_up") or "").isdigit()]
+    appended: list[int] = []
+    settled_before = len(settled)
+    # Entries this pass ruled `outside` or discharged: progress `stall_backoff`
+    # cannot see in `settled`, since neither writes there.
+    moved_n: list[int] = []
+    # Entries this pass held for a reason other than a dated `recheck` answer: what
+    # `stall_backoff` reads to tell a pass that moved nothing from one that waited.
+    held_n: list[int] = []
+    # What this pass did NOT file, by reason, on the ledger row (scorecard row 19
+    # counts refusals here because the derived-name filter keeps them off the board).
+    withheld: dict[str, int] = {}
     # #4619: the (owed row, disowning phrase) pairs a refused filing would have put on
     # its child. Scheduled on the PARENT, and only after the `updates` write below,
     # because that write replaces the whole `owed` list with `keep` — an `add_owed` run
@@ -1934,6 +1973,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
             # not in the entry. The date only bounds the re-fire (#538).
             _still_owed(e, recheck_after=recheck_date("", now),
                         note=f"answers collide on n={n}, still owed")
+            held_n.append(n)
             notes.append(f"#{n} answers collide on n={n}, still owed")
             continue
         a = by_n.get(n)
@@ -1941,6 +1981,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
             # Unanswered this pass. Dated so the next tick does not ask again at
             # once; not counted, since the entry was never ruled on.
             _still_owed(e, recheck_after=recheck_date("", now))
+            held_n.append(n)
             continue
         out = a["outcome"]
         evidence, cut = _bounded(a.get("evidence"))
@@ -1954,8 +1995,40 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
             _still_owed(e, recheck_after=when, rechecks=e.get("rechecks", 0) + 1)
             notes.append(f"#{n} recheck after {when[:10]}: {evidence}")
             continue
+        if out == "reopen" and not is_open:
+            # Review finding 9 (#5246, 2026-12-16): a `reopen` on a CLOSED item fell
+            # through to the settle below — the entry was discharged and nothing was
+            # reopened or filed. A reopen carrying a fileable follow-up is that
+            # follow-up (`work`); without one the entry stays owed, counted, with a
+            # note that names the refusal, and at the cap it is ruled on.
+            if is_real_follow_up(a.get("follow_up") or {}):
+                out = "work"
+                notes.append(f"#{n} `reopen` on a closed item taken as `work`: its follow-up "
+                             f"carries the attempt")
+            elif e.get("rechecks", 0) >= MAX_RECHECKS:
+                out = "ruling"
+                a = {**a, "ruling": f"a reopen was asked on a closed item {MAX_RECHECKS} times; "
+                                    f"a closed item is not reopened from here, so this is "
+                                    f"ruled: {a.get('ruling') or evidence or 'no reason given'}"}
+            else:
+                why_not = ("`reopen` asked on a closed item, which this job does not reopen: "
+                           "answer `work` with a follow_up that carries the attempt, or rule")
+                _still_owed(e, recheck_after=recheck_date("", now),
+                            rechecks=e.get("rechecks", 0) + 1, note=why_not)
+                held_n.append(n)
+                notes.append(f"#{n} reopen refused, still owed: {why_not}")
+                continue
         if out == "reopen" and is_open:
             refusal = _reopen_refusal(item_id)
+            if not refusal and max_reopens > 0:
+                # Review finding 10: reopens were granted whenever an attempt was on
+                # record (four on one item seen). Counted off this item's own settled
+                # records, the same store the answers are written to.
+                done_reopens = sum(1 for r in settled
+                                   if isinstance(r, dict) and r.get("outcome") == "reopen")
+                if done_reopens >= max_reopens:
+                    refusal = (f"owed-check has reopened this item {done_reopens} times "
+                               f"(max_reopens {max_reopens}): close it or rule")
             if refusal and e.get("rechecks", 0) >= MAX_RECHECKS:
                 out = "ruling"
                 a = {**a, "ruling": f"a reopen was asked for {MAX_RECHECKS} times and the ledger "
@@ -1968,6 +2041,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                 # recheck, so `MAX_RECHECKS` bounds a pass that keeps asking.
                 _still_owed(e, recheck_after=recheck_date("", now),
                             rechecks=e.get("rechecks", 0) + 1, note=_text(refusal, 300))
+                held_n.append(n)
                 notes.append(f"#{n} reopen refused, still owed: {refusal}"[:300])
                 continue
         amend = a.get("amend_clause") if isinstance(a.get("amend_clause"), dict) else {}
@@ -1989,8 +2063,22 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                 _still_owed(e, recheck_after=recheck_date("", now),
                             rechecks=e.get("rechecks", 0) + 1,
                             note=_text(f"amendment refused: {exc}", 300))
+                held_n.append(n)
                 notes.append(f"#{n} amendment refused, still owed: {exc}"[:300])
                 continue
+        if refile_guard and out == "work" and names_a_human_only_step(e, a):
+            # Review finding 5 (#5351's chain, 2026-12-22..23: #5379, #5388, #5389,
+            # #5390, #5394, #5396). A `human-only:` step that names a real guard
+            # (`backlog.is_human_only` asks `spec.classify`: a path outside the repo
+            # and the vault, here `~/lloyd-data/`) is one no gated round can take.
+            # Filed as `work`, triage parks the child on the same guard, its landing
+            # owes the same clause, and the next pass files it again. It goes to the
+            # one list a person reads instead, once, restated in place thereafter.
+            out = "outside"
+            withheld["human_only"] = withheld.get("human_only", 0) + 1
+            a = {**a, "outside": a.get("outside") or _text(
+                (a.get("follow_up") or {}).get("body") or evidence or e["what"], 400)}
+            notes.append(f"#{n} `work` on a human-only step no round can take: ruled outside")
         if out == "outside":
             # One entry per clause: a second `outside` ruling on the same clause
             # restates the ask in place and keeps the date it has waited since.
@@ -2023,6 +2111,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
             else:
                 outside.append(ask)
             notes.append(f"#{n} needs Alan's hands: {_text(a.get('outside') or evidence, 200)}")
+            moved_n.append(n)
             continue
         if hand_block and out in ("settled", "ruling", "close"):
             # #3017: a ruling cannot settle a hand-run that has not been run. The
@@ -2038,6 +2127,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
             # `close_item` still refuses the close whatever empties the list.
             _still_owed(e, recheck_after=recheck_date("", now),
                         note=_hold_note(hand_block, hand_why))
+            held_n.append(n)
             notes.append(f"#{n} held, still owed: {_hold_note(hand_block, hand_why)}")
             continue
         if e.get("origin") == OUTSIDE_ORIGIN:
@@ -2068,6 +2158,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                 row["recheck_after"] = outside_recheck_date(
                     "", now, floor_hours=DISCHARGE_RECHECK_DAYS * 24)
                 notes.append(f"#{n} outside debt discharged: {_text(row['discharge'], 160)}")
+                moved_n.append(n)
                 continue
             row["recheck_after"] = outside_recheck_date(
                 "", now, floor_hours=_outside_floor_hours(e))
@@ -2092,6 +2183,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
         derived = (is_real_follow_up(follow)
                    and B.is_derived_name(_text(follow.get("name"), 140)))
         if derived:
+            withheld["derived"] = withheld.get("derived", 0) + 1
             notes.append(f"#{n} follow-up not filed: it only witnesses or records "
                          f"this item's own claim, so the debt stays here")
         # #4619: `record["ruling"]` is in scope here and the gate never read it. An
@@ -2103,7 +2195,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
         disowning = (ruling_disowns_follow_up(record.get("ruling") or "")
                      if out in ("work", "ruling") else "")
         would_file = (out in ("work", "ruling") and is_real_follow_up(follow)
-                      and not derived and len(filed) < spawn_cap)
+                      and not derived)
         if would_file and disowning:
             notes.append(f"#{n} follow-up not filed: the ruling states {disowning} as its "
                          f"own verdict, so the child this answer named contradicts it")
@@ -2116,7 +2208,44 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                     f"Record whether the {REARM_MARKER} condition this item's own ruling "
                     f"named has fired, and reopen this when it has: {condition}", 500),
                     disowning))
+        # 2026-12-24 (review finding 1): where a fileable follow-up goes — a new
+        # child, or appended to a carrier when the per-item cap, the generation cap
+        # or the write-time dedupe says the board already holds its place. The
+        # entry settles either way; only a follow-up that cannot be written
+        # anywhere falls back to filing.
+        route, carrier, route_why = ("file", None, "")
         if would_file and not disowning:
+            route, carrier, route_why = follow_up_route(
+                path, fm, item_id, follow, prior_filed + filed, spawn_cap=spawn_cap,
+                generation_cap=generation_cap, dedupe=dedupe)
+            if route != "file":
+                withheld[route] = withheld.get(route, 0) + 1
+            if route == "covered":
+                record["covered_by"] = carrier
+                notes.append(f"#{n} follow-up not filed: {route_why}")
+            elif route in ("carry", "merge"):
+                if append_follow_up(carrier, follow, parent=item_id, what=e["what"],
+                                    why=route_why, revision=revision):
+                    record["appended_to"] = carrier
+                    appended.append(carrier)
+                    notes.append(f"#{n} follow-up appended to #{carrier}: {route_why}")
+                    condition = rearm_condition(record.get("ruling") or "")
+                    carrier_path = B._item_path(carrier)
+                    if condition and carrier_path is not None:
+                        from datetime import timedelta
+                        add_owed(carrier_path,
+                                 [_text(f"Record whether the {REARM_MARKER} condition #{item_id}'s "
+                                        f"ruling named has fired, and reopen this when it has: "
+                                        f"{condition}", 500)],
+                                 kind="check",
+                                 recheck_after=recheck_date(
+                                     (now + timedelta(days=REARM_RECHECK_DAYS)).isoformat(), now),
+                                 activity=f"owed-check: the ruling on #{item_id} named a re-arm "
+                                          f"condition; scheduled on its carrier #{carrier}")
+                else:
+                    route = "file" if route == "merge" else "hold"
+                    route_why = f"the carrier #{carrier} could not be written ({route_why})"
+        if would_file and not disowning and route == "file":
             new = B.new_item(_text(follow.get("name"), 140),
                              f"{str(follow.get('body') or '').strip()}\n\n"
                              f"Filed by owed-check from #{item_id}'s owed entry: "
@@ -2124,6 +2253,9 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                              status="draft", tags=[B.OWED_SPAWN_TAG])
             filed.append(new.id)
             record["follow_up"] = new.id
+            # The lineage as a key, so the generation cap does not have to parse the
+            # trailer above back out of prose.
+            B.update_frontmatter(new.path, {OWED_PARENT_KEY: int(item_id)})
             # A ruling that names the measurement it must be re-opened on is a
             # conditional close, and the child exists precisely to carry it
             # forward — so the condition goes onto the child as a SCHEDULED owed
@@ -2152,7 +2284,7 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                     f"#{n} re-arm condition scheduled on #{new.id}" if scheduled
                     else f"#{n} named a re-arm condition that is not a demand: refused, "
                          f"the ruling stands unre-armed")
-        elif out == "work":
+        elif out == "work" and route not in ("carry", "merge", "covered"):
             # No follow-up could be filed (cap reached, none named, a placeholder,
             # or this item's spawn cap is spent): still owed. Dated and counted
             # like every other hold: bare, the entry was due again on the next
@@ -2188,10 +2320,16 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
                 if cap_cut and not record.get("artifact"):
                     record["artifact"] = _text(a.get("artifact"), 300) or session_id
             else:
+                # The note names the refusal (review finding 6): the generic "work
+                # named no fileable follow-up" left the next session nothing to change,
+                # so it gave the same answer up to four more times.
+                why_unfiled = unfiled_work_reason(follow, derived=derived,
+                                                  disowning=disowning, route_why=route_why)
                 _still_owed(e, recheck_after=recheck_date("", now),
                             rechecks=e.get("rechecks", 0) + 1,
-                            note="work named no fileable follow-up")
-                notes.append(f"#{n} work owed but not filed this pass")
+                            note=f"work named no fileable follow-up: {why_unfiled}"[:300])
+                held_n.append(n)
+                notes.append(f"#{n} work owed but not filed this pass: {why_unfiled}"[:300])
                 continue
         if out == "reopen":
             item_move, move_why = "reopen", record.get("ruling") or evidence
@@ -2228,6 +2366,24 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
         notes.append(f"{len(late)} entr{'y' if len(late) == 1 else 'ies'} recorded during "
                      f"this pass kept as owed")
     updates = {OWED_KEY: keep or None, SETTLED_KEY: settled or None, OUTSIDE_KEY: outside or None}
+    # Review finding 6: 262 of 798 passes ended with every entry still owed, and each
+    # was due again the next day. A pass that moved nothing and held something backs
+    # the item off — 2, 4, then `STALL_BACKOFF_MAX_DAYS` days — and any pass that
+    # moves an entry resets it. A dated `recheck` answer is neither: it waits on its
+    # own date and leaves the count alone.
+    progressed = bool(len(settled) > settled_before or moved_n or filed or appended)
+    if stall_backoff and progressed and fm.get(STALL_KEY):
+        updates[STALL_KEY] = None
+    elif stall_backoff and not progressed and held_n:
+        stalls = int(fm.get(STALL_KEY) or 0) + 1
+        updates[STALL_KEY] = stalls
+        backoff = stall_backoff_date(stalls, now)
+        held_what = {entries[i - 1].get("what") for i in held_n}
+        for k in keep:
+            if k.get("what") in held_what and str(k.get("recheck_after") or "") < backoff:
+                k["recheck_after"] = backoff
+        notes.append(f"nothing moved this pass ({stalls} in a row): held entries wait "
+                     f"until {backoff[:10]}")
     from app.backlog_tags import normalize_tags
     legacy = B.NEEDS_HUMAN_TAG in normalize_tags(fm.get("tags"))
     B.update_frontmatter(path, updates,
@@ -2309,12 +2465,28 @@ def apply_verdict(path: Path, entries: list[dict], answers: list[dict], *, item_
             notes.append(f"#{item_id} settled {len(clauses_settled)} human_clause(s) "
                          "under the discharge that closed this item, instead of "
                          "re-filing them")
+    elif refile_guard and moved == "closed" and [x for x in filed + appended
+                                                  if x != int(item_id)]:
+        # Review finding 5's second half: the pass that closes an item by filing
+        # its work is the reason that item's `human_clauses` are no longer its own
+        # debt. Unbooked, the closed item derives them on the next pass and files a
+        # second child for the same work (#5351 → #5388/#5389/#5390, 8 minutes
+        # apart). Booked here, under the carrier's id, the same way a discharge is.
+        carried_by = [x for x in filed + appended if x != int(item_id)][-1]
+        clauses_settled = settle_clauses_under_discharge(
+            path, f"carried by #{carried_by}, the follow-up the pass that closed this "
+                  f"item filed or appended its work to")
+        if clauses_settled:
+            notes.append(f"#{item_id} settled {len(clauses_settled)} human_clause(s) as "
+                         f"carried by #{carried_by}")
     # `carrier_guard` is the steps this pass REFUSED to orphan. Empty on every
     # ordinary pass, which is what makes it countable: the item's owed-after-landing
     # check asks how many closes a week of passes refused, and a key that only
     # appeared on a refusal could not answer "zero".
     return {"remaining": len(keep), "settled": len(settled), "outside": len(outside),
-            "filed": filed, "moved": moved, "notes": notes, "amended": amended,
+            "filed": filed, "appended": appended, "withheld": withheld,
+            "moved": moved, "notes": notes,
+            "amended": amended,
             "clauses_settled": clauses_settled,
             "carrier_guard": close_refusal.get("carrier_guard") or []}
 
@@ -2391,6 +2563,11 @@ def defer(path: Path, entries: list[dict], due: list[int], *, hours: float = 24,
     kept = [_compact({**e, "recheck_after": when}) if i in due else _compact(e)
             for i, e in enumerate(entries)
             if e.get("origin") != OUTSIDE_ORIGIN]
+    # Review finding 11: `entries` is the pre-session read, and writing `kept` as the
+    # whole of `owed` erased anything a producer recorded during the session (a
+    # landing's post-landing check, a promotion ruling's `decide`). `apply_verdict`
+    # got this merge on 2026-11-22; the no-answer path is the same write.
+    kept.extend(_compact(e) for e in late_entries(path, entries))
     if not synth:
         return B.update_frontmatter(
             path, {OWED_KEY: kept or None},
@@ -2408,3 +2585,290 @@ def defer(path: Path, entries: list[dict], due: list[int], *, hours: float = 24,
         path, {OWED_KEY: kept or None, OUTSIDE_KEY: rows},
         activity=(f"owed-check deferred {len(due)} entr(ies) to {when[:16]}: {why}"
                   f" [{len(synth)} held on their owed_outside row]"[:600]))
+
+
+# ── owed-check's inflow and waste (2026-12-24, review of 2026-12-23) ─────────
+#
+# At the foot so no line above moves. `architecture/automod.md` §3.2k, "owed-check's
+# inflow", is the account; the numbers are from the live ledger and archives.
+
+#: The child's front-matter pointer to the item whose owed entry filed it. The
+#: body trailer ("Filed by owed-check from #N's owed entry") says the same thing in
+#: prose and is what children filed before this key existed are read by.
+OWED_PARENT_KEY = "owed_parent"
+_OWED_TRAILER = re.compile(r"Filed by owed-check from #(\d+)'s owed entry")
+#: Consecutive passes that moved nothing on this item (`stall_backoff`).
+STALL_KEY = "owed_stalls"
+STALL_BACKOFF_MAX_DAYS = 8
+#: The share of an old clause's words an amendment must keep (`amend_item_clause`).
+#: Calibrated on the 31 `clause_amended` rows all-time: #5096's wholesale swap kept
+#: 0 %, #5013's three rotations of the pinned file 21-32 %, every other rewording
+#: 41 % or more.
+MIN_AMEND_COVERAGE = 0.25
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_./:-]{2,}")
+_AMEND_STOP = frozenset("the and that this with for from are its not but was has have will "
+                        "must when than then into each any all one".split())
+
+
+def amendment_coverage(old: str, new: str) -> float:
+    """The share of `old`'s content words that `new` still carries, 0..1."""
+    def words(text: str) -> set[str]:
+        return {w.lower().strip(".,:;") for w in _WORD.findall(str(text or ""))} - _AMEND_STOP
+    before = words(old)
+    if len(before) < 4:
+        # Too few words to measure a share of: a two-word clause reworded is not
+        # evidence of a swap, and the guard is for the swap.
+        return 1.0
+    return len(before & words(new)) / len(before)
+
+
+def collapse_duplicate_answers(answers: list[dict]) -> list[dict]:
+    """Answers that name the same entry and say the same thing, kept once.
+
+    Review finding 6: 57 passes had colliding answers, and every one of the 61
+    colliding entries carried the same outcome twice, so `answer_collisions` held
+    entries the session had answered unambiguously. The same thing means the same
+    outcome, the same `amend_clause` and the same follow-up name — the fields a
+    write acts on; #3908's two reopens differed in `amend_clause`, and those still
+    collide. Of a duplicate pair the fuller answer (longer evidence plus ruling) is
+    kept, in the first one's place."""
+    out: list[dict] = []
+    where: dict[tuple, int] = {}
+    for a in answers:
+        if not str(a.get("n", "")).isdigit():
+            out.append(a)
+            continue
+        amend = a.get("amend_clause") if isinstance(a.get("amend_clause"), dict) else {}
+        follow = a.get("follow_up") if isinstance(a.get("follow_up"), dict) else {}
+        key = (int(a["n"]), str(a.get("outcome") or ""),
+               (str(amend.get("clause") or ""), _text(amend.get("text"), 2000)),
+               _bare(follow.get("name")))
+        if key not in where:
+            where[key] = len(out)
+            out.append(a)
+            continue
+        prior = out[where[key]]
+        size = len(str(a.get("evidence") or "")) + len(str(a.get("ruling") or ""))
+        if size > len(str(prior.get("evidence") or "")) + len(str(prior.get("ruling") or "")):
+            out[where[key]] = a
+    return out
+
+
+def names_a_human_only_step(entry: dict, answer: dict) -> bool:
+    """Whether a `work` answer is about a step no gated round can take: the entry,
+    the follow-up's name, or a line of its body opens with a `human-only:` marker
+    that either names a real guard (`backlog.is_human_only`, which asks
+    `spec.classify`) or names a path under the live runtime data root.
+
+    The second arm is #5351's. `is_human_only` deliberately does not count
+    `~/lloyd-data/` as a guard (#3027: no gate rail refuses those bytes), and that
+    is right for parking; but a round works in a worktree with its own data root and
+    cannot unlink a file in the live one either, so `work` filed for it is parked by
+    the same contract on every generation — six children in two days."""
+    from scripts.automod import backlog as B
+    follow = answer.get("follow_up") if isinstance(answer.get("follow_up"), dict) else {}
+    heads = [_text(entry.get("what"), 2000), _text(follow.get("name"), 300)]
+    heads += [ln.strip() for ln in str(follow.get("body") or "").splitlines() if ln.strip()]
+    try:
+        for h in heads:
+            if not h or B._human_only_head(h) is None:
+                continue
+            low = h.lower()[:600]
+            if B.is_human_only(h) or any(root in low for root in B._RUNTIME_DATA_ROOTS):
+                return True
+        return False
+    except Exception:  # noqa: BLE001 — fail open: the answer is applied as written
+        return False
+
+
+def owed_parent_of(fm: dict, body: str) -> int | None:
+    """The item whose owed entry filed this one, or None for an item owed-check
+    did not file."""
+    from scripts.automod import backlog as B
+    raw = fm.get(OWED_PARENT_KEY)
+    if str(raw or "").strip().isdigit():
+        return int(raw)
+    from app.backlog_tags import normalize_tags
+    if B.OWED_SPAWN_TAG not in normalize_tags(fm.get("tags")):
+        return None
+    m = _OWED_TRAILER.search(body or "")
+    return int(m.group(1)) if m else None
+
+
+def owed_lineage(item_id: int, fm: dict | None = None, body: str | None = None,
+                 *, max_depth: int = 32) -> list[int]:
+    """`[item, parent, grandparent, …, root]` along owed-check filings.
+
+    `len - 1` is the item's generation. An item tagged `spawned-by-owed` whose
+    parent cannot be read is still generation 1 at least — the tag is the fact,
+    the pointer only says where the root is — so that case returns `[item, item]`
+    and the item is its own root. Cycles and missing files stop the walk."""
+    from scripts.automod import backlog as B
+    from app.backlog_tags import normalize_tags
+    chain = [int(item_id)]
+    if fm is None:
+        path = B._item_path(int(item_id))
+        if path is None:
+            return chain
+        fm, body = B._split_frontmatter(path.read_text(encoding="utf-8"))
+    tagged = B.OWED_SPAWN_TAG in normalize_tags(fm.get("tags"))
+    while len(chain) <= max_depth:
+        parent = owed_parent_of(fm, body or "")
+        if parent is None or parent in chain:
+            break
+        chain.append(parent)
+        path = B._item_path(parent)
+        if path is None:
+            break
+        try:
+            fm, body = B._split_frontmatter(path.read_text(encoding="utf-8"))
+        except OSError:
+            break
+    if tagged and len(chain) == 1:
+        chain.append(int(item_id))
+    return chain
+
+
+def follow_up_route(path: Path, fm: dict, item_id: int, follow: dict, already: list[int], *,
+                    spawn_cap: int, generation_cap: int = 0,
+                    dedupe: bool = False) -> tuple[str, int | None, str]:
+    """Where one fileable follow-up goes: `(route, item, why)`.
+
+    `file` — a new child. `carry` — appended to `item`, because this item may file
+    no more: it is `generation_cap` owed filings deep (its root carries it), or it
+    has filed `spawn_cap` follow-ups already (the newest still open of them carries
+    it, else the root). `merge` — the write-time dedupe found an OPEN item that
+    already covers it. `covered` — the dedupe found a CLOSED item that does, and
+    nothing is written (`backlog_write_task` refuses the same create)."""
+    from scripts.automod import backlog as B
+    from app.backlog_status import CLOSED_STATUSES
+    lineage: list[int] | None = None
+    if generation_cap > 0:
+        body = B._split_frontmatter(path.read_text(encoding="utf-8"))[1]
+        lineage = owed_lineage(item_id, fm, body)
+        if len(lineage) - 1 >= generation_cap:
+            return ("carry", lineage[-1],
+                    f"#{item_id} is itself {len(lineage) - 1} owed-check filing(s) deep "
+                    f"(generation_cap {generation_cap}), so its root carries the work")
+    if len(already) >= max(0, int(spawn_cap)):
+        for fid in reversed(already):
+            child = B.item_by_id(fid)
+            if child is not None and str(child.status).lower() not in CLOSED_STATUSES:
+                return ("carry", int(fid),
+                        f"#{item_id} has filed {len(already)} follow-up(s) (spawn_cap "
+                        f"{spawn_cap}); its open follow-up #{fid} carries this one")
+        if lineage is None:
+            body = B._split_frontmatter(path.read_text(encoding="utf-8"))[1]
+            lineage = owed_lineage(item_id, fm, body)
+        return ("carry", lineage[-1],
+                f"#{item_id} has filed {len(already)} follow-up(s) (spawn_cap {spawn_cap}) "
+                f"and none is open; recorded on #{lineage[-1]}")
+    if dedupe:
+        kind, row = dedupe_follow_up(_text(follow.get("name"), 140),
+                                     str(follow.get("body") or ""), exclude={int(item_id)})
+        if kind == "merge":
+            return ("merge", int(row["id"]),
+                    f"open item #{row['id']} already covers it (write-time dedupe rule "
+                    f"{row.get('rule')}, lexical {row.get('lexical')})")
+        if kind == "covered":
+            return ("covered", int(row["id"]),
+                    f"closed item #{row['id']} already covers it (write-time dedupe rule "
+                    f"{row.get('rule')}, closed as {row.get('verdict') or 'unrecorded'})")
+    return ("file", None, "")
+
+
+def dedupe_follow_up(name: str, body: str, *,
+                     exclude: set[int] | frozenset[int] = frozenset()) -> tuple[str, dict | None]:
+    """The write-time dedupe `backlog_write_task` runs for a spawn-tagged write
+    (`agent_mcp/backlog.py::_dedupe`), asked of an owed-check filing: `("merge",
+    open_row)`, `("covered", closed_row)` or `("", None)`. The same config block
+    (`backlog.dedupe`), the same two rules, the same decision log. Fail-open: a
+    dedupe that cannot run files the child, as the tool does."""
+    try:
+        from agent_mcp import backlog_similar as SIM
+        from scripts.automod import backlog as B
+        cfg = SIM.dedupe_config()
+        if not cfg.get("enabled", True) or not cfg.get("merge", True):
+            return "", None
+        similar = SIM.similar_items(name, body, None, backlog_dir=B.BACKLOG_DIR, cfg=cfg,
+                                    exclude=set(exclude))
+        target = SIM.merge_target(similar, cfg=cfg)
+        closed = SIM.closed_match(similar, cfg=cfg) if target is None else None
+        SIM.log_decision({"action": ("merged" if target else "refused_closed" if closed
+                                     else "created"), "by": "owed-check",
+                          "into": (target or closed or {}).get("id"),
+                          "name": name[:120], "spawn_write": True, "top": similar[:3]})
+        if target is not None:
+            return "merge", target
+        if closed is not None:
+            return "covered", {**closed, **SIM.closure_of(B.BACKLOG_DIR, int(closed["id"]))}
+        return "", None
+    except Exception:  # noqa: BLE001
+        return "", None
+
+
+def append_follow_up(carrier: int, follow: dict, *, parent: int, what: str, why: str,
+                     revision: str | None = None) -> bool:
+    """Append one follow-up to `carrier`'s body as a section, with an activity line.
+
+    The write `_merge_into` makes for a merged finding, from this module: under the
+    item's commit lock, refusing a front matter that did not parse. False when the
+    carrier is missing or cannot be written."""
+    from scripts.automod import backlog as B
+    path = B._item_path(int(carrier))
+    if path is None:
+        return False
+    name = _text(follow.get("name"), 140)
+    section = (f"\n\n## Owed work carried here — {B.now_stamp()[:10]}\n\n"
+               f"_From #{parent}'s owed entry ({cite_for_child(what, revision)}), named "
+               f"\"{name}\"; appended rather than filed: {_text(why, 300)}._\n\n"
+               f"{str(follow.get('body') or '').strip()}")
+    with B.commit_lock(path) as lock:
+        text = path.read_text(encoding="utf-8")
+        fm, body = B._split_frontmatter(text)
+        if B._unparsed_guard(path, text, fm, "owed.append_follow_up"):
+            return False
+        stamp = B.now_stamp()
+        fm["activity_log"] = list(fm.get("activity_log") or []) + [
+            f"**{stamp}** — owed-check carried #{parent}'s follow-up '{name[:80]}' here: "
+            f"{_text(why, 200)}"]
+        fm["updated"] = stamp
+        return bool(B.BW.write_item(path, fm, body.rstrip() + section + "\n", lock=lock))
+
+
+def unfiled_work_reason(follow: dict, *, derived: bool, disowning: str,
+                        route_why: str = "") -> str:
+    """Why a `work` answer filed nothing, in words the next session can act on."""
+    if route_why:
+        return route_why
+    if not _text((follow or {}).get("name")):
+        return "no follow_up was given: name the change and say how to check it"
+    if not is_real_follow_up(follow or {}):
+        return "the follow_up is a stand-in, not an instruction (a placeholder name or a fragment body)"
+    if derived:
+        return ("its name only witnesses or records this item's own claim, which is this "
+                "item's debt: measure it now and settle, or rule")
+    if disowning:
+        return f"the ruling itself says {disowning}"
+    return "no reason recorded"
+
+
+def stall_backoff_date(stalls: int, now: datetime | None = None) -> str:
+    """When an item that moved nothing `stalls` passes running is next due:
+    2, 4, … days, at most `STALL_BACKOFF_MAX_DAYS`."""
+    from datetime import timedelta
+    now = now or _now()
+    days = min(2 ** max(1, int(stalls)), STALL_BACKOFF_MAX_DAYS)
+    return (now + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def late_entries(path: Path, entries: list[dict]) -> list[dict]:
+    """The entries recorded on the item since `entries` was read: on disk now and
+    not among what was asked."""
+    from scripts.automod import backlog as B
+    try:
+        fm, _ = B._split_frontmatter(path.read_text(encoding="utf-8"))
+    except OSError:
+        return []
+    asked = {e.get("what") for e in entries}
+    return [e for e in _recorded(fm) if e.get("what") not in asked]

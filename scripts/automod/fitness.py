@@ -730,6 +730,9 @@ def execute_noise(benches: Sequence[Bench], *, repeat: int, mode: str = "paused"
         vals = [r["value"] for r in mine if r["status"] == MEASURED]
         entry = noise_of(vals, max_spread=bench.noise_max_spread)
         entry.update({"measured_at": stamp, "commit": mine[0]["commit"] if mine else None,
+                      # The engine the floor was taken on (2026-12-24): a floor from
+                      # another model is a floor for another instrument.
+                      "model": current_model() if bench.engine else None,
                       "attempted": len(mine), "mode": mode,
                       "duration_s": [r["duration_s"] for r in mine],
                       "failures": [f"{r['status']}: {r['detail']}" for r in mine
@@ -759,6 +762,7 @@ def bench_delta(rows: Sequence[dict], bench: str, noise: Mapping[str, Any], *,
                            "delta": None, "direction": None, "outside_noise": None,
                            "noise_status": (floor or {}).get("status") or "unmeasured",
                            "noise_spread": (floor or {}).get("spread"), "why": ""}
+    out.update(floor_facts(bench, floor, now=now))
     if not mine:
         out["why"] = "unmeasured: no row carries a value"
         return out
@@ -903,6 +907,7 @@ def render_report(ds: Sequence[dict]) -> str:
             f"{d['bench']:18s} {_fmt(latest.get('value')):>7s} "
             f"{str(latest.get('n') if latest else '—'):>5s} {ci:>15s} "
             f"{_fmt(d['delta'], '+.3f'):>9s} {_fmt(d['noise_spread']):>7s}  {verdict}")
+    lines.extend(render_floors(ds))
     return "\n".join(lines)
 
 
@@ -917,10 +922,14 @@ def scorecard_block(now: float, *, rows: Sequence[dict] | None = None,
                 "n": (d["latest"] or {}).get("n"),
                 "delta_7d": d["delta"], "outside_noise": d["outside_noise"],
                 "direction": d["direction"], "noise_status": d["noise_status"],
-                "age_days": d.get("age_days")} for d in ds]
+                "age_days": d.get("age_days"),
+                "floor_age_days": d.get("floor_age_days"),
+                "floor_model": d.get("floor_model"),
+                "floor_stale": d.get("floor_stale") or ""} for d in ds]
     return {"measured": any(b["value"] is not None for b in benches),
             "benches": benches,
-            "moved": [b["bench"] for b in benches if b["outside_noise"] is True]}
+            "moved": [b["bench"] for b in benches if b["outside_noise"] is True],
+            "stale_floors": [b["bench"] for b in benches if b["floor_stale"]]}
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -962,10 +971,18 @@ def main(argv: list[str] | None = None) -> int:
     run_p.add_argument("--quiet-wait", type=float, default=600.0, metavar="SECONDS")
     run_p.add_argument("--budget-seconds", type=float, default=None)
     run_p.add_argument("--keep-scratch", action="store_true")
+    noise_p.add_argument("--stale", action="store_true",
+                         help="only the benches whose floor is missing or stale "
+                              "(`fitness floors` lists them)")
     rp = sub.add_parser("report", help="latest value, 7-day delta and noise verdict per bench")
     rp.add_argument("--json", action="store_true")
+    sub.add_parser("floors", help="each noise floor's age, model and staleness, and the "
+                                  "command that re-takes the stale ones")
     args = ap.parse_args(argv)
 
+    if args.cmd == "floors":
+        print("\n".join(render_floors(deltas(time.time()), always=True)))
+        return EXIT_OK
     if args.cmd == "report":
         ds = deltas(time.time())
         print(json.dumps(ds, indent=2) if args.json else render_report(ds))
@@ -976,6 +993,12 @@ def main(argv: list[str] | None = None) -> int:
     except (ManifestError, OSError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
+    if getattr(args, "stale", False):
+        stale = set(stale_floor_benches(time.time()))
+        benches = [b for b in benches if b.name in stale]
+        if not benches:
+            print("no floor is missing or stale; nothing to re-take")
+            return EXIT_OK
     mode = _mode(args)
     if args.cmd == "run":
         out = execute_run(benches, repeat=args.repeat, mode=mode,
@@ -1003,6 +1026,134 @@ def main(argv: list[str] | None = None) -> int:
          "not_measured": [f"{r['bench']}: {r['status']}" for r in out["rows"]
                           if r["status"] != MEASURED]}))
     return out["exit"]
+
+
+# ── floor staleness and the n a gain needs (2026-12-24) ──────────────────────
+#
+# Below `main` so no line above moves; the guard at the end of the file still runs
+# `main`. A noise floor is a measurement of ONE instrument: the bench on one corpus
+# against one engine. The seven floors were taken 2026-11-23, before the 2026-12-21
+# primary swap to NemoChonk Nano, and two benches (`errand`, `reply_approval`) never
+# had one — and nothing said so: every reader saw `ok`. `floor_facts` makes the age,
+# the model and the reason visible on every reader (report, scorecard row 22,
+# `fitness floors`); it does not change a verdict.
+
+#: A floor older than this is stale whatever it was taken on: the corpus and the
+#: harness move too.
+FLOOR_MAX_AGE_DAYS = 30.0
+RETAKE_COMMAND = "python -m scripts.automod.fitness noise --repeat 5 --stale"
+
+
+def current_model() -> str | None:
+    """The primary slot's declared occupant (`models.primary.expect_model`), the
+    value CLAUDE.md says is updated whenever the slot's occupant changes."""
+    try:
+        from app.config import CONFIG
+        return str((((CONFIG or {}).get("models") or {}).get("primary") or {})
+                   .get("expect_model") or "") or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _engine_of(bench: str) -> bool | None:
+    try:
+        return next((b.engine for b in load_manifest() if b.name == bench), None)
+    except (OSError, ManifestError):
+        return None
+
+
+def floor_facts(bench: str, floor: Mapping[str, Any] | None, *, now: float,
+                model: str | None = None, engine: bool | None = None) -> dict[str, Any]:
+    """`{floor_age_days, floor_model, floor_stale}` for one bench. `floor_stale` is
+    the reason in words, or "" when the floor is current."""
+    engine = _engine_of(bench) if engine is None else engine
+    if not floor:
+        return {"floor_age_days": None, "floor_model": None,
+                "floor_stale": "no noise floor was ever taken"}
+    taken = _ts_of({"recorded_at": floor.get("measured_at")}) if floor.get("measured_at") else None
+    age = None if taken is None else round((now - taken) / 86400.0, 1)
+    fmodel = floor.get("model")
+    why = ""
+    if floor.get("status") != "ok":
+        why = f"the floor's status is {floor.get('status')!r}"
+    elif engine:
+        model = current_model() if model is None else model
+        if not fmodel:
+            why = "the floor does not record the model it was taken on"
+        elif model and fmodel != model:
+            why = f"taken on {fmodel}; the primary is now {model}"
+    if not why and age is not None and age > FLOOR_MAX_AGE_DAYS:
+        why = f"{age:g} days old (over {FLOOR_MAX_AGE_DAYS:g})"
+    return {"floor_age_days": age, "floor_model": fmodel, "floor_stale": why}
+
+
+def _higher_of(bench: str) -> bool | None:
+    try:
+        return next((b.higher_is_better for b in load_manifest() if b.name == bench), None)
+    except (OSError, ManifestError):
+        return None
+
+
+def stale_floor_benches(now: float, *, noise: Mapping[str, Any] | None = None,
+                        model: str | None = None) -> list[str]:
+    """The manifest benches whose floor is missing or stale."""
+    noise = read_noise() if noise is None else noise
+    out = []
+    for b in load_manifest():
+        floor = noise.get(b.name) if isinstance(noise.get(b.name), Mapping) else None
+        if floor_facts(b.name, floor, now=now, model=model, engine=b.engine)["floor_stale"]:
+            out.append(b.name)
+    return out
+
+
+def render_floors(ds: Sequence[dict], *, always: bool = False) -> list[str]:
+    """The floor lines a report ends with: one per stale floor (every floor with
+    `always`), the n a five-point gain would need, and the re-take command."""
+    rows = [d for d in ds if always or d.get("floor_stale")]
+    if not rows:
+        return []
+    lines = ["", f"{'floor':18s} {'age d':>6s} {'model':22s} {'n for +0.05':>11s}  state"]
+    for d in rows:
+        latest = d.get("latest") or {}
+        value = latest.get("value")
+        if isinstance(value, (int, float)) and _higher_of(d["bench"]) is False:
+            value = 1.0 - float(value)   # Wilson is symmetric: a fall is a rise of 1 - p
+        need = n_to_register(value, 0.05)
+        lines.append(f"{d['bench']:18s} {_fmt(d.get('floor_age_days'), '.1f'):>6s} "
+                     f"{str(d.get('floor_model') or '—')[:22]:22s} "
+                     f"{(str(need) if need else '—'):>11s}  "
+                     f"{d.get('floor_stale') or 'current'}")
+    if any(d.get("floor_stale") for d in ds):
+        lines.append(f"re-take with the pool paused: {RETAKE_COMMAND}")
+    return lines
+
+
+def n_to_register(p_ref: Any, gain: float, *, z: float = 1.96,
+                  limit: int = 100_000) -> int | None:
+    """The smallest n at which a bench that moved from `p_ref` to `p_ref + gain`
+    clears `bench_delta`'s interval bound: the latest row's Wilson interval at n
+    no longer covers `p_ref`. None when there is no such n (a gain past 1.0) or no
+    reference.
+
+    Why it is printed (review 2026-12-23, finding 2): at the bench sizes the
+    manifest runs, the interval bound cannot register an item-sized gain — 20/20 on
+    `tool_choice` still covers 0.85 — so `automod.landing.measured_close` would rule
+    `rejected` on almost any real improvement. This is the n that gain needs."""
+    if not isinstance(p_ref, (int, float)) or isinstance(p_ref, bool):
+        return None
+    p_new = float(p_ref) + float(gain)
+    if not 0.0 <= p_new <= 1.0:
+        return None
+    lo, hi = 1, limit
+    if (wilson(p_new * hi, hi, z) or (0, 1))[0] <= float(p_ref):
+        return None
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if (wilson(p_new * mid, mid, z) or (0, 1))[0] > float(p_ref):
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
 
 
 if __name__ == "__main__":

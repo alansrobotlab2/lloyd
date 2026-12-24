@@ -941,7 +941,10 @@ def settle_item_verdict(outcome: dict | None, *, landing_seen: bool,
       with a summary of at least `MIN_REJECTION_SUMMARY` characters, AND either
       nothing landed, or at least one clause is reported `not_met` — a round may
       land its instrument and reject the idea, but then something it was asked
-      for is not met, and it says which.
+      for is not met, and it says which. Since 2026-12-24 the unlanded case
+      needs that too when it reports clauses at all: every clause `met` with
+      nothing landed is finished work a capped turn left unlanded (13 of 25
+      `rejected` closes all-time), the `unnecessary` arm's own test.
     * and either verdict with `landed: false` while `landing_seen` misreports
       the one fact the ledger can check, so its word on the item is not taken.
 
@@ -977,6 +980,16 @@ def settle_item_verdict(outcome: dict | None, *, landing_seen: bool,
                else "`rejected` with no measurement in `summary`")
     elif verdict == "rejected" and landing and "not_met" not in outcomes:
         why = "`rejected` from a turn that landed, with no clause reported not met"
+    elif verdict == "rejected" and met and "not_met" not in outcomes:
+        # The `unnecessary` arm's own test, made symmetric (2026-12-24): a rejection
+        # is "built or measured, and the evidence says it does not improve things",
+        # so something it was asked for is not met. Every reported clause `met`
+        # with nothing landed is finished work a capped turn never landed, not a
+        # negative result — 13 of 25 `rejected` closes all-time were that shape,
+        # #4635 and #4651 with both rungs passing minutes after the close.
+        why = (f"`rejected` with nothing landed while every reported clause is met "
+               f"(clause {', '.join(met)}): finished work left unlanded is incomplete, "
+               f"not a negative result")
     if not why:
         return outcome, ""
     if not clauses:

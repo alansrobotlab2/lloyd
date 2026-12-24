@@ -1851,7 +1851,8 @@ async def enqueue_if_due(queue: WorkQueue, src_cfg: dict) -> None:
                  "model": str(src_cfg.get("model", DEFAULT_MODEL)),
                  "max_turns": int(src_cfg.get("max_turns", DEFAULT_MAX_TURNS)),
                  "max_events": int(src_cfg.get("max_events", DEFAULT_MAX_EVENTS)),
-                 "max_items": int(src_cfg.get("max_items", DEFAULT_MAX_ITEMS))},
+                 "max_items": int(src_cfg.get("max_items", DEFAULT_MAX_ITEMS)),
+                 "only_when_pending": bool(src_cfg.get("only_when_pending", False))},
         priority=int(src_cfg.get("priority", DEFAULT_PRIORITY)),
         dedup_key=DEDUP_KEY,
     )
@@ -1884,6 +1885,8 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     expected = await asyncio.to_thread(B.desired_statuses, ledger)
     current = {i.id: i.status for i in open_items}
     pending = {i for i, want in expected.items() if current.get(i) != want[0]}
+    if p.get("only_when_pending") and not pending:
+        return no_pending_skip(open_items, expected)
     recent = await asyncio.to_thread(events_since, ledger, since_ts,
                                      limit=int(p.get("max_events", DEFAULT_MAX_EVENTS)))
     touched = {int(d["item_id"]) for d in recent if str(d.get("item_id") or "").isdigit()}
@@ -2171,3 +2174,23 @@ async def execute(item: QueueItem) -> dict[str, Any]:
                               if parsed["moves"] else NO_ARTIFACT),
             "meta": {"session_id": run.get("session_id"), "agreement": agree}}
 
+
+
+
+# ── tick only when a machine move is pending (2026-12-24) ─────────────────────
+#
+# At the foot so no line above moves. Review of 2026-12-23, finding 7: with
+# `apply: false` the steward writes nothing, so a tick is worth its engine time only
+# as a measurement of its judgement against the machine's — and a tick with no
+# machine move pending measures nothing (`agreement()['judged']` counts only the
+# machine's pending moves and the steward's moves on items the machine has a view
+# on, and a proposal that restates the status an item already has is no decision).
+# Over the 912 persisted ticks to 2026-12-24, 873 had `machine_moves: 0`: 18.8 of
+# 19.8 engine-hours. `workers.sources.board-steward.only_when_pending: true` (ships
+# on) skips those ticks before the session; `false` is the undo.
+
+def no_pending_skip(open_items: list, expected: dict) -> dict[str, Any]:
+    """The skipped result for a tick with no machine move pending."""
+    return {"status": "skipped",
+            "summary": (f"no machine move pending on {len(open_items)} open items "
+                        f"({len(expected)} the machine has a view on): nothing to judge")}

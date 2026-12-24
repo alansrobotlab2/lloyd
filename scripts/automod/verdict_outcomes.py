@@ -87,8 +87,11 @@ CONFIRM, RETIRE, FOLD, OTHER = "confirm", "retire", "fold", "other"
 CONFIRM_OUTCOMES = ("landed_kept", "landed_reopened", "round_rejected", "retired_later",
                     "expired", "owed_closed", "spent", "open", "closed_other")
 RETIRE_OUTCOMES = ("stayed_closed", "reopened")
-#: Outcomes that are not yet an answer: left out of every denominator.
-UNRESOLVED = ("open", "spent")
+#: Outcomes that are not yet an answer: left out of every denominator. `spent` was
+#: here until 2026-12-24 (review of 2026-12-23, finding 8): a confirmation whose
+#: attempts ran out without a landing IS an answer — it did not land — and leaving
+#: it out lifted every decider's landed-kept rate by the confirmations that failed.
+UNRESOLVED = ("open",)
 
 _ROUND_REJECTIONS = ("rejected", "unnecessary")
 _SPENT_MARK = "attempts are spent", "attempt is spent"

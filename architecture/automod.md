@@ -1514,7 +1514,7 @@ would never have been offered again. In a third turn that day the finalizer's
 
 | what | where | rule |
 |---|---|---|
-| the verdict carries its own evidence | `backlog.settle_item_verdict`, called by `autocode.execute` before the close | `unnecessary` stands only when nothing landed (the schema: "close WITHOUT a landing"), no landing is owed (`landing_owed` empty), and no clause of its own report says `met`. `rejected` stands only with a `summary` of at least `MIN_REJECTION_SUMMARY` (25) characters AND either nothing landed or a clause reported `not_met`. Either is refused when the ledger shows a landing and the outcome says `landed: false`. Acceptance re-derived from the clauses, `""` with none. `outcome_refused` on the `finished` row |
+| the verdict carries its own evidence | `backlog.settle_item_verdict`, called by `autocode.execute` before the close | `unnecessary` stands only when nothing landed (the schema: "close WITHOUT a landing"), no landing is owed (`landing_owed` empty), and no clause of its own report says `met`. `rejected` stands only with a `summary` of at least `MIN_REJECTION_SUMMARY` (25) characters AND either nothing landed or a clause reported `not_met`; with nothing landed it is also refused when every reported clause is `met` (2026-12-24: 13 of 25 `rejected` closes all-time were finished, unlanded work from a capped turn — #4635 and #4651 passed both rungs minutes later). Either is refused when the ledger shows a landing and the outcome says `landed: false`. Acceptance re-derived from the clauses, `""` with none. `outcome_refused` on the `finished` row |
 | what "landing" means | `autocode._landing_seen`, or a vault commit this turn made | the live land marker, `current.json`, a `promoted`/`land_failed`/`land_rescued` row, or `vault_commits` — never the turn's word |
 | what "a landing was OWED" means | `autocode._gate_reached` × `not _landing_seen` | one `gate` row carrying the round's id means the ladder was walked over a committed diff, so the round owed a call to `automod_land`; if none was seen, `unnecessary` is refused, the owed landing goes on the item, and the reaper re-offers it. #3729's round `SM_20261103_100438` had `gate` rows and no landing row and its item was still booked `done` — the verb said already true and only the close reason said otherwise |
 | the review stands in for a missing outcome | `backlog.code_review_outcome`, in `settled_landings` | the vault rule (§3.2b) for the other surface: newest graded review of the round, not blocking, clauses 1..n all `met`. A reported outcome is never overridden |
@@ -2170,6 +2170,78 @@ to `draft` of an untagged item keeps its owed list
 safety layers: vault protection, the guardian, the bench sandbox, the scope
 check. But a guard is only what the gate would actually refuse, and `outside`
 is only what is physical — see the next section, which narrowed both.
+
+#### 2026-12-24: owed-check's inflow
+
+By the 2026-12-23 review owed-check was the board's largest filer: 324 items in 30
+days, and of the 322 a replay over the ledger and its archives reaches, 171 were
+children of an item owed-check had itself filed (generations 1..9: 151, 82, 36,
+20, 12, 11, 6, 3, 1). None of the 15 newest changed anything a user would notice.
+Three holes, one write site (`owed.apply_verdict`, routed by `owed.follow_up_route`):
+
+- **The cap counted one call.** `spawn_cap` (1) compared against `filed`, a local
+  of one pass, though it said "per item". It now counts the `follow_up` ids already
+  on the item's `owed_settled` too.
+- **No generation cap.** With `generation_cap` N, an item N owed filings deep
+  (`owed.owed_lineage`: the child's `owed_parent` key, or for older children the
+  "Filed by owed-check from #N" trailer) files no child. `generation_cap: 1` means
+  only an item owed-check did not file may file.
+- **No dedupe.** Filing called `B.new_item` directly. It now asks
+  `owed.dedupe_follow_up`: the same `backlog_similar` rules, config block and
+  decision log `backlog_write_task` uses (an open match takes the text, a closed
+  match refuses the create). Measured honestly: on the 137 filings the two caps
+  leave, the best lexical Jaccard against an older item is p50 0.16, max 0.31,
+  under the 0.4 the merge rules need, so it would have withheld none of them. It
+  is there for consistency with every other loop writer, not for a measured gain.
+
+A follow-up that a cap withholds is not dropped and does not re-fire: it is
+appended to a **carrier** as an "Owed work carried here" section
+(`owed.append_follow_up`): the item's newest still-open follow-up, else the root
+of its lineage (for a generation-0 item, itself). The entry settles with
+`appended_to`; a dedupe refusal settles with `covered_by`. Before this, a capped
+`work` stayed owed and was answered again every day until `MAX_RECHECKS` (30 of
+248 unfiled-`work` passes in 14 days were the cap). Replayed over 30 days, the
+generation cap withholds 171 of 322 filings (89 at `generation_cap: 2`) and the
+per-item cap 14 more: 185 of 322 become appended sections instead of items.
+
+The same review's smaller findings, in the same function:
+
+- **The re-file loop on human-only data-root work** (#5351 → #5379, #5388,
+  #5389, #5390, #5394, #5396 in two days). The prompt said deleting data is
+  `work`; triage parked each child on the same `human-only:` clause; its landing
+  owed the clause again. A `work` answer on a step marked `human-only:` that names
+  a real guard (`B.is_human_only`) or a path under the live data root
+  (`~/lloyd-data/`, which `is_human_only` deliberately does not call a guard,
+  #3027, but which no round's worktree can write either) is ruled `outside`, and
+  the prompt says so. And the pass that closes an item by filing books the item's
+  `human_clauses` as carried by that child (`settle_clauses_under_discharge`), so
+  the closed item does not derive them and file a second child.
+- **A third of passes moved nothing** (262 of 798). Identical duplicate answers to
+  one entry are kept once (`owed.collapse_duplicate_answers`; every one of 61
+  colliding entries had the same outcome twice — answers that differ in
+  `amend_clause` or follow-up name still collide, #3908). An unfiled `work` note
+  names its refusal (`owed.unfiled_work_reason`). And a pass that settles,
+  files, carries or rules outside nothing while holding an entry backs the item
+  off 2, 4, then 8 days (`owed_stalls` on the item); any progress resets it, and
+  a dated `recheck` answer is neither.
+- **`reopen` on a closed item** discharged the entry and did nothing (#5246). With
+  a fileable follow-up it is taken as `work`; without, it stays owed, counted,
+  with a note saying why.
+- **Amendments and reopens are bounded.** `amend_item_clause` refuses a text that
+  keeps under `MIN_AMEND_COVERAGE` (25 %) of the old clause's words (clauses of
+  four words or more): over the 31 `clause_amended` rows that refuses #5096's
+  wholesale swap (0 %), #4616's second (18 %) and #5013's rotations of its pinned
+  file (21 %, 24 %), and admits every other. Reopens past `max_reopens` (2) per
+  item are refused and held, so the next pass closes or rules.
+- **`defer` erased entries recorded during the session**; it now merges them
+  back (`owed.late_entries`), as `apply_verdict` has since 2026-11-22.
+
+Switches, all under `workers.sources.owed-check`, all shipped on:
+`generation_cap: 1` (0 = unbounded), `dedupe: true`, `refile_guard: true`,
+`max_reopens: 2` (0 = uncapped), `stall_backoff: true`. The per-item count of
+`spawn_cap` is a bug fix and has no switch. `apply_verdict`'s own defaults are
+off, so a direct call behaves as before; the worker passes the config
+(`owed_check.inflow_bounds`). Tests: `tests/test_automod_ar_owed_inflow.py`.
 
 #### 2026-10-05: the loop goes with its own recommendation
 
@@ -5219,6 +5291,29 @@ Row 24 is the review grader's measured error: false `met` and false refusal over
 (§4.5), read from the newest row `review_tools calibrate --set negative --set independent
 --record` appended. No recorded run reads `unmeasured`, never 0.
 
+#### 2026-12-24: rows that read healthy without measuring
+
+The 2026-12-23 reviews found scorecard rows that dropped cases or read healthy
+unmeasured. Each now measures, or says it cannot (`scripts/automod/scorecard.py`,
+helpers at the module's foot; `tests/test_automod_ar_scorecard_honesty.py`):
+
+| Row | Was | Now |
+|---|---|---|
+| 1 | turns with a structured outcome only: the 20 `turn_timeout` landings closed on the review's grade and all 22 vault landings dropped, 91 of 92 `met` | the headline is over every `item_landed` row (`acceptance_landed`: recorded, graded, met, vault, no verdict, met by source); the turns' own reading stays in the detail |
+| 4 | triage and implement spawns only | owed-check's filings, carried follow-ups and withheld filings beside them; the gauge's "all-time" judged set reads the rotations (`ledger_rows_merged`), not the 14-day file |
+| 5 | rate over the window's landings, none of which had 7 days of exposure | headline over landings promoted between `since - 7 d` and `now - 7 d`; `—` with none |
+| 9 | "rejected on evidence" counted the all-met, unlanded closes of §3.2b's 2026-12-24 fix | those are counted apart; owed-check's explicit closes are shown as the other clean negative |
+| 14 | `promotion_gap` a label (a 300-min operator hold classed as one because a flush landed 79 s in); flush wait the idle wait only | idle minutes by cause: an operator hold (`workers.db` `pause_journal`, read-only), else the decline reason in force (`autocode_decline` rows, written by `autocode._log_decline` on a change of reason and every 30 min while it stands — `nothing_ready`, `unclaimed`, `landing`, `halted`, `sweep`), else `unattributed`; `unmeasured` with neither. `flush_rounds` reports `restart_flushed.waited_rounds_s`, and the waits say they are totals |
+| 19 | derived names on the board, which the same regex keeps off it (1 of 143) | plus owed-check's refusals at write (`withheld.derived` on the `owed_check` row); `unmeasured` before a row carries it |
+| 22 | any value ever counted as measured; "none moved" over benches with no floor | a value older than 1.5 d says its age; stale or missing floors are named |
+| 23 | `spent` left out of every denominator | a spent confirmation is an answer: it did not land |
+| 24 | the grader's error with no grader named | `graded by <grader_model_served>` when the calibration record carries it |
+
+One edit outside this stream's files: `workers/sources/autocode.py::_log_decline`
+calls `scorecard.ledger_decline` when it logs a fresh decline, and the "previous
+round's row is still in flight" decline goes through `_log_decline` instead of a
+bare debug line.
+
 ### 12.2 The 2026-11-22 defect survey: ten hypotheses against the ledger
 
 A code survey listed ten suspected defects in the loop. Each was treated as a
@@ -5482,6 +5577,89 @@ on, and what each needs first:
 | 5 | `automod.landing.measured_close` | a week of `fitness_intake report` read by hand | waits on 4 |
 | — | `automod.gate.judgment_replay: enforce` | a floor from more than one pair of runs | waits on advisory rows |
 | — | `automod.gate.test_selection: shadow` | nothing: it records, never selects | **on 2026-11-23** (`architecture/testing.md`, "Affected-test selection"); a selecting mode is not built and waits on a few hundred shadowed rungs |
+
+#### 2026-12-24: the instrument could not run and could not see
+
+Review of 2026-12-23, finding 2. Three things kept "deploy only on a measured gain"
+from ever happening, and `measured_close` stays **off** until the third is solved:
+
+1. **It could not run.** `--pool-job` waits for a pool holding nothing but itself,
+   and over the 29 nightly rows to 2026-12-24 `tool_choice`, `stale_fact` and
+   `memory_history` were skipped 23 times, `injection_canary` 21, `errand` 12 of
+   15 ("no quiet engine: N other job(s) in flight"). The nightly run now
+   **reserves the engine** (`workers.pool.reserve_engine`, one more gate in
+   `_claim_holds`): while it runs no other source claims — the round hold's
+   exempt list still does — in-flight jobs drain on their own for up to
+   `reserve_drain_seconds` (1500, passed as `--quiet-wait`), and the reservation is
+   released on every exit path of `workers/sources/fitness.py::execute` and lapses
+   at its own deadline (the run's timeout, at most two hours). In memory: a
+   backend restart kills the run and the reservation together. Switch
+   `workers.sources.fitness.reserve_engine: true`; `false` is the undo.
+2. **Its floors were stale and nothing said so.** The seven floors were taken
+   2026-11-23, before the 2026-12-21 swap to NemoChonk Nano; `errand` and
+   `reply_approval` never had one. A floor now records the model it was taken on
+   (`models.primary.expect_model`, engine benches only), and every reader shows
+   `floor_age_days`, `floor_model` and `floor_stale` (`fitness.floor_facts`: no
+   floor, an engine floor with no or another model, or older than
+   `FLOOR_MAX_AGE_DAYS` 30): `fitness report` ends with them, scorecard row 22
+   carries them, and `python -m scripts.automod.fitness floors` lists them. The
+   re-take is `python -m scripts.automod.fitness noise --repeat 5 --stale`, with
+   the pool paused (it refuses otherwise). Measured engine medians per pass are
+   tool_choice 62 s, injection_canary 355 s, stale_fact 148 s, memory_history
+   216 s, errand 381 s: about 19 minutes a pass, so five repeats are about 1.6 h
+   of engine time plus a minute of offline benches. `reply_approval` has measured
+   nothing in 15 rows (`n` is 0: nothing rated), so it will come back
+   `insufficient` until it has traffic. Staleness is shown, not acted on: no
+   verdict changes.
+3. **It could not register an item-sized gain.** `bench_delta` calls a move real
+   only when the latest row's Wilson interval excludes the reference value. At
+   the manifest's sizes it cannot: 20/20 on `tool_choice` still covers 0.85, and
+   the n a five-point gain needs (`fitness.n_to_register`, printed in the floors
+   table) is 196 for `tool_choice` at 0.85, 189 for `errand` at 0.857, 284 for
+   `skill_activation`, 344 for `memory_history`, 355 for `skill_match` — against
+   20, 14, 45, 267 and 54 cases today. A paired per-case comparison would need
+   per-case rows on every night, which five of the seven artifacts write only
+   under `--keep-scratch`; it is not built. Until either the corpora reach those
+   sizes or a paired test exists, `measured_close` would rule `rejected` on
+   nearly every real improvement, and it stays off.
+
+#### 2026-12-24: why the measured path is unreachable by routing (finding 4, diagnosed)
+
+Of the 894 items created since 2026-11-24, 360 are `class: fix`, 285 `maintenance`,
+237 unclassified (drafts never confirmed, umbrellas, verdicts with no CLASS line),
+10 `improvement` and 2 `simplify`; 8 of the 10 improvements name `errand` (no floor
+until it is re-taken), one `refusal_detour`, one none. Nothing in the code drops a
+class: `item_class.write_to_item` writes what triage said, and `measured_close`
+reads it. The narrowness is the rule triage is given — "No bench that would show
+the gain means it is not an `improvement`" (`item_class.TRIAGE_PARAGRAPH`) — against
+nine benches that cover a sliver of what items change: 42 `fix`/`maintenance`
+bodies name a bench at all. Re-labelling those `improvement` would only move them
+from no measurement to `measured_close`'s `pending → unmeasured`, and a `fix` must
+not inherit the revert proposal a `rejected` ruling files. So no code changed: the
+levers are bench coverage and the n of the third point above, and both come before
+`measured_close` is switched on.
+
+#### 2026-12-24: the board steward ticks only when there is something to judge
+
+Review of 2026-12-23, finding 7. `apply` is false, so the steward writes nothing and
+a tick is worth its engine time only as a measurement of its judgement against the
+state machine's. Over the 912 ticks persisted in `workers.db` to 2026-12-24, 873
+had `machine_moves: 0` — 18.8 of 19.8 engine-hours — and most "agreement" was a
+proposal restating a status the item already had. With
+`workers.sources.board-steward.only_when_pending: true` (ships on) a tick with no
+machine move pending is skipped before the session; `false` is the undo.
+
+The replay the config's re-flip bar (b) asks for, run read-only over those runs'
+`response_json` and the ledger's `status_moved` rows: 995 proposals (well over the
+46 the bar needs), 47 refused by a rail (`suppressed`, `spent_refused`,
+`round_row_refused`, `misbound`), and **31 proposals on 11 items that the tick
+itself scored against the machine and no rail refuses** — 5 of them since
+2026-12-10 (#4740, #4853, #5053, #5059, #5097). Each is a move the machine would
+put back once it next acted on the item. The bar is ">= 46 proposals with 0
+pairs", so it is not met, and the recommendation is to leave `apply: false`.
+(The replay script lived in the 2026-12-24 session's scratch space, not the
+tree; its secondary "moved elsewhere within 24 h" count is not used, because the
+item's status at a tick cannot be rebuilt from `status_moved` rows alone.)
 
 Measured, and so not built:
 

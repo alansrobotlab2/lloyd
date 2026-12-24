@@ -181,7 +181,10 @@ guardian and the service units land through a round, with the rollback drill —
 and neither is `config.yaml` (comment edits land; so do value changes outside \
 the fenced keys in `spec.CONFIG_DENIED_KEYS`): answer `work` or `reopen`. \
 Deleting or moving data is NOT outside: rule on it, and file the change as \
-`work` so a gated round does it. A decision is never outside: make it.
+`work` so a gated round does it — unless the step is marked `human-only:` for a \
+path no round may write (outside the repo and the vault, e.g. ~/lloyd-data/): \
+no round can take that one, so it is `outside`. A decision is never outside: \
+make it.
 
 A row missing from the live ledger is not a row that was never written. The \
 retention sweep folds a `promotions.jsonl` row into a monthly \
@@ -385,7 +388,8 @@ async def enqueue_if_due(queue: WorkQueue, src_cfg: dict) -> None:
                      "apply": apply,
                      "model": str(src_cfg.get("model", DEFAULT_MODEL)),
                      "max_turns": int(src_cfg.get("max_turns", DEFAULT_MAX_TURNS)),
-                     "spawn_cap": int(src_cfg.get("spawn_cap", DEFAULT_SPAWN_CAP))},
+                     "spawn_cap": int(src_cfg.get("spawn_cap", DEFAULT_SPAWN_CAP)),
+                     **inflow_bounds(src_cfg)},
             priority=int(src_cfg.get("priority", DEFAULT_PRIORITY)),
             dedup_key=f"{DEDUP_KEY}:{owing.item.id}",
         )
@@ -454,7 +458,7 @@ async def execute(item: QueueItem) -> dict[str, Any]:
         result = await asyncio.to_thread(
             O.apply_verdict, owing.item.path, owing.entries, parsed["entries"],
             item_id=owing.item.id, session_id=str(run.get("session_id") or ""),
-            spawn_cap=int(p.get("spawn_cap", DEFAULT_SPAWN_CAP)))
+            spawn_cap=int(p.get("spawn_cap", DEFAULT_SPAWN_CAP)), **inflow_bounds(p))
         # #4734: the one debt no session has to be told about. A `kind: path` entry
         # states a fact about a git tree — "committed in the working tree only" — and
         # a commit can arrive after it was written (#4730's landed 36 minutes later,
@@ -497,7 +501,8 @@ async def execute(item: QueueItem) -> dict[str, Any]:
     S.append_event({"event": "owed_check", "item_id": owing.item.id, "apply": apply, "ok": True,
                     "outcomes": [{"n": a["n"], "outcome": a["outcome"]} for a in parsed["entries"]],
                     "result": {k: result.get(k) for k in
-                               ("remaining", "filed", "moved", "amended", "carrier_guard")},
+                               ("remaining", "filed", "appended", "withheld", "moved",
+                                "amended", "carrier_guard")},
                     # #4734: how many `kind: path` entries this pass wrote off because
                     # HEAD holds what they said was never committed. The sha is on the
                     # item's `owed_settled` evidence; the count is what makes the
@@ -514,6 +519,8 @@ async def execute(item: QueueItem) -> dict[str, Any]:
             "summary": (f"#{owing.item.id}: {verb} "
                         + ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
                         + (f"; filed {result.get('filed')}" if result.get("filed") else "")
+                        + (f"; carried by {result.get('appended')}" if result.get("appended")
+                           else "")
                         + (f"; item {result['moved']}" if result.get("moved") else "")
                         # #4734: say the retraction out loud — an entry written off on
                         # git's word, not on the model's, must be visible in the run
@@ -550,3 +557,24 @@ def _measured_close_tick(apply: bool) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("measured close tick failed (%s: %s)", type(exc).__name__, exc)
     return None
+
+
+# ── inflow bounds (2026-12-24) ───────────────────────────────────────────────
+#
+# At the foot so no line above moves. The source-config keys `apply_verdict`
+# takes for the review of 2026-12-23's findings 1, 5, 6 and 10 (config.yaml's
+# `workers.sources.owed-check` comment has each undo). A payload enqueued before
+# this landed carries none of them and gets the shipped defaults.
+
+INFLOW_DEFAULTS = {"generation_cap": 1, "dedupe": True, "refile_guard": True,
+                   "max_reopens": 2, "stall_backoff": True}
+
+
+def inflow_bounds(cfg: dict) -> dict:
+    """The five keys, from a source config or a queued payload, typed."""
+    out: dict = {}
+    for key, default in INFLOW_DEFAULTS.items():
+        raw = (cfg or {}).get(key, default)
+        out[key] = (bool(raw) if isinstance(default, bool)
+                    else max(0, int(raw if raw is not None else default)))
+    return out

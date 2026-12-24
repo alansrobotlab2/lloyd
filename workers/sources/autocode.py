@@ -1844,6 +1844,9 @@ def _log_decline(why: str) -> None:
     fresh = why != _last_decline["why"] or now - float(_last_decline["at"]) >= DECLINE_RELOG_SECONDS
     if fresh:
         _last_decline["at"] = now
+        # Scorecard row 14 classes idle minutes by the reason in force (2026-12-24).
+        from scripts.automod import scorecard as _SC
+        _SC.ledger_decline(why)
     _last_decline["why"] = why
     (logger.info if fresh else logger.debug)("autocode: not queueing — %s", why)
 
@@ -1938,7 +1941,7 @@ async def enqueue_if_due(queue: WorkQueue, src_cfg: dict) -> str | None:
             slot = i
             break
     if slot is None:
-        logger.debug("autocode: not queueing — the previous round's row is still in flight")
+        _log_decline("enqueued, not yet claimed: the previous round's row is still in flight")
         return DECLINED
     if await asyncio.to_thread(B.select_confirmed, S.LEDGER_PATH) is None:
         # Nothing confirmed yet — but triage confirms one every few minutes

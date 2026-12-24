@@ -250,7 +250,11 @@ def test_a_body_that_is_a_fragment_rather_than_a_sentence_is_refused():
     assert not O.is_real_follow_up({"name": "Rename the timer", "body": under_floor})
 
 
-def test_follow_ups_past_the_cap_stay_owed(isolated):
+def test_follow_ups_past_the_cap_are_carried_by_the_one_filed(isolated):
+    """Past the cap the follow-up is appended to the open child this item already
+    filed, and the entry settles (2026-12-24, review finding 1). Until then it stayed
+    owed and was answered `work` again on every pass up to `MAX_RECHECKS` — 30 of
+    248 unfiled-`work` passes in 14 days were this cap."""
     p, entries = _owing(isolated, 21, ["one", "two"])
     # The body is instruction-shaped on purpose: a stand-in here would be refused
     # by the guard and the node would test the wrong refusal.
@@ -259,7 +263,10 @@ def test_follow_ups_past_the_cap_stay_owed(isolated):
                for n in (1, 2)]
     out = O.apply_verdict(p, entries, answers, item_id=21, spawn_cap=1)
     assert len(out["filed"]) == 1
-    assert [e["what"] for e in O.entries_of(fm_of(p))] == ["two"]
+    assert out["appended"] == out["filed"]
+    assert O.entries_of(fm_of(p)) == []
+    child = B.item_by_id(out["filed"][0])
+    assert "Owed work carried here" in child.body and "work 2" in child.body
 
 
 def test_outside_goes_on_the_one_list_and_never_on_a_tag(isolated):
@@ -669,8 +676,8 @@ def test_the_owed_check_row_carries_amended_empty_so_a_summary_is_checkable(isol
     # that it is present-and-empty rather than absent: a carrier refusal is a
     # `moved: ""` outcome like a hand-run hold, and only a key that appears on the
     # quiet passes too can be added up over a week of them.
-    assert row["result"] == {"remaining": 1, "filed": [], "moved": "", "amended": [],
-                             "carrier_guard": []}
+    assert row["result"] == {"remaining": 1, "filed": [], "appended": [], "withheld": {},
+                             "moved": "", "amended": [], "carrier_guard": []}
     assert row["collided"] == [1], "the row itself names the collision, beside `remaining: 0`"
     assert row["ok"] is True
     assert not _events("clause_amended")

@@ -2241,6 +2241,7 @@ class WorkerPool:
         held |= set(self._kv_gate_held(registry))
         await _refresh_landing_probe(self)
         held |= set(self._round_hold_held(registry))
+        held |= set(engine_reservation_held(registry))
         self._data_trip_hold_held()
         return sorted(held)
 
@@ -3061,3 +3062,66 @@ async def _refresh_landing_probe(pool: "WorkerPool") -> None:
         pool._landing_probe = (time.monotonic(), value)
     finally:
         pool._landing_probe_running = False
+
+
+
+# ── Engine reservations (2026-12-24) ─────────────────────────────────────────
+#
+# At the foot so no line above moves. A source that measures the engine takes the
+# pool's claims for itself for a bounded time: while a reservation is live, every
+# OTHER source is held from claiming (the round-hold exempt list still claims, so an
+# Alan-facing source never waits on an instrument). In-flight jobs drain on their
+# own; nothing is cancelled. In memory by design: a backend restart kills the
+# reserving job too, and a reservation that outlived its job would be a hold with no
+# holder. Every reservation has a deadline (at most ENGINE_RESERVATION_MAX_SECONDS)
+# and the reserving source releases it on every exit path.
+#
+# Why (architecture/automod.md §12.5, 2026-12-24): the nightly fitness run waited
+# for a quiet pool that rarely came — `tool_choice`, `stale_fact` and
+# `memory_history` were skipped 23 of 29 nights, `injection_canary` 21, `errand` 12
+# of 15 — so the instrument that is meant to decide "deployed only on a measured
+# gain" had six readings a month.
+
+ENGINE_RESERVATION_MAX_SECONDS = 2 * 3600
+_engine_reservations: dict[str, float] = {}
+
+
+def reserve_engine(holder: str, seconds: float) -> float:
+    """Hold every other source's claims for `seconds` (clamped). Returns the
+    monotonic deadline. Re-reserving moves the deadline."""
+    span = max(1.0, min(float(seconds), float(ENGINE_RESERVATION_MAX_SECONDS)))
+    until = time.monotonic() + span
+    _engine_reservations[str(holder)] = until
+    logger.info("Engine reserved by %s for %.0fs: other sources hold their claims", holder, span)
+    return until
+
+
+def release_engine(holder: str) -> bool:
+    """Lift `holder`'s reservation; True when one was lifted."""
+    lifted = _engine_reservations.pop(str(holder), None) is not None
+    if lifted:
+        logger.info("Engine reservation by %s released", holder)
+    return lifted
+
+
+def engine_reservations() -> dict[str, float]:
+    """Live reservations as `{holder: seconds left}`; expired ones are dropped."""
+    now = time.monotonic()
+    for holder, until in list(_engine_reservations.items()):
+        if until <= now:
+            _engine_reservations.pop(holder, None)
+            logger.warning("Engine reservation by %s lapsed at its deadline", holder)
+    return {h: round(u - now, 1) for h, u in _engine_reservations.items()}
+
+
+def engine_reservation_held(registry: dict[str, Any]) -> list[str]:
+    """The sources a live reservation holds: all but the holders and the round
+    hold's exempt list."""
+    live = engine_reservations()
+    if not live:
+        return []
+    try:
+        exempt = set(round_hold_config().get("exempt", DEFAULT_ROUND_HOLD_EXEMPT))
+    except Exception:  # noqa: BLE001
+        exempt = set(DEFAULT_ROUND_HOLD_EXEMPT)
+    return sorted(name for name in registry if name not in live and name not in exempt)

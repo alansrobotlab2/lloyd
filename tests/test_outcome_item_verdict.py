@@ -135,10 +135,15 @@ def test_1242s_outcome_is_unreported_not_rejected():
 
 
 @pytest.mark.parametrize("structured, landing_seen", [
-    # Built it, measured it, no gain, landed nothing: Alan's rule, 2026-09-16.
+    # Built it, measured it, no gain, landed nothing: Alan's rule, 2026-09-16. The
+    # gain clause is the one the measurement fails, so it is reported `not_met`;
+    # every clause `met` with nothing landed is refused since 2026-12-24
+    # (tests/test_automod_ar_rejected_unlanded.py).
     ({"acceptance": "rejected", "landed": False, "deferred_to": [], "spawned": [],
       "summary": "MRR 0.500 -> 0.497 over 3 runs; within noise, not adopted",
-      "clause_outcomes": [{"clause": 1, "outcome": "met", "evidence": "t", "deferred_to": []}]}, False),
+      "clause_outcomes": [{"clause": 1, "outcome": "met", "evidence": "t", "deferred_to": []},
+                          {"clause": 2, "outcome": "not_met", "evidence": "eval",
+                           "deferred_to": []}]}, False),
     # The premise no longer holds; every clause is already true on the live tree.
     ({"acceptance": "unnecessary", "landed": False, "deferred_to": [], "spawned": [],
       "summary": "", "clause_outcomes": []}, False),

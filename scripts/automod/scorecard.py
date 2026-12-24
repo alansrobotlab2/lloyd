@@ -548,10 +548,14 @@ GAP_CLASSES: tuple[tuple[str, tuple[str, ...]], ...] = (
 # `waited_s`. An eager landing's restart (drain, stop, boot, verify) writes no
 # such row, so it is reported as not measured rather than folded into a class;
 # a land-train flush does (`restart_flushed`, `waited_s` = its idle wait).
-LANDING_WAITS: tuple[tuple[str, str], ...] = (
+LANDING_WAITS: tuple[tuple[str, ...], ...] = (
     ("settle", "land_wait_settle"),
     ("rounds", "land_wait_rounds"),
     ("flush", "restart_flushed"),
+    # 2026-12-24 (landing review finding 6): the same `restart_flushed` row's wait
+    # for sibling rounds before the flush, which `flush` above never counted —
+    # 177 min over 15 flushes in the fortnight to 2026-12-23, max 46 min.
+    ("flush_rounds", "restart_flushed", "waited_rounds_s"),
 )
 
 
@@ -572,8 +576,9 @@ def _landing_waits(ev: list[dict]) -> dict[str, Any]:
     the drain the other two used to precede has gone.
     """
     out: dict[str, Any] = {}
-    for key, event in LANDING_WAITS:
-        secs = [float(e.get("waited_s") or 0) for e in ev if e.get("event") == event]
+    for key, event, *field in LANDING_WAITS:
+        name = field[0] if field else "waited_s"
+        secs = [float(e.get(name) or 0) for e in ev if e.get("event") == event]
         real = [s for s in secs if s > 1]
         out[key] = {"n": len(secs), "waited": len(real),
                     "minutes": round(sum(real) / 60, 1),
@@ -1024,7 +1029,8 @@ def compute(*, since_days: float = 7.0, ledger: Path | None = None,
              "triage_merged": t_merged, "implement_merged": i_merged,
              "findings_appended": appended, "triage_findings_appended": t_appended,
              "expired": expired,
-             "self_spawned_open": _self_spawned_gauge(_events(ledger), backlog_dir, now)}
+             "self_spawned_open": _self_spawned_gauge(_gauge_events(ledger), backlog_dir, now),
+             **_owed_inflow(by("owed_check"))}
 
     # ── 4b grouping ─────────────────────────────────────────────────────
     group_runs = [e for e in by("backlog_group_triage") if isinstance(e.get("judged"), dict) and e.get("judged")]
@@ -1068,6 +1074,7 @@ def compute(*, since_days: float = 7.0, ledger: Path | None = None,
             touched_rounds.append(rid)
     human = {"landed": len(promoted), "touched_within_7d": touched,
              "rate": _rate(touched, len(promoted)), "rounds": touched_rounds[:10]}
+    human.update(_exposed_touch(_events(ledger), human_commits, repo, since=since, now=now))
 
     # ── 6 test honesty ──────────────────────────────────────────────────
     grader_findings = sum(len(e.get("test_honesty") or []) + len(e.get("prechecks") or [])
@@ -1129,9 +1136,15 @@ def compute(*, since_days: float = 7.0, ledger: Path | None = None,
         if e.get("item_id") is not None:
             landed_at[int(e["item_id"])] = max(landed_at.get(int(e["item_id"]), 0.0),
                                                float(e.get("ts") or 0))
-    rejected = sum(1 for e in by("item_closed")
-                   if e.get("acceptance") == "rejected"
-                   and landed_at.get(int(e.get("item_id") or -1), -1.0) < float(e.get("ts") or 0))
+    rejected_rows = [e for e in by("item_closed")
+                     if e.get("acceptance") == "rejected"
+                     and landed_at.get(int(e.get("item_id") or -1), -1.0) < float(e.get("ts") or 0)]
+    # 2026-12-24: a `rejected` close whose turn reported every clause met with
+    # nothing landed was finished work left unlanded, not a measured negative
+    # (13 of 25 all-time); `settle_item_verdict` refuses it now, and the rows
+    # already on the ledger are counted apart rather than as evidence.
+    unlanded_met = [e for e in rejected_rows if _all_met_unlanded(finished, e)]
+    rejected = len(rejected_rows) - len(unlanded_met)
     # Two ways a finished change used to be lost between its gate and `main`,
     # counted so their cost is a number rather than a reading of transcripts
     # (2026-09-18): a gate that passed after its turn ended, which the reaper
@@ -1157,6 +1170,8 @@ def compute(*, since_days: float = 7.0, ledger: Path | None = None,
                   "items_closed_per_day": round(closed_items / max(since_days, 0.01), 2),
                   "rounds_finished": len(finished), "rounds_landed": len(landed),
                   "rounds_rejected": rejected,
+                  "rejected_unlanded_all_met": len(unlanded_met),
+                  "owed_closed": _owed_closes(by("owed_check")),
                   "median_turns_landed": _median([float(e.get("num_turns") or 0) for e in landed
                                                   if e.get("num_turns")]),
                   # Every rung of every gate run a round made, summed per round:
@@ -1226,6 +1241,7 @@ def compute(*, since_days: float = 7.0, ledger: Path | None = None,
 
     # ── 14 autocode duty cycle ──────────────────────────────────────────
     duty = _duty_cycle(ev, since, now)
+    duty.update(_idle_causes(ev, since, now, duty, holds=_operator_holds(since, now)))
 
     # ── 15 human overrides ──────────────────────────────────────────────
     overrides = _overrides(ev)
@@ -1252,7 +1268,10 @@ def compute(*, since_days: float = 7.0, ledger: Path | None = None,
     except Exception:
         inflow = {}
 
-    return {"tree_growth": growth, "derived_work": derived, "tests_rung": tests_rung,
+    if isinstance(derived, dict) and derived:
+        derived.update(_derived_refused(by("owed_check")))
+    return {"acceptance_landed": _acceptance_landed(by("item_landed"), reverted),
+            "tree_growth": growth, "derived_work": derived, "tests_rung": tests_rung,
             "inflow_yield": inflow, "verdict_outcomes": _verdict_outcomes(ledger, backlog_dir, now), "fitness": _fitness(now), "grader_error": _grader_error(now), "measured_closes": _measured_closes(ledger, since),
             "computed_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(timespec="seconds"),
             "since_days": since_days, "events": len(ev), "grouping": grouping,
@@ -1278,15 +1297,15 @@ def render(row: dict) -> str:
         f"# Automod scorecard — last {row['since_days']:g} d ({row['events']} ledger events), "
         f"{row['computed_at']}", "",
         "| # | metric | value | detail |", "|---|---|---|---|",
-        f"| 1 | acceptance hit rate | {_pct(a['hit_rate'])} | {a['met']} met of {a['with_outcome']} landed with an outcome ({a['landed']} landed) |",
+        _render_acceptance(row),
         f"| 2 | audit delta | {_pct(au['delta'])} | grader {au['grader_met']} / author {au['author_met']} met clauses over {au['rounds_compared']} rounds |",
         f"| 3 | review refusal rate | {_pct(r['refusal_rate'])} | {r['rounds_refused']} of {r['rounds_graded']} graded rounds; {r['fixed_in_turn']} fixed in turn, {r['premise_unsound']} unsound, {r['escalated']} escalated, {r['grader_unavailable']} grader-unavailable, {r.get('seam_only_refusals', '—')} refused on a seam alone |",
-        f"| 4 | spawn ratio | triage {s['triage_ratio'] if s['triage_ratio'] is not None else '—'} · implement {s['implement_ratio'] if s['implement_ratio'] is not None else '—'} | filed/closed: triage {s['triage_filed']}/{s['triage_closed']}, implement {s['implement_filed']}/{s['implement_closed']}; merged {s.get('triage_merged', 0)}+{s.get('implement_merged', 0)}, appended {s.get('findings_appended', 0)}, expired {s.get('expired', 0)}; open self-spawned {s.get('self_spawned_open', {}).get('count', 0)} (oldest {s.get('self_spawned_open', {}).get('oldest_days', 0)} d, bound {s.get('self_spawned_open', {}).get('bound_days', 0)}, over bound {s.get('self_spawned_open', {}).get('over_bound', 0)}) |",
-        f"| 5 | undone by hand | {_pct(h['rate'])} | {h['touched_within_7d']} of {h['landed']} landed rounds had a line they added removed by a commit the loop did not land within {HUMAN_TOUCH_DAYS} d |",
+        f"| 4 | spawn ratio | triage {s['triage_ratio'] if s['triage_ratio'] is not None else '—'} · implement {s['implement_ratio'] if s['implement_ratio'] is not None else '—'} | filed/closed: triage {s['triage_filed']}/{s['triage_closed']}, implement {s['implement_filed']}/{s['implement_closed']}; merged {s.get('triage_merged', 0)}+{s.get('implement_merged', 0)}, appended {s.get('findings_appended', 0)}, expired {s.get('expired', 0)}; open self-spawned {s.get('self_spawned_open', {}).get('count', 0)} (oldest {s.get('self_spawned_open', {}).get('oldest_days', 0)} d, bound {s.get('self_spawned_open', {}).get('bound_days', 0)}, over bound {s.get('self_spawned_open', {}).get('over_bound', 0)}); owed-check filed {s.get('owed_filed', '—')}, carried {s.get('owed_appended', '—')} on existing items, withheld {s.get('owed_withheld', '—')} |",
+        _render_human_touch(h),
         f"| 6 | test honesty | {t['grader_findings']} findings | {t['per_gated_round'] if t['per_gated_round'] is not None else '—'} per graded round; {t['landed_with_or_true']} landed commits add `or True`/`assert True` |",
         f"| 7 | bookkeeping defects | {b['nameless_deferrals'] + b['stranded_landings'] + b['bare_aborts']} | {b['nameless_deferrals']} nameless deferrals, {b['stranded_landings']} stranded landings, {b['bare_aborts']} bare aborts |",
         f"| 8 | verdict plumbing | {_pct(p['regex_rate'])} regex | {p['regex']} of {p['verdicts_with_source']} verdicts fell back; {p['truncated']} truncated; median finalizer tokens {p['finalizer_tokens_median'] if p['finalizer_tokens_median'] is not None else '—'} |",
-        f"| 9 | throughput | {th['items_closed_per_day']}/day | {th['items_closed']} closed; {th['rounds_landed']} of {th['rounds_finished']} rounds landed, {th.get('rounds_rejected', 0)} rejected on evidence, {th.get('landings_rescued', 0)} landed by the reaper after their turn ended, {th.get('gates_rescued', 0)} gated again after an unreachable grader ({th.get('reviews_unavailable', 0)} review(s) could not run), {th.get('landed_without_restart', 0)} landed without a restart, {th.get('item_verdicts_refused', 0)} item verdict(s) not taken from a landing round; median turns {th['median_turns_landed'] if th['median_turns_landed'] is not None else '—'}; gate time per round {th['median_gate_seconds'] if th['median_gate_seconds'] is not None else '—'} s (median full gate {th.get('median_full_gate_s') if th.get('median_full_gate_s') is not None else '—'} s); tests rung passed over pre-existing failures {th.get('tests_pre_existing_passes', '—')}×, red-tree items filed {th.get('red_tree_filed', '—')}, closed {th.get('red_tree_closed', '—')} |",
+        f"| 9 | throughput | {th['items_closed_per_day']}/day | {th['items_closed']} closed; {th['rounds_landed']} of {th['rounds_finished']} rounds landed, {th.get('rounds_rejected', 0)} rejected on evidence ({th.get('rejected_unlanded_all_met', '—')} more closed `rejected` with every clause met and nothing landed, not counted), {th.get('owed_closed', '—')} closed by owed-check as not worth another attempt, {th.get('landings_rescued', 0)} landed by the reaper after their turn ended, {th.get('gates_rescued', 0)} gated again after an unreachable grader ({th.get('reviews_unavailable', 0)} review(s) could not run), {th.get('landed_without_restart', 0)} landed without a restart, {th.get('item_verdicts_refused', 0)} item verdict(s) not taken from a landing round; median turns {th['median_turns_landed'] if th['median_turns_landed'] is not None else '—'}; gate time per round {th['median_gate_seconds'] if th['median_gate_seconds'] is not None else '—'} s (median full gate {th.get('median_full_gate_s') if th.get('median_full_gate_s') is not None else '—'} s); tests rung passed over pre-existing failures {th.get('tests_pre_existing_passes', '—')}×, red-tree items filed {th.get('red_tree_filed', '—')}, closed {th.get('red_tree_closed', '—')} |",
         f"| 10 | rollbacks | {rb['count']} | triggers {', '.join(rb['triggers']) or '—'}; true positives: human judgment, not computed; regression check measured {(rb.get('regression_coverage') or {}).get('measured', '—')} of {(rb.get('regression_coverage') or {}).get('promotions', '—')} promotions ({(rb.get('regression_coverage') or {}).get('could_not_evaluate', '—')} could not be evaluated, {(rb.get('regression_coverage') or {}).get('compared_nothing', 0)} compared nothing with nothing) |",
         f"| 11 | grouping | {row.get('grouping', {}).get('group_triages', 0)} group triages | {row.get('grouping', {}).get('clusters_formed', 0)} clusters over {row.get('grouping', {}).get('items_clustered', 0)} items last night; {row.get('grouping', {}).get('duplicates_closed', 0)} duplicates closed, {row.get('grouping', {}).get('retired_in_group', 0)} retired, {row.get('grouping', {}).get('folded', 0)} folded, {row.get('grouping', {}).get('kept', 0)} kept; {row.get('grouping', {}).get('umbrellas_formed', 0)} umbrellas formed, {row.get('grouping', {}).get('umbrellas_landed', 0)} landed closing {row.get('grouping', {}).get('members_closed', 0)} members |",
     ]
@@ -1320,9 +1339,10 @@ def render(row: dict) -> str:
     lines.append(
         f"| 14 | autocode duty cycle | {_pct(d.get('rate'))} | "
         f"{d.get('busy_hours', 0)} h of {d.get('window_hours', 0)} h with an implement turn in flight, "
-        f"{d.get('turns', 0)} turns; landings waited: {by_wait}; restart: not measured; "
+        f"{d.get('turns', 0)} turns; landings waited: {by_wait} (minutes are totals); "
+        f"restart: not measured; "
         f"{d.get('gaps', 0)} gaps: {by_class}; "
-        f"largest {d.get('largest_gap_minutes', 0):g} min |")
+        f"largest {d.get('largest_gap_minutes', 0):g} min{_render_idle_causes(d)} |")
     lines.append(_render_overrides(row))
     lines.append(_render_denials(row))
     lines.append(_render_provenance(row))
@@ -1347,7 +1367,11 @@ def _render_growth_rows(row: dict) -> list[str]:
     else:
         out.append(f"| 19 | derived work | {_pct(d.get('derived_share'))} | {d['derived']} of "
                    f"{d['created']} items created only witness, record or pin an earlier "
-                   f"item's claim; {d['owed_filed']} filed by owed-check |")
+                   f"item's claim; {d['owed_filed']} filed by owed-check; "
+                   + ("refused at write: unmeasured (no owed-check row carries the count)"
+                      if d.get("derived_refused", None) is None
+                      else f"{d['derived_refused']} more refused at write by the same rule")
+                   + " |")
     t = row.get("tests_rung")
     if not isinstance(t, dict) or not t.get("runs"):
         out.append("| 20 | tests rung | — | no tests rung in the window |")
@@ -1401,14 +1425,20 @@ def _render_fitness_row(row: dict) -> list[str]:
             move = f"{delta:+.3f} over 7 d, inside noise"
         else:
             move = f"{delta:+.3f} over 7 d, noise floor {b.get('noise_status')}"
-        return f"{b['bench']} {b['value']:.3f} (n {b.get('n')}; {move})"
+        age = b.get("age_days")
+        # 2026-12-24: the value's age, once it is older than a nightly: "any bench
+        # with a value ever" read as measured although most engine benches had
+        # been skipped for weeks.
+        stale_value = (f" [{age:g} d old]" if isinstance(age, (int, float))
+                       and age > FITNESS_FRESH_DAYS else "")
+        return f"{b['bench']} {b['value']:.3f} (n {b.get('n')}; {move}){stale_value}"
 
     benches = f.get("benches") or []
     measured = sum(1 for b in benches if b.get("value") is not None)
     moved = f.get("moved") or []
     head = f"{len(moved)} moved" if moved else "none moved"
     return [f"| 22 | fitness | {measured} of {len(benches)} benches, {head} | "
-            + "; ".join(cell(b) for b in benches) + " |"]
+            + "; ".join(cell(b) for b in benches) + _fitness_floor_note(benches) + " |"]
 
 
 def _override_ref(event_row: dict) -> str:
@@ -1658,7 +1688,12 @@ def _render_verdict_outcomes(row: dict) -> str:
 def _grader_error(now: float) -> dict[str, Any]:
     try:
         from scripts.automod import calibration_cases as CC
-        return CC.scorecard_reading(now=now)
+        reading = CC.scorecard_reading(now=now)
+        if reading.get("measured") and "grader_model_served" not in reading:
+            served = (CC.read_records() or [{}])[-1].get("grader_model_served")
+            if served:
+                reading["grader_model_served"] = served
+        return reading
     except Exception as exc:  # the scorecard never fails on one row
         return {"measured": False, "error": type(exc).__name__}
 
@@ -1670,6 +1705,12 @@ def _render_grader_error(row: dict) -> str:
         cells = CC.render_scorecard_reading(reading)
     except Exception:
         cells = "— | calibration reading unreadable"
+    # The model that actually served the grading (review stream's
+    # `grader_model_served`, 2026-12-24), when the record carries it: an error
+    # rate is a measurement of one grader, and the primary changed on 2026-12-21.
+    served = reading.get("grader_model_served") if isinstance(reading, dict) else None
+    if served:
+        cells += f"; graded by {served}"
     return f"| 24 | grader error (labels the grader did not write) | {cells} |"
 
 
@@ -1693,6 +1734,280 @@ def _measured_closes(ledger: Path | None, since: float) -> dict:
 def _render_measured_closes(row: dict) -> str:
     from scripts.automod import measured_close as MC
     return MC.render_scorecard_row(row.get("measured_closes"))
+
+
+# ── honesty fixes (2026-12-24, review of 2026-12-23 finding 8; landing review 5-6) ──
+#
+# At the foot so no line above moves. Each helper fills one row's missing case;
+# a figure that cannot be measured says so rather than reading healthy.
+
+#: A fitness value older than this is not last night's (row 22).
+FITNESS_FRESH_DAYS = 1.5
+
+
+def _gauge_events(ledger: Path) -> list[dict]:
+    """Row 4's gauge reads ALL-TIME judgements; the live file holds 14 days, so an
+    item triaged last month read as unjudged. The rotations too, fail-open to the
+    live file."""
+    from scripts.automod import state as S
+    try:
+        return S.ledger_rows_merged(ledger)
+    except Exception:  # noqa: BLE001
+        return _events(ledger)
+
+
+def _owed_inflow(rows: list[dict]) -> dict[str, Any]:
+    """Row 4: owed-check's filings, absent from the row while it was the board's
+    largest filer (324 in 30 days). Applied passes only."""
+    applied = [e for e in rows if e.get("apply") and e.get("ok")]
+    result = [e.get("result") or {} for e in applied]
+    return {"owed_filed": sum(len(r.get("filed") or []) for r in result),
+            "owed_appended": sum(len(r.get("appended") or []) for r in result),
+            "owed_withheld": sum(sum((r.get("withheld") or {}).values()) for r in result)}
+
+
+def _owed_closes(rows: list[dict]) -> int:
+    """Row 9: items owed-check closed with an explicit `close` — "tried, not worth
+    another attempt", the loop's other clean negative."""
+    return sum(1 for e in rows if e.get("apply") and e.get("ok")
+               and (e.get("result") or {}).get("moved") == "closed"
+               and any(o.get("outcome") == "close" for o in (e.get("outcomes") or [])))
+
+
+def _all_met_unlanded(finished: list[dict], close: dict) -> bool:
+    """Whether a `rejected` close came from a turn whose outcome reported every
+    clause met and nothing landed (the newest finished row of that item at or
+    before the close)."""
+    iid = close.get("item_id")
+    rows = [e for e in finished if e.get("item_id") == iid and _ts(e) <= _ts(close) + 5]
+    if not rows:
+        return False
+    oc = rows[-1].get("outcome")
+    if not isinstance(oc, dict) or oc.get("landed"):
+        return False
+    outs = {c.get("outcome") for c in (oc.get("clause_outcomes") or [])}
+    return bool(outs) and outs <= {"met"}
+
+
+def _acceptance_landed(landed_rows: list[dict], reverted: set) -> dict[str, Any]:
+    """Row 1 over every landing the settle sweep recorded (`item_landed`), not over
+    the turns that reported an outcome. The turn-based reading dropped the landings
+    whose turn timed out (20 in a fortnight, closed on the review's grade) and every
+    vault landing (22), so 91 of 92 read `met` and the row could not read unhealthy."""
+    rows = [e for e in landed_rows if str(e.get("commit") or "") not in reverted]
+    graded = [e for e in rows if e.get("acceptance") in ("met", "not_met", "deferred")]
+    met = [e for e in graded if e.get("acceptance") == "met"]
+    by_source: dict[str, int] = {}
+    for e in met:
+        key = str(e.get("acceptance_source") or "round")
+        by_source[key] = by_source.get(key, 0) + 1
+    return {"recorded": len(rows), "graded": len(graded), "met": len(met),
+            "rate": _rate(len(met), len(graded)),
+            "vault": sum(1 for e in rows if e.get("vault")),
+            "unreported": len(rows) - len(graded), "met_by_source": by_source}
+
+
+def _render_acceptance(row: dict) -> str:
+    a = row["acceptance"]
+    al = row.get("acceptance_landed")
+    turn = f"{a['met']} met of {a['with_outcome']} landed with an outcome ({a['landed']} landed)"
+    if not isinstance(al, dict) or not al.get("recorded"):
+        return f"| 1 | acceptance hit rate | {_pct(a['hit_rate'])} | {turn} |"
+    src = ", ".join(f"{k} {v}" for k, v in sorted((al.get("met_by_source") or {}).items()))
+    return (f"| 1 | acceptance hit rate | {_pct(al.get('rate'))} | {al['met']} met of "
+            f"{al['graded']} graded landings ({al['recorded']} recorded, {al.get('vault', 0)} "
+            f"vault, {al.get('unreported', 0)} with no verdict); met on: {src or '—'}; "
+            f"by the turns' own outcomes: {turn} |")
+
+
+def _exposed_touch(all_ev: list[dict], human_commits: list[dict], repo: Path, *,
+                   since: float, now: float) -> dict[str, Any]:
+    """Row 5 over landings with a full `HUMAN_TOUCH_DAYS` of exposure: promoted
+    between `since - 7 d` and `now - 7 d`. The window's own landings have had
+    less than that, so a rate over them is diluted by work nobody could yet have
+    undone."""
+    span = HUMAN_TOUCH_DAYS * 86400
+    exposed = [e for e in all_ev if e.get("event") == "promoted" and e.get("round_id")
+               and since - span <= _ts(e) <= now - span]
+    touched = 0
+    for p in exposed:
+        pts = _ts(p)
+        later = [c for c in human_commits if pts < c["ct"] <= pts + span]
+        if later and _undone_by_hand(repo, p, later):
+            touched += 1
+    return {"exposed": len(exposed), "exposed_touched": touched,
+            "exposed_rate": _rate(touched, len(exposed))}
+
+
+def _render_human_touch(h: dict) -> str:
+    base = (f"{h['touched_within_7d']} of {h['landed']} landed rounds had a line they added "
+            f"removed by a commit the loop did not land within {HUMAN_TOUCH_DAYS} d")
+    if "exposed" not in h:
+        return f"| 5 | undone by hand | {_pct(h['rate'])} | {base} |"
+    return (f"| 5 | undone by hand | {_pct(h.get('exposed_rate'))} | "
+            f"{h['exposed_touched']} of {h['exposed']} landings with a full "
+            f"{HUMAN_TOUCH_DAYS} d of exposure (the headline; unmeasured with none); "
+            f"in the window: {base} |")
+
+
+def _derived_refused(rows: list[dict]) -> dict[str, Any]:
+    """Row 19: owed-check's derived-name refusals. The row counted derived NAMES on
+    the board, and the same regex keeps those filings off the board, so it read 1
+    of 143. The refusals are counted where they happen (`withheld.derived` on the
+    `owed_check` row, since 2026-12-24); None — unmeasured — when no row in the
+    window carries the key."""
+    carried = [e for e in rows if isinstance((e.get("result") or {}).get("withheld"), dict)]
+    if not carried:
+        return {"derived_refused": None}
+    return {"derived_refused": sum(int((e["result"]["withheld"]).get("derived") or 0)
+                                   for e in carried)}
+
+
+def _fitness_floor_note(benches: list[dict]) -> str:
+    """Row 22's tail: which floors are stale, so "none moved" is not read as a
+    measured nothing when the floor under it is missing or from another model."""
+    stale = [b["bench"] for b in benches if b.get("floor_stale")]
+    if not stale:
+        return ""
+    return (f"; floors stale or missing on {len(stale)} ({', '.join(stale)}), their moves "
+            f"are not judged — `fitness floors`")
+
+
+# ── row 14: what the idle minutes were waiting on ───────────────────────────
+
+#: A decline row is in force this long after it was written: `autocode._log_decline`
+#: writes one on a change of reason and again every 30 minutes while it stands.
+DECLINE_IN_FORCE_S = 1800 + 120
+DECLINE_EVENT = "autocode_decline"
+
+
+def decline_class(why: str) -> str:
+    """The idle class one decline reason belongs to."""
+    w = str(why or "").lower()
+    if w.startswith("nothing ready"):
+        return "nothing_ready"
+    if "not yet claimed" in w or "still in flight" in w:
+        return "unclaimed"
+    if "landing" in w or "flush" in w or "lock" in w:
+        return "landing"
+    if "halted" in w or "broken" in w or "rollback" in w or "automod.enabled" in w:
+        return "halted"
+    if "sweep" in w:
+        return "sweep"
+    return "declined_other"
+
+
+def ledger_decline(why: str) -> None:
+    """One `autocode_decline` ledger row; fail-open (a lost row costs row 14 a
+    minute of attribution, never a tick)."""
+    try:
+        from scripts.automod import state as S
+        S.append_event({"event": DECLINE_EVENT, "why": str(why)[:200],
+                        "class": decline_class(why)})
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _operator_holds(since: float, now: float) -> list[tuple[float, float]] | None:
+    """Operator pause spans from `workers.db`'s `pause_journal`, read-only; None —
+    unmeasured — when the store cannot be read."""
+    import sqlite3
+    try:
+        from app import paths as P
+        db = Path(P.WORKERS_DB)
+        if not db.exists():
+            return None
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = conn.execute("SELECT id, value, at, hold_id FROM pause_journal "
+                                "ORDER BY id").fetchall()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        return None
+    def stamp(raw) -> float | None:
+        try:
+            return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    lifts = {r[3]: stamp(r[2]) for r in rows if r[1] == "0" and r[3] is not None}
+    out = []
+    for rid, value, at, _hold in rows:
+        if value != "1":
+            continue
+        a, b = stamp(at), lifts.get(rid) or now
+        if a is not None and b > since and a < now:
+            out.append((max(a, since), min(b, now)))
+    return out
+
+
+def _turn_gaps(ev: list[dict], since: float, now: float) -> list[tuple[float, float]]:
+    """The idle gaps of a minute or more between implement turns — the same spans
+    `_duty_cycle` classifies."""
+    spans: list[tuple[float, float]] = []
+    open_at: dict[int, float] = {}
+    for e in ev:
+        if e.get("event") != "backlog_implement":
+            continue
+        iid = int(e.get("item_id") or 0)
+        ph = str(e.get("phase") or "")
+        if ph == "started":
+            open_at[iid] = _ts(e)
+        elif ph in ("finished", "infra_failed", "skipped") and iid in open_at:
+            spans.append((open_at.pop(iid), _ts(e)))
+    spans.extend((t, now) for t in open_at.values())
+    spans = sorted((max(a, since), min(b, now)) for a, b in spans if b > since and a < now)
+    merged: list[list[float]] = []
+    for a, b in spans:
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return [(merged[i][1], merged[i + 1][0]) for i in range(len(merged) - 1)
+            if merged[i + 1][0] - merged[i][1] >= 60]
+
+
+def _idle_causes(ev: list[dict], since: float, now: float, duty: dict, *,
+                 holds: list[tuple[float, float]] | None) -> dict[str, Any]:
+    """Row 14's idle minutes by what they were waiting on (landing review, finding
+    5): an operator hold, then the decline reason in force, else unattributed.
+
+    `promotion_gap` is a label — a gap with a `promoted` or `restart_flushed` row
+    near it — and on 2026-12-21 it put a 300-minute operator hold for a bench under
+    that label because a flush landed 79 s into it; 3,357 of 4,977 idle minutes in
+    the fortnight were "no confirmed item". The classes here come from the
+    backend's own decline reason (`autocode_decline` rows) and the pool's pause
+    journal. Rows before 2026-12-24 carry no decline row, so `measured` says
+    whether this reading has any evidence at all."""
+    declines = sorted((_ts(e), str(e.get("class") or decline_class(e.get("why"))))
+                      for e in ev if e.get("event") == DECLINE_EVENT)
+    causes: dict[str, float] = {}
+    for a, b in _turn_gaps(ev, since, now):
+        cuts = {a, b} | {t for t, _ in declines if a < t < b}
+        for h0, h1 in holds or []:
+            cuts |= {t for t in (h0, h1) if a < t < b}
+        edges = sorted(cuts)
+        for x, y in zip(edges, edges[1:]):
+            mid = (x + y) / 2
+            if any(h0 <= mid <= h1 for h0, h1 in holds or []):
+                cls = "operator_hold"
+            else:
+                prior = [c for t, c in declines if t <= mid and mid - t <= DECLINE_IN_FORCE_S]
+                cls = prior[-1] if prior else "unattributed"
+            causes[cls] = causes.get(cls, 0.0) + (y - x)
+    return {"idle_causes": {k: round(v / 60, 1) for k, v in sorted(causes.items())},
+            "idle_causes_measured": bool(declines) or holds is not None,
+            "operator_holds": "unmeasured" if holds is None else len(holds)}
+
+
+def _render_idle_causes(d: dict) -> str:
+    causes = d.get("idle_causes")
+    if not isinstance(causes, dict):
+        return ""
+    if not d.get("idle_causes_measured"):
+        return "; idle causes unmeasured (no decline row or pause journal in reach)"
+    shown = ", ".join(f"{k.replace('_', ' ')} {v:g} min" for k, v in causes.items()) or "none"
+    return f"; idle by cause: {shown}"
 
 
 if __name__ == "__main__":

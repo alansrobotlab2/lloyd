@@ -125,7 +125,8 @@ async def enqueue_if_due(queue: WorkQueue, src_cfg: dict, *,
             return
     new_id = await asyncio.to_thread(
         queue.enqueue, source=NAME, kind="fitness",
-        payload={"command": f"python -m {MODULE} run --once --pool-job", **intake_flags(src_cfg)},
+        payload={"command": f"python -m {MODULE} run --once --pool-job", **intake_flags(src_cfg),
+                 **reserve_flags(src_cfg)},
         priority=int(src_cfg.get("priority", DEFAULT_PRIORITY)),
         dedup_key=DEDUP_KEY)
     if new_id is not None:
@@ -177,9 +178,12 @@ def _cap_seconds() -> int:
 async def execute(item: QueueItem) -> dict[str, Any]:
     timeout, budget = timers(_cap_seconds())
     argv = build_argv(budget)
+    reserve = reserved_drain_seconds(item.payload or {})
+    if reserve:
+        argv += ["--quiet-wait", str(reserve)]
     command = " ".join(["python", *argv[1:]])
     try:
-        code, output = await _run_cli(argv, timeout)
+        code, output = await _run_reserved(argv, timeout, reserve)
     except asyncio.TimeoutError:
         return _failed(f"fitness run not finished: exceeded {timeout} s and was "
                        f"killed (rows already appended stand)", command=command)
@@ -235,3 +239,48 @@ def _file_items(file_lowest: bool) -> dict[str, Any]:
         logger.warning("fitness intake failed (%s: %s)", type(exc).__name__, exc)
         return {"decision": "error", "why": f"{type(exc).__name__}: {exc}"[:200]}
 
+
+
+
+# ── the engine reservation (2026-12-24) ──────────────────────────────────────
+#
+# At the foot so no line above moves. `--pool-job` waits before each engine bench
+# for a pool holding nothing but this job, and it rarely got one: 23 of 29 nights
+# skipped `tool_choice`, `stale_fact` and `memory_history`. With
+# `workers.sources.fitness.reserve_engine` on (ships on), the run reserves the
+# engine for itself (`workers.pool.reserve_engine`): no other source claims while it
+# runs, in-flight jobs drain on their own for up to `reserve_drain_seconds`, and the
+# reservation is released on every exit path and bounded by the run's own timeout.
+# `reserve_engine: false` is the undo — the run goes back to waiting its turn.
+
+DEFAULT_RESERVE_DRAIN_SECONDS = 1500
+
+
+def reserve_flags(src_cfg: dict) -> dict[str, Any]:
+    """The payload keys `execute` reads; `{}` when the switch is off."""
+    if not bool((src_cfg or {}).get("reserve_engine", False)):
+        return {}
+    return {"reserve_engine": True,
+            "reserve_drain_seconds": int((src_cfg or {}).get(
+                "reserve_drain_seconds", DEFAULT_RESERVE_DRAIN_SECONDS))}
+
+
+def reserved_drain_seconds(payload: dict) -> int:
+    """How long the first engine bench may wait for in-flight jobs to drain, or 0
+    when this run reserves nothing."""
+    if not payload.get("reserve_engine"):
+        return 0
+    return max(1, int(payload.get("reserve_drain_seconds") or DEFAULT_RESERVE_DRAIN_SECONDS))
+
+
+async def _run_reserved(argv: list[str], timeout: float, reserve: int) -> tuple[int, str]:
+    """`_run_cli` under the engine reservation when `reserve`, released however the
+    run ends — a timeout, a cancellation, a crash of the child."""
+    if not reserve:
+        return await _run_cli(argv, timeout)
+    from workers import pool as P
+    P.reserve_engine(NAME, timeout + POOL_MARGIN_SECONDS)
+    try:
+        return await _run_cli(argv, timeout)
+    finally:
+        P.release_engine(NAME)
