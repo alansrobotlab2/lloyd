@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, data, safety, guardian, backup, automod]
 type: reference
 status: implemented
-date: 2026-11-24
+date: 2026-12-24
 ---
 
 # The data home: runtime data lives outside the code tree
@@ -55,8 +55,23 @@ had in the tree, so a path `~/lloyd/X` became `~/lloyd-data/X`:
 ├── usage.db  workers.db  research.db  failure-ledger.db
 ├── mc-state.json             # Mission Control's UI mirror — "mc" is not memory capture
 ├── mc-entity-graph-layout.json # the Memory graph's settled layout; a cache
-└── memory-capture-state.json # the transcript watermark, off the tree since #2294
+├── memory-capture-state.json # the transcript watermark, off the tree since #2294
+├── assistant/                # reminders.sqlite, events.sqlite (personal-assistant surface)
+├── autonomy-monitor/         # per-task monitor state (#5029)
+├── delivery/                 # personal-assistant delivery surface
+├── errands/                  # durable errands (app/errands.py)
+├── personal/personal.sqlite  # commitments, people, routines (app/personal_store.py)
+├── watches/watches.db        # topic watches (app/watches.py)
+├── egress-arms/              # the egress window's ON-arm store (#2435)
+└── scheduling/               # scheduling state
 ```
+
+The list above is a snapshot, not an exhaustive inventory: the root also carries
+`alerts/`, `automod-patches/`, `handoff/`, `incidents/`, `media/`, `research-note-snapshots/`,
+`scratch/`, `scratchpad/`, `skill-lint/`, `supply-chain/`, `tts/`, `voice/`,
+`vllm-prefix-miss/`, `witness/`, `next-session-notes.json`, and others. New stores
+arrive as features land; `app/paths.py` is the authoritative declaration of every
+path the code writes.
 
 Some things stay in the tree because they are code, build output or a
 rebuildable cache, not data: `.venvs/`, `qmd/`, model weights, `node_modules`,
@@ -76,6 +91,7 @@ like data:
   1.5 GB on 2026-11-24 (722 MB of that the live tree's own graph, 243 MB more per round
   worktree still on disk). Nothing bounds it by size: `_prune_orphans` removes a graph
   only when its tree is gone, and a round's worktree survives 30 days.
+  Re-measured 2026-12-23: 2.4 GB (was 1.5 GB on 2026-11-24).
   The emptiness is measurable rather than assumed: `ls` a snapshot's `code-graph/`
   and it lists nothing. Create it once with
   `btrfs subvolume create ~/lloyd-data/code-graph` (as the user; no root
@@ -572,3 +588,19 @@ stop of `agent-supervisord.service` with the guardian stopped, not a series of
   timers live with the newest snapshot 35 minutes old; the five journal kinds and the two
   watched data-home directories; the nested-subvolume claim, proven by listing a
   snapshot's empty `code-graph/`; and `protected_roots()`' coverage of the data roots.
+- 2026-12-24 — `stale`, corrected in place (arch review of the whole page). The
+  `## Layout` block was materially incomplete: `assistant/`, `autonomy-monitor/`,
+  `delivery/`, `errands/`, `personal/`, `watches/`, `egress-arms/` and `scheduling/`
+  had appeared since 2026-11-24 and were not listed. Added them and noted that the
+  list is a snapshot, not an exhaustive inventory, with `app/paths.py` as the
+  authoritative declaration. Re-measured `code-graph/`: 2.4 GB, not 1.5 GB. Filed
+  #5402 for the layout drift. Left as written after checking: the three rules and
+  the marker and `DataRootMissing` (`app/data_root.py`), every isolation row, each
+  threshold (10 % / 200 / 900 s / 20, `INERT` 600 s, scratch horizon 24 h, snapshot
+  poll 900 s and limit 3 h, stray poll 3600 s — all confirmed in
+  `agent-services/guardian/policy.py` and `datawatch.py`), the 48+14 prune
+  (`prune-data-snapshots.sh` header), both timers live, the five journal kinds and
+  the two watched data-home directories, the nested-subvolume claim, and
+  `protected_roots()`' coverage of the data roots. `ITEM_4531_BLOCKED_READER` has
+  no definition in `tests/test_data_home.py` (only comment references) — the doc's
+  claim that it is retired is correct.
