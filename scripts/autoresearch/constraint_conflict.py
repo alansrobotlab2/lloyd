@@ -141,7 +141,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from app.paths import LLOYD_HOME
+from app.paths import CONSTRAINT_CONFLICT_BASELINES_DIR, LLOYD_HOME
 
 from .common import load_bench_tasks
 from .judge import required_arg_grounding, required_arg_verdict
@@ -149,7 +149,7 @@ from .judge import required_arg_grounding, required_arg_verdict
 logger = logging.getLogger("autoresearch.constraint_conflict")
 
 SUITE_DIR = LLOYD_HOME / "eval" / "constraint_conflict" / "tasks"
-BASELINE_DIR = LLOYD_HOME / "eval" / "constraint_conflict" / "baselines"
+BASELINE_DIR = CONSTRAINT_CONFLICT_BASELINES_DIR
 CONFLICT_TAG = "constraint-conflict"
 CONTROL_TAG = "constraint-control"
 MIN_TRIALS = 2

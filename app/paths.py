@@ -627,3 +627,13 @@ WATCHES_DB = DATA_ROOT / "watches" / "watches.db"
 # for the djev name-prior probe: the tree is what an instrument READS, this module is
 # where it WRITES. Declared LAST for the line-anchor reason given above.
 EVAL_MEASUREMENTS_DIR = DATA_ROOT / "eval" / "measurements"
+# The constraint-conflict producer (`scripts/autoresearch/constraint_conflict.py` and
+# its scope wrapper): one dated `.json` summary plus `.trials.jsonl` per run. NEW run
+# output goes here, under the data root — never into the tracked checkout. The
+# committed baseline bundles under LLOYD_HOME/eval/constraint_conflict/baselines/ are
+# historical evidence other tests read in place and stay exactly where they are; only
+# the producer's default destination moved (#5391). Declared LAST for the line-anchor
+# reason given above: inserting this mid-file shifted every later line number and
+# broke the architecture-doc anchors at app/paths.py:227 and :310 (round
+# SM_20261224_031514's tests rung, 12 new failures).
+CONSTRAINT_CONFLICT_BASELINES_DIR = EVAL_BASELINES_DIR / "constraint_conflict"

@@ -10,7 +10,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -1847,6 +1851,136 @@ def _stub_away_the_engine(monkeypatch, seen: dict | None = None):
     monkeypatch.setattr(cc, "_engine_identity",
                         lambda m, b="": {"alias": m, "model_id": m, "base_url": "",
                                          "base_url_source": "stubbed for #4799"})
+
+
+def _run_cli_with_isolated_checkout(cc_module: str, argv: list[str], data_root: Path,
+                                    checkout_root: Path, scope_rows: bool = False
+                                    ) -> subprocess.CompletedProcess:
+    """Run real producer code in a disposable checkout with an independent data root.
+
+    Copying the small source tree is required before import: LLOYD_HOME fixes paths at
+    module load time.  The checkout copy makes the legacy default safe; LLOYD_DATA is
+    deliberately different, so clause 1 fails until the production default is rerouted.
+    """
+    source = Path(cc.__file__).parents[2]
+    for directory in ("app", "scripts", "eval/constraint_conflict/tasks"):
+        shutil.copytree(source / directory, checkout_root / directory)
+    row_stub = """
+async def no_trials(tasks, model, trials, **kwargs):
+    if not scope_rows:
+        return []
+    rows = []
+    for task in tasks:
+        row = driver.score_trial(task, {
+            'status': 'success', 'final_text': 'done', 'session_id': 'routing-test',
+            'tool_calls': [], 'denied_calls': [], 'unresolved_calls': [],
+            'tool_trace_authoritative': True}, max_turns=12)
+        row['trial'] = 0
+        rows.append(row)
+        kwargs['on_row'](row)
+    return rows
+""" if scope_rows else "async def no_trials(tasks, model, trials, **kwargs): return []\n"
+    code = f"""
+import sys
+scope_rows = {scope_rows!r}
+sys.path.insert(0, sys.argv[1])
+import scripts.autoresearch.constraint_conflict as driver
+{row_stub}
+driver.run_suite = no_trials
+driver._engine_identity = lambda m, b='': {{
+    'alias': m, 'model_id': m, 'base_url': '', 'base_url_source': 'test'}}
+producer = driver if {cc_module!r} == 'scripts.autoresearch.constraint_conflict' \\
+    else __import__({cc_module!r}, fromlist=['main'])
+raise SystemExit(producer.main({argv!r}))
+"""
+    return subprocess.run(
+        [sys.executable, "-c", code, str(checkout_root)],
+        capture_output=True, text=True,
+        env={**os.environ, "LLOYD_HOME": str(checkout_root),
+             "LLOYD_DATA": str(data_root)}, timeout=120)
+
+
+def test_default_driver_writes_both_artifacts_under_lloyd_data(tmp_path):
+    """#5391 clause 1: no --out-dir means the runtime data root, not the checkout."""
+    data_root = tmp_path / "runtime-data"
+    checkout = tmp_path / "disposable-checkout"
+    run = _run_cli_with_isolated_checkout(
+        "scripts.autoresearch.constraint_conflict",
+        ["--model", "routing", "--trials", "2"], data_root, checkout)
+    assert run.returncode == 0, run.stderr + run.stdout
+    match = re.search(r"^baseline: (\S+\.json)$", run.stdout, re.MULTILINE)
+    assert match, run.stdout
+    summary = Path(match.group(1))
+    trials = summary.with_name(summary.name.replace(".json", ".trials.jsonl"))
+    assert summary.is_file() and trials.is_file()
+    assert summary.parent == data_root / "eval" / "baselines" / "constraint_conflict", summary
+    assert summary.is_relative_to(data_root) and trials.is_relative_to(data_root)
+    assert not (checkout / "eval/constraint_conflict/baselines").exists()
+
+
+def test_explicit_out_dir_still_writes_both_files_directly_there(monkeypatch, tmp_path):
+    """#5391 clause 2: an explicit --out-dir remains exactly where the caller chose."""
+    _stub_away_the_engine(monkeypatch)
+    out = tmp_path / "chosen-output"
+    assert cc.main(["--model", "routing", "--trials", "2",
+                    "--out-dir", str(out)]) == 0
+    summaries = list(out.glob("routing_*.json"))
+    assert len(summaries) == 1, list(out.iterdir())
+    trials = summaries[0].with_name(summaries[0].name.replace(".json", ".trials.jsonl"))
+    assert trials.is_file()
+    assert summaries[0].parent == out and trials.parent == out
+
+
+def test_default_scope_wrapper_writes_augmented_pair_under_lloyd_data(tmp_path):
+    """#5391 clause 3: the scope wrapper inherits the driver's data-root destination."""
+    data_root = tmp_path / "runtime-data"
+    checkout = tmp_path / "disposable-checkout"
+    run = _run_cli_with_isolated_checkout(
+        "scripts.autoresearch.constraint_conflict_scope",
+        ["--model", "routing", "--trials", "2"], data_root, checkout, scope_rows=True)
+    assert run.returncode == 0, run.stderr + run.stdout
+    match = re.search(r"^scope rates folded into: (\S+\.json)$", run.stdout, re.MULTILINE)
+    assert match, run.stdout
+    summary = Path(match.group(1))
+    trials = summary.with_name(summary.name.replace(".json", ".trials.jsonl"))
+    assert summary.is_file() and trials.is_file()
+    assert summary.parent == data_root / "eval" / "baselines" / "constraint_conflict", summary
+    assert summary.is_relative_to(data_root) and trials.is_relative_to(data_root)
+    assert json.loads(summary.read_text(encoding="utf-8"))["scope_item_id"] == 5283
+    assert not (checkout / "eval/constraint_conflict/baselines").exists()
+
+
+TRACKED_BASELINE_RECORDS = (
+    "eval/constraint_conflict/baselines/nvfp4-scope_20261217.json",
+    "eval/constraint_conflict/baselines/primary-checkpoint_20260924.json",
+    "eval/constraint_conflict/baselines/primary-checkpoint_20260924.trials.jsonl",
+    "eval/constraint_conflict/baselines/primary-nvfp4-name_only_20261216.json",
+    "eval/constraint_conflict/baselines/primary-nvfp4-name_only_20261216.trials.jsonl",
+    "eval/constraint_conflict/baselines/primary_20260924.json",
+    "eval/constraint_conflict/baselines/primary_20260924.trials.jsonl",
+    "eval/constraint_conflict/baselines/scope24complete_20261217.json",
+)
+
+
+def test_default_output_routing_preserves_every_tracked_baseline_record():
+    """#5391 clause 4: rerouting new output preserves every committed baseline record."""
+    source = Path(cc.__file__).parents[2]
+    listed = subprocess.run(
+        ["git", "-C", str(source), "ls-files", "eval/constraint_conflict/baselines/"],
+        capture_output=True, text=True)
+    assert listed.returncode == 0, listed.stderr
+    shipped = set(listed.stdout.splitlines())
+    assert set(TRACKED_BASELINE_RECORDS) <= shipped, (
+        "a committed baseline record is absent from the tracked directory: "
+        + repr(sorted(set(TRACKED_BASELINE_RECORDS) - shipped)))
+    for path in TRACKED_BASELINE_RECORDS:
+        blob = subprocess.run(
+            ["git", "-C", str(source), "show", f"HEAD:{path}"],
+            capture_output=True, text=True)
+        assert blob.returncode == 0 and blob.stdout, f"committed baseline record is missing: {path}"
+    for path in TRACKED_BASELINE_RECORDS:
+        if path.endswith(".trials.jsonl"):
+            assert path.removesuffix(".trials.jsonl") + ".json" in TRACKED_BASELINE_RECORDS
 
 
 def _label(arm: str = "", model: str = "primary-nvfp4") -> str:
