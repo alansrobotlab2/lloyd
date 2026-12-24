@@ -1320,6 +1320,96 @@ def test_the_retired_section_says_git_history_is_the_only_copy_left():
         "has been edited; a correction may not rewrite the record of the error")
 
 
+#: The four folded docs whose printed recovery command returns a shorter draft.
+#: Values are draft/final line counts, measured with the two git commands in the
+#: test below rather than copied from a report.
+FOLDED_RECOVERY_LENGTHS = {
+    "groundskeeper": (130, 337),
+    "morning-briefing": (98, 288),
+    "nightly-reflection": (92, 248),
+    "nightly-skills-management": (115, 348),
+}
+
+
+def _fold_paragraph(text: str) -> str:
+    """The fold paragraph, delimited by the paragraph break after its last line."""
+    section = _retired_section(text)
+    start = section.index("Six docs retired on 2026-09-11")
+    end = section.find("\n\n", start)
+    assert end >= 0, "the Retired fold paragraph has no closing paragraph break"
+    return section[start:end]
+
+
+def _check_fold_disclosure(text: str) -> None:
+    """Require the page to distinguish the draft returned from the final text."""
+    paragraph = _fold_paragraph(text)
+    normalized = " ".join(paragraph.split())
+    assert "returns the pre-consolidation draft, not the final consolidated text" in normalized, (
+        "the fold paragraph no longer says that the printed recovery command returns "
+        "the pre-consolidation draft rather than the final consolidated text")
+    pairs = {
+        slug: (int(draft), int(final))
+        for slug, draft, final in re.findall(
+            r"`([a-z0-9-]+)`\s+(\d+)/(\d+)", paragraph)
+    }
+    assert pairs == FOLDED_RECOVERY_LENGTHS, (
+        f"the fold paragraph's draft/final pairs are {pairs}, not the four measured "
+        f"pairs {FOLDED_RECOVERY_LENGTHS}")
+
+
+def _git_line_count(revision: str, path: str) -> int:
+    """Return the same line count as ``git show ... | wc -l``.
+
+    Some historical blobs have no trailing newline; ``splitlines()`` would count
+    that final fragment as another line, unlike the measurement named by #5226.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        ["git", "show", f"{revision}:{path}"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"cannot measure {revision}:{path}: {result.stderr.strip()}")
+    return result.stdout.count("\n")
+
+
+def test_the_folded_recovery_disclosure_matches_the_measured_draft_and_final_lengths():
+    """#5226: a recovery command must not imply that it returns the final text.
+
+    The printed ``b94be171^`` command resolves for all four folded slugs, but its
+    output is the pre-consolidation draft. The final consolidated copies are longer;
+    this node measures both revisions and requires the page's draft/final pairs to
+    agree with them. Removing the disclosure restores the old full-recovery claim
+    and must make the page check fail.
+    """
+    text = INDEX.read_text(encoding="utf-8")
+    _check_fold_disclosure(text)
+
+    for slug, (draft_lines, final_lines) in FOLDED_RECOVERY_LENGTHS.items():
+        draft_count = _git_line_count("b94be171^", f"architecture/{slug}.md")
+        final_count = _git_line_count("412a8012", f"architecture/.archive/{slug}.md")
+        assert (draft_count, final_count) == (draft_lines, final_lines), (
+            f"{slug} measured {draft_count}/{final_count} lines, but the page and "
+            f"this rail name {draft_lines}/{final_lines}; re-measure both revisions "
+            "before changing either side")
+        assert draft_count < final_count, (
+            f"{slug} no longer demonstrates the draft/final fidelity gap")
+
+    # Negative control: remove only the new disclosure, leaving the old sentence
+    # that presented the command as recovering the retired text. The page check
+    # must reject that shape rather than passing on path reachability alone.
+    disclosure_start = text.index("For the four folded docs below")
+    disclosure_end = text.index("\n\n", disclosure_start)
+    reverted = text[:disclosure_start] + text[disclosure_end:]
+    assert "The command above recovers five of those six" in _fold_paragraph(reverted)
+    with pytest.raises(AssertionError):
+        _check_fold_disclosure(reverted)
+
+
 # --------------------------------------------------------------------------- #
 # The same rule one scope wider: the vault-protection layer set.  (#4441)
 # --------------------------------------------------------------------------- #

@@ -123,7 +123,14 @@ keeping: nothing in any of them was wrong, it was in the wrong place.
 The command above recovers five of those six, but not `engines` — `b94be171`
 *created* that doc, so its text sits one step further along, at a commit
 [[arch-review]] names and this page's rule about where retired copies live forbids
-it from naming.
+it from naming. For the four folded docs below — `groundskeeper`,
+`morning-briefing`, `nightly-reflection` and `nightly-skills-management` — the
+printed `git show b94be171^:architecture/<slug>.md` command returns the
+pre-consolidation draft, not the final consolidated text. The measured draft/final
+line counts are `groundskeeper`
+130/337, `morning-briefing` 98/288, `nightly-reflection` 92/248 and
+`nightly-skills-management` 115/348; [[arch-review]] names the other recovery
+command for the final copies.
 
 `gpu-power-limit-persist` went into [[vllm]] §2 — the power clamp only ever
 mattered because of what runs on that card, and keeping the two apart meant
