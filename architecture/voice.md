@@ -2445,7 +2445,7 @@ moved it to `voice/wake.py`), and the Resemblyzer speaker identifier, ported to
 heuristic. Silero VAD did not survive that move — the segmenter was
 energy-based from then until 2026-09-17, which is what the rework undid. The
 retired design also left stale references: `agent-services/docs/services.md`
-still lists the old `:8092` and `:8094` services and their `voice_mode.py` /
+still lists the old port 8092 and port 8094 services and their `voice_mode.py` /
 `voice_services.py` scripts, and `agent-services/docs/voice-mode-integration.md`
 describes the OpenClaw bridge. The current voice pipeline is the LiveKit worker
 described above; both documents are history, not operating reference.
