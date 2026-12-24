@@ -46,6 +46,8 @@ from app.harness import loop as loop_mod
 from app.harness.options import RunOptions
 from app.routers._messages_thinking import _build_thinking_entry
 from app.thinking_fidelity import (
+    StoreScan,
+    accumulate_file,
     flag_fabricated_reasoning,
     matched_marker,
     scan_messages,
@@ -854,6 +856,14 @@ def test_the_live_store_scores_the_known_fabrications_with_no_false_positive():
     marker_blocks = 0
     false_positives: list[str] = []
     mismatches: list[str] = []
+    # The report below is folded from the same `FileScan`s this walk already
+    # computed, through the module's one arithmetic (`accumulate_file`), instead
+    # of a second `scan_store` walk. That second walk re-read the whole store,
+    # ~27,000 gzipped archives included, to check one line's shape: ~185 s
+    # (projected from a 500-file sample, 2026-12-24) of the node's 302 s on the
+    # 2026-12-23 gate junit, and growing with the archive. The archive route
+    # has its own fixture-backed nodes above (`scan_store(store)` over tmp stores).
+    folded = StoreScan(root=_LIVE_SESSIONS)
     for path, msgs in _live_files(_LIVE_SESSIONS):
         user_text = " ".join(
             m.get("content") if isinstance(m.get("content"), str) else
@@ -883,6 +893,7 @@ def test_the_live_store_scores_the_known_fabrications_with_no_false_positive():
                 false_positives.append(f"{path.name}: {block[:120]!r}")
 
         one = scan_messages(path, msgs)
+        accumulate_file(folded, one)
         if (one.blocks, one.flagged, one.exempt) != (blocks, refs - exempt, exempt):
             mismatches.append(
                 f"{path.name}: scan_messages counted "
@@ -907,7 +918,7 @@ def test_the_live_store_scores_the_known_fabrications_with_no_false_positive():
         (f"the clause's known corpus is 90 fabricated blocks; this store yields "
          f"{marker_blocks} — the check has stopped catching what it was written for")
 
-    report = scan_store(_LIVE_SESSIONS).report()
+    report = folded.report()
     assert re.search(r"flagged \d+ of \d+ reasoning blocks scanned", report), report
 
 

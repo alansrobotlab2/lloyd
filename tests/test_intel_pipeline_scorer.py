@@ -5667,11 +5667,17 @@ def _utc_today() -> str:
 def _run_main(entry, argv) -> int:
     """Run `main()` under a stubbed argv and return its SystemExit code, 0 if it returns."""
     import sys as _sys
+    # Restored on the way out: `sys.argv` is process state, and an xdist worker runs other
+    # files after this one — argparse takes `prog` from `argv[0]`, so a leaked argv moved
+    # another file's `--help` wrapping (test_observation_compression_eval.py).
+    saved = _sys.argv
     _sys.argv = list(argv)
     try:
         entry.main()
     except SystemExit as exc:
         return int(getattr(exc, "code", 0) or 0)
+    finally:
+        _sys.argv = saved
     return 0
 
 

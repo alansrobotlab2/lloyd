@@ -1173,6 +1173,84 @@ refuses on a citation it cannot map (only the suite can say whether the rail sti
 it), and passes as `unevaluated` when it cannot run. `"advisory"` records only; undo is
 `"off"`. It sits in `static`, not `tests`, so the `tests` rung still grades every rail.
 
+## 2026-12-24: the slow nodes and the parallel-only failures, second pass
+
+The 2026-12-23 review of the tests rung (findings 3, 5 and 6) measured a green
+parallel run at ~18 min of wall, 114 nodes of 10 s or more at 49 % of all
+worker-seconds, and 111 of 112 full runs carrying at least one parallel-only
+failure — each one a serial re-run of its whole file under the gate's test lock.
+No full-run junit report survived for this pass (the gate deletes it with the
+round), so the figures below are per file or per node, measured on this box at load
+26-50 with eight other agents running, and marked as such. One full `-n 8 --dist
+loadfile` pass of the finished branch was taken at load ~12 and is only partly usable:
+`/tmp` ran out of inodes 70 % of the way in (the scratch basetemps of nine concurrent
+agents), so 6,262 nodes errored at setup. Its 24,749 clean nodes are real readings
+and are quoted below as "the full pass".
+
+### Slow nodes: what was done to each
+
+| node | was | choice | what changed |
+|---|---|---|---|
+| `test_thinking_trace.py::test_the_live_store_scores_…` | 302 s (gate junit) | (b) duplicated work | its last assert ran `scan_store` over the whole store — 9,637 plain sessions plus 26,957 gzipped archives, ~185 s projected from a 500-file sample — to check the shape of one report line. The report is now folded from the `FileScan`s the node's own walk already made, through `accumulate_file`. 120 s alone at load 26; the remaining walk is regex over ~700 MB of plain sessions, bounded by the retention sweep rather than by history. Not sampled: the node's floors (20,000 blocks, 90 marker blocks) need the whole plain store, whose marker blocks are mostly pre-12-21 |
+| `test_landed_outcomes_human_input.py`, four live nodes | 93-103 s each (gate); 169 + 160 + 118 + 118 s alone at load 28 | (b) | two nodes called `human_input_block(now=NOW, days_requested=30)` and two ran `python -m scripts.automod.landed_outcomes --since 7d` (`--days 30` is the parser default, so one argv). Each read is now memoised lazily inside the test body (`_live_block`, `_live_cli`) — not a module-scoped fixture, which would run before the conftest's function-scoped isolation and hand the child a different environment. Four whole-store reads become two |
+| `test_architecture_coverage_doc_claims.py::test_the_gate_selection_drops_nothing_and_the_named_node_passes` | 210 s (gate); 654 s of the file's 1,347 s at load 45 | (b) | it re-ran its own file in a child pytest to learn that every other node PASSED, when the session running it had just produced those verdicts. `tests/conftest.py` now records each node's phase reports (`pytest_runtest_logreport`), moves a node marked `after_its_file` behind the rest of its module (`pytest_collection_modifyitems`; the marker is registered in `pytest_configure`, not `pytest.ini`), and hands it `session_node_verdicts`. In a run that collected every gated node the node grades those; a node-id, `-k` or `--deselect` run still has the child. Same assertions: one PASSED per other node, no skip, no xfail, the named node by name. File 1,347 s → 365 s across two runs whose unchanged nodes ran 2.07× faster in the second (so ≈ 650 → 365 like for like). `tests/test_automod_ar_session_verdicts.py` pins the order, the verdict words and the partial-run absence |
+| `test_vllm_doc_claims.py` (the longest file under `--dist loadfile`) | 487 s (gate); 984 s at load 45 | (b) | the four `test_no_rederive_extract_arm_…[…]` nodes each re-ran their arm on the live tape as a control leg, which is the run the arm's own node had just made in the same process. The leg now takes that node's verdict (`passed` → no skip; `skipped` → its message from `session_skip_reasons`, graded as before) and runs only when the arm did not run here, failed, or a tape override is set: 37 → 17 s per node at the same load. **A split (c) was built and withdrawn**: hosting the sixteen live-tape nodes in a sibling file brought the two halves to 160 s and 271 s, but eight of those nodes skip at runtime (their days have rotated out of the tape), and under new node ids the tests rung's predating differential would read them as newly forbidden holes in every round after the landing — `predating.skip_marks_at_base` finds a skip only in a `def` of the node's own file, and the skips are not on any published hole list under the new ids. A split needs that differential to follow a moved node first (gate-tests' code) |
+| `test_dashboard_yaml_loader.py`, two whole-board sweeps | 185 s and 55 s at load 40 | (d) | both parse every item file on the live board (5,353) under both loaders, the per-reader node three times over, and grow with the board. They read the live vault, so they carry `live_vault` and run in the existing nightly `live_vault` run (vault task `83-nightly-skills-management`, Pre-Flight: a throwaway checkout, `pytest -m live_vault`, FAILED lines reported). The loaders' code paths keep their synthetic nodes on the gate |
+
+**Estimated effect on the parallel run** (gate-speed, scaled from the 2026-12-23 junit
+by the per-node ratios above; not a measured full run): about 770 worker-seconds of
+6,996 (≈ 180 thinking-trace, 200 landed-outcomes, 210 the self-nesting node, 70 the
+rotation controls, 110 the loader sweeps), so the ideal at 8 workers moves from ~874 s
+to ~780 s. The full pass read the nodes this pass changed at: thinking-trace 112 s
+(gate 302), the two remaining landed-outcomes reads 104 + 93 s (four nodes at 93-103 s
+each before), the self-nesting node out of the top of its file. The longest files in it:
+`test_vllm_doc_claims.py` 413 s (from 487 on the gate junit), the architecture file 371 s —
+not the ≈ 163 s the gate junit's arithmetic predicted, because its four anchor-row nodes
+below now cost ~200 s there — and `test_eval_corpus_guard.py` 351 s. The wall-time floor
+under `loadfile` therefore moves by ~75 s, not more, until the split above can land and
+the anchor-row nodes are made cheaper. `test_eval_corpus_guard.py` — ten nodes of ~34 s,
+each one CLI run of `eval/run_eval.py` waiting on the live qmd daemon — is left alone
+here: the waiting is on a live service, the file is not in
+the vault, and moving it is the ruling the proposal table above already declined. Also
+left: four nodes in the architecture file that each recompute `unnamed_anchor_rows()`
+over the whole corpus (87 + 57 + 49 + 20 s at the second run's speed) — citation-resolution
+code, owned by the re-anchor work.
+
+**Per-test fixture cost** (budget item; the reviewer thought it not a lever): 3,000
+trivial tests run in 14.2 s with `tests/conftest.py` and 2.1 s without, at load 36 — about
+4 ms a test, ~120 worker-seconds of a ~7,000 s run. A profile of 2,000 shows no single
+fixture worth a change: the largest per-test bodies are the six scratch directories
+(0.13 ms each) and `_guardian_policy_module` (0.4 ms); `model_runner_originals`' 1.9 s is
+its one-time import. Agreed: not a lever.
+
+### Parallel-only failures: cause and fix
+
+Counts are the last 112 gate runs that recorded `parallel_only_failures`
+(`rounds/*/gate.json`, 2026-12-17..24). Each was reproduced in one process by running
+the leaking file first, or by a 48-way repeat under `-n 8`, before and after the fix.
+
+| node | runs | cause | fix |
+|---|---|---|---|
+| `test_observation_compression_eval.py::test_score_help_names_the_floor_stipulated_flag` | 92 | argparse wraps the synopsis to `COLUMNS` and indents by `len(prog)`, and prog is `basename(sys.argv[0])` — `-c` in an xdist worker, or whatever a previous file left there | pin `COLUMNS=80` and `sys.argv[0]` for the render; `test_intel_pipeline_scorer.py::_run_main` stops leaking `sys.argv` |
+| `test_dashboard_cold_render.py::test_the_warm_cycle_is_…` | 92 | every red since the 5-sample floor had warm floors of 2.019-2.040 s: the live aggregator's `/state` exceeding `_MCP_TIMEOUT_S`, and a failed fetch is not memoised, so each warm sample paid the timeout | `_agent_state` answered in-process for this node; the memo stays in the path and is pinned by its own two nodes |
+| `test_automod_survey_fixes.py::test_a_bare_refusal_before_the_merge_…` | 35 | `promote._LANDING_MERGED` left True by a file that drove the promoter (`test_land_train.py`, `test_landing_without_restart.py`) | autouse `_landing_not_merged_at_start` in `tests/conftest.py` |
+| `test_skills_search_metadata_gate.py::test_the_reason_appears_only_when_…` | 33 | the fixture patched `_iter_skills`, but the search reads `load_skills_cached()`, warm from any earlier live search on the worker | the fixture calls `reset_skill_cache()` before and after |
+| `test_guardian_sink_confinement.py::test_a_tick_on_a_tmp_repo_…` | 29 | the session scratch note is the incident state; when `test_guardian_voice_loss_escalation.py` had paged the same leaf, this page folded into that section's tail | the node sets the scratch note aside for its tick and puts it back |
+| `test_workers_router.py::test_the_wait_is_one_query_…` | 28 | two reads of the wall clock compared for equality | both reads pass one `now=` |
+| `test_tsc_runner.py::test_diagnostics_records_never_reach_the_task_rows` | 20 | `TR._records` is kept whole on purpose; another file's background task was a running row | asserts no new row, not `[]` |
+| `test_bash_resource_ceiling.py` planted-child nodes | 17, 5, 5 | between fork and exec the child's cmdline is empty; at load 49 that window outlasted the 3 s poll | the poll waits up to 30 s and leaves the moment the child is there |
+| `test_kv_gate.py`, six pool nodes | 14 each | a fixed 0.3 s (and 2 s) to claim a row; the one node that expects no run never failed | the nodes poll their own expectation for up to 20 s (inside `engine_pressure.STALE_AFTER_S`) |
+| `test_automod_marker_identity.py::test_an_unreadable_cmdline_accepts_…` | 12 | `_proc_start_epoch` is good to ~two 10 ms ticks; a child forked within a tick of the stamp read before it (9 of 48 repeats) | stamp 50 ms before the fork (0 of 96) |
+| `test_skill_verdicts.py`, two burst nodes | 7, 3 | `_days_ago` (second resolution) re-read by the assert | stamps read once |
+| `test_automod_review.py::test_a_commit_the_vault_holds_…` | 7 | about one commit in forty drew an all-digit 8-char prefix, which `_SHA_TOKEN_RX` never reads as a sha | the vault commit is made at fixed dates (`7c2b1485` every run) |
+
+Five of the twelve were process-state leaks between files on one worker, four were
+timing assumptions under load, two were the wall clock, and one was a live service.
+The rule this adds to "Parallel isolation is a requirement": a fixture that patches a
+loader must also empty the cache in front of it, and a node that reads a live process
+it does not own is measuring that process.
+
+
 ## See also
 
 [[automod]] for the rungs, the promoter and rollback · [[vault-protection]] for

@@ -893,6 +893,24 @@ def _isolate_automod_lock(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _landing_not_merged_at_start():
+    """Every test starts with `promote._LANDING_MERGED` False, its import-time value.
+
+    A process global: a successful `promote.promote` sets it at the fast-forward and only
+    `round.land`'s `finally` clears it, so a test that drives the promoter directly leaves
+    it True for whatever file the xdist worker runs next. `round._landing_raised` then reads
+    every pre-merge refusal as post-merge and records nothing — which is how
+    `test_automod_survey_fixes.py::test_a_bare_refusal_before_the_merge_is_recorded_and_changes_no_verdict`
+    failed in 35 of 112 parallel gate runs (2026-12-17..24; reproduced by running
+    `test_land_train.py` before it in one process). Touched only when the module is
+    already imported, so it costs nothing to a test that never loads the promoter.
+    """
+    promote = sys.modules.get("scripts.automod.promote")
+    if promote is not None:
+        promote._LANDING_MERGED = False
+
+
+@pytest.fixture(autouse=True)
 def _writes_enabled_in_tests(monkeypatch):
     """Fact writes are on unless a test says otherwise."""
     try:
@@ -1535,3 +1553,70 @@ def _guardian_vault_note_sink_to_scratch(guardian_sink_vault, monkeypatch):
     if module is None:
         return
     monkeypatch.setattr(module, "VAULT_ROOT", str(guardian_sink_vault))
+
+
+# ── In-session node verdicts, for a node that grades its own file (2026-12-24) ──────────
+#
+# `tests/test_architecture_coverage_doc_claims.py::test_the_gate_selection_drops_nothing_and_the_named_node_passes`
+# asserts that every other node of its file PASSED under the gate's mark expression. It
+# answered that by running the whole file again as a child pytest — 210 s of the file's
+# 373 s on the 2026-12-23 gate junit, paid again by every serial re-ask, base probe and
+# reconfirm — when the session running it had just produced those verdicts itself. So each
+# node's phase reports are recorded here as they are made, an `after_its_file` node is moved
+# behind the rest of its module, and `session_node_verdicts` hands it what this process saw.
+# A run that did not collect every node it needs still has the child run.
+
+_SESSION_NODE_REPORTS: dict[str, list[tuple[str, str, bool]]] = {}
+_SESSION_SKIP_REASONS: dict[str, str] = {}
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "after_its_file: run this node after every other node of its module, so it can read "
+        "their verdicts from `session_node_verdicts` (tests/conftest.py)")
+
+
+def pytest_collection_modifyitems(config, items):
+    """Move each `after_its_file` item behind the last item of its own module."""
+    for item in [it for it in items if it.get_closest_marker("after_its_file") is not None]:
+        items.remove(item)
+        last = max((i for i, it in enumerate(items)
+                    if getattr(it, "module", None) is getattr(item, "module", object())),
+                   default=None)
+        items.insert(len(items) if last is None else last + 1, item)
+
+
+def pytest_runtest_logreport(report):
+    """Record each phase report by node id as `(when, outcome, was_xfail)`."""
+    _SESSION_NODE_REPORTS.setdefault(report.nodeid, []).append(
+        (report.when, report.outcome, bool(getattr(report, "wasxfail", False))))
+    if report.skipped and isinstance(report.longrepr, tuple) and len(report.longrepr) == 3:
+        _SESSION_SKIP_REASONS[report.nodeid] = str(report.longrepr[2])
+
+
+def _node_verdict(phases: list[tuple[str, str, bool]]) -> str:
+    """One word for a node's phases: passed, failed, skipped, xfailed or incomplete."""
+    if any(xfail for _when, _outcome, xfail in phases):
+        return "xfailed"
+    outcomes = [outcome for _when, outcome, _xfail in phases]
+    if "failed" in outcomes:
+        return "failed"
+    if "skipped" in outcomes:
+        return "skipped"
+    if any(when == "call" and outcome == "passed" for when, outcome, _x in phases) \
+            and any(when == "teardown" for when, _o, _x in phases):
+        return "passed"
+    return "incomplete"
+
+
+@pytest.fixture
+def session_node_verdicts() -> dict[str, str]:
+    """`{nodeid: verdict}` for every node this process has finished so far."""
+    return {nid: _node_verdict(phases) for nid, phases in _SESSION_NODE_REPORTS.items()}
+
+
+@pytest.fixture
+def session_skip_reasons() -> dict[str, str]:
+    """`{nodeid: "Skipped: <reason>"}` for every node this process has seen skip."""
+    return dict(_SESSION_SKIP_REASONS)

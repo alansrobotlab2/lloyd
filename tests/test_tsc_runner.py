@@ -483,8 +483,16 @@ async def test_the_router_forwards_the_second_group_into_the_turn(
 
 
 async def test_diagnostics_records_never_reach_the_task_rows():
+    # Compared with the rows before the enqueue, not with `[]`: `TR._records` is a process
+    # global kept whole on purpose (see `list_recent`), so a background task another file
+    # on the same xdist worker started is still a row here — which made this node red in
+    # 20 of 112 parallel gate runs (2026-12-17..24) with nothing of its own in the list.
+    # "No new row" rather than "the same rows": one of those leftovers may finish meanwhile.
+    before = TR.list_active()
     await TR.enqueue_diagnostics(TR.DiagnosticsRecord(session_id=SID))
-    assert TR.list_active() == []
+    after = TR.list_active()
+    assert all(any(r is b for b in before) for r in after), after
+    assert all(not isinstance(r, TR.DiagnosticsRecord) for r in after)
     assert all(not isinstance(r, TR.DiagnosticsRecord) for r in TR.list_recent(50))
 
 

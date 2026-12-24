@@ -451,6 +451,38 @@ def test_a_source_uptake_never_whitelists_still_never_becomes_a_human_turn(tmp_p
     assert blk["injected_turns_by_source"] == {"autonomy": 1, "ambient": 1}
 
 
+#: The two live reads this file makes, each made ONCE per process and shared by the nodes
+#: that assert on it. Both read the whole transcript store (every `sessions/*.json[.gz]`)
+#: and the merged ledger, which took 93-118 s per call by 2026-12-24 and grows with the
+#: store; four nodes used to pay it four times for two distinct answers. Memoised lazily
+#: from inside the test body — not a module-scoped fixture, which would run before the
+#: conftest's function-scoped autouse isolation and hand the child a different environment.
+_LIVE_READS: dict[str, object] = {}
+
+
+def _live_block() -> dict:
+    """`human_input_block(now=NOW, days_requested=30)` over the live corpus, read once."""
+    if "block" not in _LIVE_READS:
+        _LIVE_READS["block"] = LO.human_input_block(now=NOW, days_requested=30)
+    return _LIVE_READS["block"]  # type: ignore[return-value]
+
+
+def _live_cli() -> subprocess.CompletedProcess:
+    """`python -m scripts.automod.landed_outcomes --since 7d --days 30`, run once.
+
+    `--days 30` is the parser's own default, so this is also the bare `--since 7d` the
+    store-depth node used to run separately; it is spelled out because the end-to-end node
+    exists to catch a CLI that stops passing `--days` through.
+    """
+    if "cli" not in _LIVE_READS:
+        repo = Path(LO.__file__).resolve().parents[2]
+        _LIVE_READS["cli"] = subprocess.run(
+            [sys.executable, "-m", "scripts.automod.landed_outcomes",
+             "--since", "7d", "--days", "30"],
+            cwd=repo, capture_output=True, text=True, timeout=600)
+    return _LIVE_READS["cli"]  # type: ignore[return-value]
+
+
 def test_the_live_corpus_reaches_further_back_than_the_week_it_prints():
     """The same window relation on the real store that the code prints.
 
@@ -461,7 +493,7 @@ def test_the_live_corpus_reaches_further_back_than_the_week_it_prints():
     the block prints the window it covered, and the covered span can never be wider
     than the requested window while there are turns to print.
     """
-    blk = LO.human_input_block(now=NOW, days_requested=30)
+    blk = _live_block()
     assert blk["human_turns"] >= 130, (
         f"the real corpus lost turns ({blk['human_turns']}); the block is reading a "
         "smaller store than the one it is meant to measure")
@@ -569,7 +601,7 @@ def test_the_live_escalation_lines_are_not_all_answered_zero():
     with an empty outcome vocabulary, either — an empty one means the code read a field
     the rows do not have.
     """
-    blk = LO.human_input_block(now=NOW, days_requested=30)
+    blk = _live_block()
     esc = blk["escalations"]
     for cls in ("review_escalated", "human_paths"):
         row = esc[cls]
@@ -794,10 +826,7 @@ def test_the_real_cli_prints_the_block_and_the_withheld_literal_end_to_end():
     check that survives a signature change, an argument-order swap or a CLI flag that
     stops passing `--days` through, none of which a direct call to the builder can see.
     """
-    repo = Path(LO.__file__).resolve().parents[2]
-    proc = subprocess.run([sys.executable, "-m", "scripts.automod.landed_outcomes",
-                           "--since", "7d", "--days", "30"],
-                          cwd=repo, capture_output=True, text=True, timeout=300)
+    proc = _live_cli()
     assert proc.returncode == 0, proc.stderr[-800:]
     out = proc.stdout
     assert "Human input" in out
@@ -953,10 +982,7 @@ def test_the_live_report_names_the_store_depth_on_the_run_join_line():
     crosses the CLI boundary, so the `run_join` label is proved on the real command and not
     only on the function that builds it.
     """
-    repo = Path(LO.__file__).resolve().parents[2]
-    proc = subprocess.run([sys.executable, "-m", "scripts.automod.landed_outcomes",
-                           "--since", "7d"],
-                          cwd=repo, capture_output=True, text=True, timeout=600)
+    proc = _live_cli()
     assert proc.returncode == 0, proc.stderr[-1200:]
     line = [ln for ln in proc.stdout.splitlines() if ln.startswith("run_join")]
     assert len(line) == 1, proc.stdout

@@ -334,7 +334,13 @@ def test_an_unreadable_cmdline_accepts_a_process_that_began_before_the_marker(en
     _plant("gate", pid=child.pid, started_at=time.time() + 300.0)
     assert S.gate_in_progress(RID) is not None, "began before the stamp: must read live"
 
-    stamp = time.time()
+    # The stamp is taken 50 ms before the fork, not at it. `_proc_start_epoch` is only good
+    # to about two clock ticks (field 22 of /proc/<pid>/stat and /proc/uptime are both in
+    # 10 ms ticks), so a child forked within a tick of a `time.time()` stamp read up to
+    # 8 ms BEFORE it, and the "slack side" assert below went red: 9 of 48 repeats under
+    # `-n 8`, and 12 of 112 parallel gate runs (2026-12-17..24). 50 ms is still far inside
+    # the 5 s slack the node is about.
+    stamp = time.time() - 0.05
     fresh = _child(env, ["-m", "scripts.automod.waiter", "gate", RID],
                    module_root=env["tmp"])
     assert fresh.pid != child.pid

@@ -11471,7 +11471,8 @@ def _withhold_rotation(tmp_path: Path, day: str, committed: dict):
 
 @pytest.mark.parametrize("arm_name", [case[0] for case in _REDERIVE_EXAMPLES])
 def test_no_rederive_extract_arm_can_be_shown_skipping_before_the_real_rotation_rotates_it_out(
-        arm_name, tmp_path, monkeypatch):
+        arm_name, tmp_path, monkeypatch, session_node_verdicts, session_skip_reasons,
+        request):
     """#4616 clause 1 as behaviour: each arm is CALLED against a tape that has lost the rotation
     file supplying its day, and what comes back is the guard's skip and not a failure.
 
@@ -11529,6 +11530,7 @@ def test_no_rederive_extract_arm_can_be_shown_skipping_before_the_real_rotation_
             return str(skipped)
         return None
 
+    tape_overridden = REDERIVE_TAPE_ROOT_ENV in os.environ   # read before `run` sets it
     skipped = run(with_view=True)
     assert skipped is not None, (
         f"{arm_name} did not skip on a tape with `{withheld}` withheld: it either passed (so the "
@@ -11547,7 +11549,21 @@ def test_no_rederive_extract_arm_can_be_shown_skipping_before_the_real_rotation_
         f"the skip describes the test's view instead of the tape ({skipped!r}); a reader of a "
         "real expiry must not be told a scratch directory was involved")
 
-    live = run(with_view=False)
+    # The control leg is the arm on the live tape with no view — exactly the run the arm's own
+    # node made earlier in this file, in this process. When that node PASSED here, the leg's
+    # answer is "did not skip"; when it SKIPPED, the leg's answer is that skip's message, which
+    # the assertions below grade exactly as before. Either way the arm is not re-derived a
+    # second time: ~33 s per arm, four arms, measured 2026-12-24 at load 45 (each node 66-78 s,
+    # half of it this leg). Any other state — the arm's node not run in this process, failed,
+    # or a tape override set in the environment — runs the leg as before.
+    arm_node = f"{request.node.nodeid.split('::')[0]}::{arm.__name__}"   # the collecting file
+    seen = None if tape_overridden else session_node_verdicts.get(arm_node)
+    if seen == "passed":
+        return
+    if seen == "skipped" and arm_node in session_skip_reasons:
+        live = session_skip_reasons[arm_node]
+    else:
+        live = run(with_view=False)
     if live is not None:
         assert REDERIVE_EXPIRY_MARKER in live, (
             f"{arm_name} skipped on this box's LIVE tape on something OTHER than the guard's "

@@ -8883,7 +8883,10 @@ def test_two_lifts_a_window_apart_are_two_decisions_not_a_burst(store):
     _crossed_key(store, "Edit/slow-1")
     _crossed_key(store, "Edit/slow-2")
     _lift(store, "Edit/slow-1", _days_ago(0, minutes=30))
-    assert _lift(store, "Edit/slow-2", _days_ago(0))["first_decided_at"] == _days_ago(0)
+    # One stamp, read once: `_days_ago` is the wall clock at one-second resolution, so a
+    # second read could land on the next second (red in 3 of 112 parallel gate runs).
+    now = _days_ago(0)
+    assert _lift(store, "Edit/slow-2", now)["first_decided_at"] == now
     assert len(_lines(store)) == 4, "both lifts were meant to append"
 
 
@@ -8899,15 +8902,19 @@ def test_a_key_with_no_earlier_row_is_never_refused_as_a_burst(store):
     guard is ever widened from the re-anchor path to `record` in general.
     """
     n = sv.REANCHOR_BURST_MAX + 1
+    # The stamps are read off the clock once and reused by the assert: re-reading
+    # `_days_ago` (one-second resolution) could cross a second between write and check,
+    # which made this node red in 7 of 112 parallel gate runs (2026-12-17..24).
+    stamps = [_days_ago(0, minutes=i) for i in range(n)]
     for i in range(n):
         sv.record_verdict(
             store=store, pattern_key=f"Tool/fresh-{i}", verdict="reviewed_no_skill",
             reason="first-ever decision", evidence_cmd=PRINTING_CMD, occurrences=2,
-            decided_at=_days_ago(0, minutes=i))
+            decided_at=stamps[i])
     assert len(_lines(store)) == n, "a first-ever verdict was refused by the burst guard"
     latest = sv.load_verdicts(store)
     for i in range(n):
-        assert latest[f"Tool/fresh-{i}"]["first_decided_at"] == _days_ago(0, minutes=i), (
+        assert latest[f"Tool/fresh-{i}"]["first_decided_at"] == stamps[i], (
             f"Tool/fresh-{i} lost its own-stamp anchor, which is what #2746 clause 2 promises the "
             "first row for a key")
 

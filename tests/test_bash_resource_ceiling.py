@@ -1667,11 +1667,18 @@ def _planted_pids(run, proc, want: str = "600") -> list[int]:
     so the printed pid can be a parent that exits the moment it has detached its child, and an
     assertion pinned to it races with that exit. The cgroup is what the clause is about and what
     cannot lie: it holds exactly the processes the scope is keeping alive.
+
+    The poll waits up to 30 s and leaves the moment the child is there (one or two reads on
+    an idle box). Between the fork and the exec the child's `/proc/<pid>/cmdline` reads empty,
+    and under the gate's 8-way run beside the engines that window outlasted the 3 s this
+    poll used to allow (reproduced at load 49: the scope held one pid with an empty cmdline
+    for the whole 3 s), so this helper's callers were red in up to 17 of 112 parallel gate
+    runs (2026-12-17..24) on a child that had not finished exec'ing yet.
     """
     out = (proc.stdout or "").strip()
     assert "planted" in out, f"the plant did not report itself: {out!r} / {proc.stderr[:200]!r}"
     procs: list[int] = []
-    deadline = time.monotonic() + 3.0
+    deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         procs = RC.cgroup_procs(run.cgdir)
         if procs and any(want in _child_cmdline(x) for x in procs):

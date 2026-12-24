@@ -4839,8 +4839,17 @@ def test_a_commit_the_vault_holds_is_not_an_unresolved_citation(repo, tmp_path, 
     git(vault, "init", "-q")
     (vault / "note.md").write_text("n\n")
     git(vault, "add", "-A")
-    git(vault, "-c", "user.name=v", "-c", "user.email=v@v", "commit", "-q", "-m", "vault")
+    # Fixed dates, so the commit — and the 8-char token the note cites — is the same on every
+    # run. With the wall clock in the commit, about one run in forty drew an all-digit prefix,
+    # which `_SHA_TOKEN_RX` (a token needs a letter AND a digit) rightly never reads as a sha,
+    # and the last assert went red on a sha that was never asked about: 7 of 112 parallel gate
+    # runs (2026-12-17..24), green on the serial re-run's fresh draw.
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2026-09-27T12:00:00+00:00")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2026-09-27T12:00:00+00:00")
+    git(vault, "-c", "user.name=v", "-c", "user.email=v@v", "-c", "commit.gpgsign=false",
+        "commit", "-q", "-m", "vault")
     vsha = git(vault, "rev-parse", "HEAD").stdout.strip()[:8]
+    assert RV._SHA_TOKEN_RX.fullmatch(vsha), f"the fixed vault commit {vsha} is not sha-shaped"
     monkeypatch.setattr(RV, "REVIEW_EVIDENCE_ROOTS", (vault,))
     parsed = _judged(r, _fin({"verdict": "met", "test_node_id": "", "evidence_path": "app/m.py",
                               "evidence_line": 1, "note": f"the skill landed in vault commit {vsha}"}),

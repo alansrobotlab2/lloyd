@@ -2879,7 +2879,7 @@ def test_declaring_a_floor_stipulated_changes_score_s_voice_and_no_arithmetic(
         assert m == s, f"{c}'s stdout verdict changed with the voice: {m!r} vs {s!r}"
 
 
-def test_score_help_names_the_floor_stipulated_flag(capsys):
+def test_score_help_names_the_floor_stipulated_flag(capsys, monkeypatch):
     """#4869 clause 5, as measured: `score --help` must name the flag it accepts.
 
     The item's step 4 measured `grep -c floor-stipulated` at 0 and expected 1 after.
@@ -2890,7 +2890,16 @@ def test_score_help_names_the_floor_stipulated_flag(capsys):
     counts MATCHING LINES, which is what `grep -c` counts (not string occurrences, which a
     future line-wrap could separate), and pins the options entry with its `PROVENANCE`
     metavar plus help that says what declaring the flag means.
+
+    The render is pinned to what an operator sees running the script in an 80-column
+    terminal. argparse wraps the synopsis to `COLUMNS` and indents it by the length of
+    `prog`, which it takes from `sys.argv[0]`: in an xdist worker that is `-c`, and a
+    file that ran earlier on the same worker can leave it as anything, so the line the
+    flag starts moved with the worker and this node failed in 92 of 112 parallel gate
+    runs (2026-12-17..24) while passing every serial re-run.
     """
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(sys, "argv", ["run_observation_compression_eval.py"])
     with pytest.raises(SystemExit) as got:
         R.main(["score", "--help"])
     assert got.value.code == 0

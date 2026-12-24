@@ -88,7 +88,16 @@ def one_body_only_skill(monkeypatch):
         body=f"Turn the {_BODY_ONLY} screw a quarter turn clockwise and wait.",
     )
     monkeypatch.setattr(S, "_iter_skills", lambda *a, **k: iter([skill]))
-    return skill
+    # The search reads `load_skills_cached()`, which only calls `_iter_skills` when its
+    # process-global list is empty or stale. Any earlier test on the same xdist worker
+    # that searched the real corpus leaves that list warm for `SKILL_CACHE_CHECK_S`, so
+    # the patch above was never consulted and the corpus of one was the live library:
+    # this fixture's hit node failed in 33 of 112 parallel gate runs (2026-12-17..24).
+    # Emptied on the way in, so the patch is what loads, and on the way out, so the
+    # corpus of one does not outlive the test either.
+    S.reset_skill_cache()
+    yield skill
+    S.reset_skill_cache()
 
 
 # ── Clause 1: the registered description tells the truth ──────────────────────

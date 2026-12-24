@@ -2330,7 +2330,12 @@ def test_the_wait_is_one_query_and_carries_the_bound_default(monkeypatch, tmp_pa
     _backdate(q, 2, seconds=PENDING_WAIT_BOUND_SECONDS + 5)
     _backdate(q, 3, seconds=120)
 
-    out = q.pending_wait_by_source()
+    # One instant for both reads. Read twice off the wall clock, the 120 s row's wait
+    # was two different floats, and the "never the measured wait" equality below went
+    # red whenever the box was busy enough to put a tick between the two queries — 28 of
+    # 112 parallel gate runs (2026-12-17..24). `now=` is the method's own parameter.
+    now = datetime.now(timezone.utc)
+    out = q.pending_wait_by_source(now=now)
     assert sorted(out) == ["autocode", "autoresearch", "scheduled-task"], out
     assert 39_990 <= out["scheduled-task"]["max_wait_seconds"] <= 40_010, out
     assert out["scheduled-task"]["over_bound_count"] == 1, out
@@ -2345,7 +2350,7 @@ def test_the_wait_is_one_query_and_carries_the_bound_default(monkeypatch, tmp_pa
     # that row is over both 10 and the 3 600 default; `autoresearch`'s 120 s row is
     # over 10 and UNDER the default, so its count only flips if the argument is used.
     # The route passes no bound, which is the point: one decision, in one place.
-    tight = q.pending_wait_by_source(bound_seconds=10)
+    tight = q.pending_wait_by_source(bound_seconds=10, now=now)
     assert tight["autoresearch"]["over_bound_count"] == 1, \
         "the keyword works; the route simply does not pass it"
     assert tight["autoresearch"]["max_wait_seconds"] == \

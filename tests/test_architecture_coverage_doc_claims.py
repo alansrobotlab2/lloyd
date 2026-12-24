@@ -6718,7 +6718,8 @@ def test_the_isolated_home_bound_and_the_gate_probe_timeout_stay_untouched():
         "leaves for #5228's entry 2 to move")
 
 
-def test_the_gate_selection_drops_nothing_and_the_named_node_passes():
+@pytest.mark.after_its_file
+def test_the_gate_selection_drops_nothing_and_the_named_node_passes(session_node_verdicts):
     """Clause 2, across the process boundary: pytest's own selection and pytest's
     own per-node verdicts, not a reading of the source.
 
@@ -6743,6 +6744,15 @@ def test_the_gate_selection_drops_nothing_and_the_named_node_passes():
     #1792 added to the file, and a stale count here is a count nobody can use to
     notice a node going missing. This node's own verdict is what the gate's
     full-suite run records with no exclusion in it.
+
+    Where the verdicts come from (2026-12-24). In a session that collected this whole
+    file, every other node has already run in this same process — the node is marked
+    `after_its_file`, which `tests/conftest.py` moves behind the rest of its module — so
+    the PASSED-per-node, no-skip, no-xfail and named-node checks are made against the
+    session's own reports (`session_node_verdicts`) instead of a child that runs the file
+    a second time: that child was 210 s of the file's 373 s on the 2026-12-23 gate junit,
+    and every serial re-ask, base probe and reconfirm paid it again. A run that did not
+    collect every gated node (a node-id run, `-k`, `--deselect`) still runs the child.
     """
     from scripts.automod.gate import TESTS_MARK_EXPR
 
@@ -6774,6 +6784,19 @@ def test_the_gate_selection_drops_nothing_and_the_named_node_passes():
 
     this_node = (f"{THIS_FILE}::"
                  "test_the_gate_selection_drops_nothing_and_the_named_node_passes")
+    others = [n for n in gated if n != this_node]
+    if others and all(n in session_node_verdicts for n in others):
+        verdicts = {n: session_node_verdicts[n] for n in others}
+        not_passed = {n: v for n, v in verdicts.items() if v != "passed"}
+        assert not not_passed, (
+            f"{len(gated)} nodes collected, {len(others)} run in this session, and "
+            f"{len(not_passed)} did not PASS — a verdict is missing, not passing "
+            f"(skipped and xfailed count as not passed): {sorted(not_passed.items())[:20]}")
+        named = [n for n in others if NAMED_NODE in n and verdicts[n] == "passed"]
+        assert len(named) == 1, (
+            f"{NAMED_NODE} is not reported PASSED by name in this session, so the node "
+            f"this item was filed for has no recorded verdict: {named}")
+        return
     ran = _pytest(["-v", "-m", TESTS_MARK_EXPR, "--deselect", this_node, THIS_FILE])
     out = ran.stdout + ran.stderr
     assert ran.returncode == 0, out[-1500:]

@@ -4204,7 +4204,22 @@ async def test_the_warm_cycle_is_an_order_of_magnitude_cheaper_than_cold(monkeyp
     be made cold twice inside one process; `warm < 1.0` now bounds the floor, which
     is the weaker of the two readings of that half and says so: it reddens when even
     the best cycle on a saturated box exceeds a second.
+
+    The aggregator's `/state` is answered in-process here. It is the one input this
+    node does not own: the real call goes to whatever lloyd-mcp is running on the box,
+    and a failed fetch is not memoised, so whenever the live aggregator was slower than
+    `_MCP_TIMEOUT_S` every warm sample paid the full 2 s timeout — 2.019-2.040 s floors
+    on every red recorded since the 5-sample floor landed, against a 0.02 s warm cycle
+    when it answers. That made this node red in 92 of 112 parallel gate runs
+    (2026-12-17..24) on the aggregator's weather, not the dashboard's caches. The memo
+    on that call is pinned by `test_a_warm_cycle_pays_the_aggregator_round_trip_once_per_ttl`
+    and `test_the_memo_wraps_the_real_state_request_and_counts_it`; this node keeps the
+    memo in the path (only the round trip under it is replaced).
     """
+    async def _registry_in_process():
+        return {"subagents": {}, "tasks": {}}
+
+    monkeypatch.setattr(dash, "_agent_state", _registry_in_process)
     files = board_files_or_stop(what="warm-vs-cold comparison", numeric_names=True)
     led = timed_ledger_or_stop(monkeypatch, what="warm-vs-cold comparison")
     print(f"ledger for this pair: {led.path} ({led.path.stat().st_size:,} bytes) "

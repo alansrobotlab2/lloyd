@@ -62,11 +62,29 @@ def _wire(monkeypatch, registry: dict, gate_cfg: dict | None = None) -> None:
                         else {"enabled": True, "max_kv_usage": 0.6})
 
 
-async def _run_for(q, seconds: float = 0.3) -> dict:
+#: How long a node waits for the runs it expects before reading the verdict. The pool needs
+#: milliseconds on an idle box; under the gate's 8-way run beside the engines a fixed 0.3 s
+#: was sometimes not enough to claim one row, and every node below that expects a run went
+#: red together — the six nodes that wait for one failed in the same 14 of 112 parallel gate
+#: runs (2026-12-17..24) while the one that expects nothing to run never did. Kept inside
+#: `engine_pressure.STALE_AFTER_S` (30 s), past which the node's own sample stops counting.
+RUN_DEADLINE_S = 20.0
+
+
+async def _run_for(q, seconds: float = 0.3, *, until=None) -> dict:
+    """Run the pool for `seconds`, then on until `until()` holds or `RUN_DEADLINE_S` passes.
+
+    `until` is the node's own expectation (how many runs it is waiting for), so a node that
+    expects a hold still sits the full `seconds` and no longer, and one that expects a run is
+    not graded on whether the box was busy during the first 0.3 s.
+    """
     pool = WorkerPool(q, slots=1, poll_idle_seconds=0.01)
     await pool.start()
     try:
         await asyncio.sleep(seconds)
+        deadline = time.monotonic() + RUN_DEADLINE_S
+        while until is not None and not until() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
         return pool.status()
     finally:
         await pool.stop()
@@ -119,7 +137,7 @@ async def test_over_budget_holds_long_lived_and_lets_short_lived_through(q, monk
     q.enqueue("short", "k", priority=90)
     _wire(monkeypatch, _registry(ran))
     _kv(0.72)
-    status = await _run_for(q)
+    status = await _run_for(q, until=lambda: len(ran) >= 1)
     assert ran == ["short"]
     held = q.get(1)
     assert held.state == "queued" and held.attempts == 0, "a hold spent an attempt"
@@ -136,7 +154,7 @@ async def test_under_budget_everything_claims(q, monkeypatch):
     q.enqueue("short", "k", priority=90)
     _wire(monkeypatch, _registry(ran))
     _kv(0.41)
-    status = await _run_for(q)
+    status = await _run_for(q, until=lambda: len(ran) >= 2)
     assert sorted(ran) == ["long", "short"]
     assert status["kv_gate"]["engaged"] is False
 
@@ -145,7 +163,7 @@ async def test_no_reading_means_the_gate_is_open(q, monkeypatch):
     ran: list = []
     q.enqueue("long", "k")
     _wire(monkeypatch, _registry(ran))
-    status = await _run_for(q)
+    status = await _run_for(q, until=lambda: len(ran) >= 1)
     assert ran == ["long"]
     assert status["kv_gate"]["kv_usage"] is None
 
@@ -155,7 +173,7 @@ async def test_the_gate_can_be_switched_off(q, monkeypatch):
     q.enqueue("long", "k")
     _wire(monkeypatch, _registry(ran), gate_cfg={"enabled": False})
     _kv(0.95)
-    await _run_for(q)
+    await _run_for(q, until=lambda: len(ran) >= 1)
     assert ran == ["long"]
 
 
@@ -176,7 +194,7 @@ async def test_a_cold_prefill_spike_does_not_engage_the_gate(q, monkeypatch):
     q.enqueue("long", "k")
     _wire(monkeypatch, _registry(ran))
     _series([0.30] * 8 + [0.75, 0.88, 0.96])
-    status = await _run_for(q)
+    status = await _run_for(q, until=lambda: len(ran) >= 1)
     assert ran == ["long"]
     assert status["kv_gate"]["engaged"] is False
 
@@ -201,12 +219,16 @@ async def test_the_held_item_runs_once_pressure_falls(q, monkeypatch):
     await pool.start()
     try:
         await asyncio.sleep(0.2)
+        # `engaged` is the last claim's decision, so it reads False until a slot has tried
+        # one; on a busy box that can take longer than the 0.2 s above.
+        deadline = time.monotonic() + RUN_DEADLINE_S
+        while not pool.status()["kv_gate"]["engaged"] and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
         assert ran == [] and pool.status()["kv_gate"]["engaged"] is True
         ep.reset()          # the one-minute median needs the old reading gone
         _kv(0.3)
-        for _ in range(100):
-            if ran:
-                break
+        deadline = time.monotonic() + RUN_DEADLINE_S
+        while not ran and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
         status = pool.status()
     finally:

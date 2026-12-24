@@ -841,11 +841,34 @@ def test_a_tick_on_a_tmp_repo_pages_only_into_the_session_scratch_vault(
       disabled the sink would pass a bytes-equal test;
     * no section in the live vault names this node's trial tree, so the node cannot
       go green by paging twice and only checking the size of one file.
+
+    The session's scratch note is set aside for the tick and put back after it. The
+    note IS the incident state, so when an earlier file on the same xdist worker had
+    already paged this leaf today (`test_guardian_voice_loss_escalation.py` ticks the
+    same check), this node's page folded into that section's one-line tail and the
+    positive control found someone else's tree: red in 29 of 112 parallel gate runs
+    (2026-12-17..24), reproduced by running that file first in one process.
     """
     live_before = _note_bytes(LIVE_VAULT)
     names_before = sorted(os.listdir(LIVE_VAULT / "memory")) \
         if (LIVE_VAULT / "memory").is_dir() else []
 
+    scratch_note = _today_note(guardian_sink_vault)
+    earlier = scratch_note.with_name(scratch_note.name + ".before-this-node")
+    if scratch_note.exists():
+        scratch_note.rename(earlier)
+    try:
+        _the_tick_pages_only_into_the_scratch_vault(
+            tmp_path, monkeypatch, guardian_sink_vault, live_before, names_before)
+    finally:
+        if earlier.exists():
+            earlier.replace(scratch_note)
+        elif scratch_note.exists():
+            scratch_note.unlink()
+
+
+def _the_tick_pages_only_into_the_scratch_vault(tmp_path, monkeypatch, guardian_sink_vault,
+                                                live_before, names_before):
     state = _tick_tmp_repo_guardian(tmp_path, monkeypatch)
 
     assert state == "infra_down", (

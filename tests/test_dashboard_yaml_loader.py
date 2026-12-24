@@ -284,6 +284,7 @@ def test_the_pure_python_fallback_is_selected_when_libyaml_is_absent():
 
 # ── clause 2: the swap is provably behaviour-preserving ──────────────────
 
+@pytest.mark.live_vault  # whole live board, 55 s at load 40 (2026-12-24); nightly run, testing.md
 def test_both_loaders_agree_on_every_front_matter_on_the_board():
     """Parse every item file twice — CSafeLoader and SafeLoader — and compare.
 
@@ -345,6 +346,7 @@ def test_both_loaders_agree_on_every_front_matter_on_the_board():
     )
 
 
+@pytest.mark.live_vault  # whole live board, 185 s at load 40 (2026-12-24); nightly run, testing.md
 def test_each_reader_returns_the_same_dict_under_either_loader(tmp_path):
     """Per-reader equivalence over EVERY file on the board, including each reader's own slicing.
 
