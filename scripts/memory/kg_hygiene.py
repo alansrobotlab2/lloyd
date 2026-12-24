@@ -1234,7 +1234,7 @@ def suffix_review_packet(memory_graph_dir: Path,
     and `suffix_review_summary` counts the two apart.
     """
     held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
-            else hold_rulings)
+            else {suffix_ruling_key(k): v for k, v in hold_rulings.items()})
     return [r for r in _suffix_cluster_records(memory_graph_dir, today=today)
             if suffix_ruling_key(r["key"]) not in held]
 
@@ -1258,7 +1258,7 @@ def suffix_held_review_records(memory_graph_dir: Path,
     today = today or dt.date.today()
     memory_graph_dir = Path(memory_graph_dir)
     held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
-            else hold_rulings)
+            else {suffix_ruling_key(k): v for k, v in hold_rulings.items()})
     waiting, retracted, newest = _suffix_waiting_and_retracted(
         memory_graph_dir, today=today)
     planned = {r["key"]: r for r in waiting + retracted}
@@ -1350,13 +1350,14 @@ def suffix_retracted_review_records(memory_graph_dir: Path,
     row cannot belong to two populations that explain it differently.
     """
     held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
-            else hold_rulings)
+            else {suffix_ruling_key(k): v for k, v in hold_rulings.items()})
     return [rec for rec in _suffix_waiting_and_retracted(memory_graph_dir, today=today)[1]
             if suffix_ruling_key(rec["key"]) not in held]
 
 
 def suffix_review_summary(memory_graph_dir: Path,
-                          today: dt.date | None = None) -> dict:
+                          today: dt.date | None = None, *,
+                          hold_rulings: dict[str, dict] | None = None) -> dict:
     """The queue as a reviewer needs it: how many, how long, and where the packet is.
 
     `over_threshold` counts clusters waiting LONGER than `SUFFIX_AGE_THRESHOLD_DAYS`,
@@ -1378,7 +1379,11 @@ def suffix_review_summary(memory_graph_dir: Path,
     because a person has answered it. Subtract the held pairs and today's
     `over_threshold` is 0, which is why the alarm needs no switch of its own.
     """
-    held = suffix_hold_rulings(memory_graph_dir)
+    # None means the production standing rulings; an explicitly supplied dict (including
+    # {}) is the complete population for this read. That boundary keeps isolated fixtures
+    # from inheriting the tracked seed while production keeps publishing all standing HOLDs.
+    held = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
+            else {suffix_ruling_key(k): v for k, v in hold_rulings.items()})
     records = suffix_review_packet(memory_graph_dir, today=today, hold_rulings=held)
     held_records = suffix_held_review_records(memory_graph_dir, today=today,
                                               hold_rulings=held)
@@ -1444,7 +1449,8 @@ def _suffix_evidence_line(derived: dt.date | None, today: dt.date) -> str:
 
 def write_suffix_review_packet(memory_graph_dir: Path,
                                today: dt.date | None = None,
-                               out_dir: Path | None = None) -> Path:
+                               out_dir: Path | None = None, *,
+                               hold_rulings: dict[str, dict] | None = None) -> Path:
     """Write the waiting queue as a dated human-readable packet; return its path.
 
     The queue is gate-approved and still sitting there: 24 clusters as at 2026-11-17,
@@ -1490,7 +1496,12 @@ def write_suffix_review_packet(memory_graph_dir: Path,
     an ask, not to repeat one.
     """
     today = today or dt.date.today()
-    rulings = suffix_hold_rulings(memory_graph_dir)
+    # An explicit complete ruling set overrides the tracked seed; None preserves the
+    # production default and publishes every standing HOLD (#5392).
+    # Public callers may provide rows keyed by display labels or normalized keys. Normalize
+    # once at this boundary so explicit sets use the same identity as the plan readers.
+    rulings = (suffix_hold_rulings(memory_graph_dir) if hold_rulings is None
+               else {suffix_ruling_key(k): v for k, v in hold_rulings.items()})
     # Three public readers, three populations: the numbered rows, the held rows and the
     # retracted rows all come out of the functions a caller outside this file also uses,
     # so the packet can never print a population its own API disagrees with. The evidence

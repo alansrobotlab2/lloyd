@@ -1910,6 +1910,135 @@ def test_a_departed_held_pair_publishes_its_newest_verdict_once(tmp_path):
     assert "`Subagent`" not in retracted_section
 
 
+def test_explicit_display_label_ruling_is_excluded_from_retracted_records(tmp_path):
+    """#5392 clause 4: every public reader applies the same explicit-key boundary."""
+    graph = _gate_changed_its_mind(tmp_path)
+    display_label_rulings = {
+        "Subagent": {"key": "Subagent", "canonical": "Subagent", "verdict": "HOLD"},
+        "Skill System": {"key": "Skill System", "canonical": "Skill System",
+                         "verdict": "HOLD"},
+    }
+    retracted = kg_hygiene.suffix_retracted_review_records(
+        graph, today=PACKET_DAY, hold_rulings=display_label_rulings)
+    keys = {kg_hygiene.suffix_ruling_key(record["key"]) for record in retracted}
+    assert "subagent" not in keys, keys
+    assert "skillsystem" not in keys, keys
+    assert "multiagentpipeline" in keys, keys
+
+    held = kg_hygiene.suffix_held_review_records(
+        graph, today=PACKET_DAY, hold_rulings=display_label_rulings)
+    held_keys = {kg_hygiene.suffix_ruling_key(record["key"]) for record in held}
+    assert keys.isdisjoint(held_keys), (keys, held_keys)
+
+
+def test_summary_and_writer_accept_an_explicit_complete_ruling_set(tmp_path):
+    """#5392 clause 5: callers choose the complete HOLD population, not the seed.
+
+    An isolated fixture supplies exactly two rulings. Both public packet paths must use
+    that object consistently, so its counts and rows do not inherit the tracked seed's
+    fourteen rulings. An empty dict likewise means an explicitly empty ruling set.
+    """
+    graph = _queue_graph(tmp_path)
+    rulings = {
+        "hermes": {"key": "hermes", "canonical": "Hermes", "verdict": "HOLD",
+                   "ruled_on": "2026-12-16", "ruled_by": "Alan"},
+        "young pair": {"key": "young pair", "canonical": "Young Pair",
+                       "verdict": "HOLD", "ruled_on": "2026-12-17", "ruled_by": "Alan"},
+    }
+    expected_keys = {"hermes", "young pair"}
+
+    summary = kg_hygiene.suffix_review_summary(
+        graph, today=TODAY, hold_rulings=rulings)
+    assert summary["held"] == 2, summary
+    assert summary["waiting"] == 1, summary
+    packet = kg_hygiene.suffix_review_packet(graph, today=TODAY, hold_rulings=rulings)
+    waiting_keys = {kg_hygiene.suffix_ruling_key(r["key"]) for r in packet}
+    held_keys = {kg_hygiene.suffix_ruling_key(r["key"])
+                 for r in kg_hygiene.suffix_held_review_records(
+                     graph, today=TODAY, hold_rulings=rulings)}
+    assert waiting_keys.isdisjoint(held_keys), (waiting_keys, held_keys)
+
+    path = kg_hygiene.write_suffix_review_packet(
+        graph, today=TODAY, out_dir=tmp_path / "packets", hold_rulings=rulings)
+    text = path.read_text(encoding="utf-8")
+    held_section = text.split("## Held by a human ruling", 1)[1].split(
+        "## Retracted by a later gate verdict", 1)[0]
+    assert "2 cluster(s) of this tier are HELD by a human ruling" in text
+    assert "0 cluster(s) of this tier are ALREADY APPLIED" in text
+    assert held_section.count("1. `Hermes` <- `Hermes`, `Hermes Agent`") == 1, held_section
+    assert held_section.count("2. `Young Pair` <- `Young Pair`, `Young Pairing`") == 1, held_section
+    assert "Decider Service" not in held_section, held_section
+    assert len(kg_hygiene.suffix_held_review_records(
+        graph, today=TODAY, hold_rulings=rulings)) == len(expected_keys)
+
+    empty = kg_hygiene.suffix_review_summary(
+        graph, today=TODAY, hold_rulings={})
+    assert empty["held"] == 0 and empty["waiting"] == 3, empty
+    empty_path = kg_hygiene.write_suffix_review_packet(
+        graph, today=TODAY, out_dir=tmp_path / "empty", hold_rulings={})
+    assert "0 cluster(s) of this tier are HELD by a human ruling" in \
+        empty_path.read_text(encoding="utf-8")
+
+
+def test_four_distinct_historical_safe_dates_stay_named_by_held_arm(tmp_path):
+    """#5392 clause 3: four distinct last-SAFE dates, one standing ruling each.
+
+    The four exact histories are separate inputs, not four assertions about one shared
+    row. Each key is SAFE on its own earlier date, absent from the newest plan, and
+    ruled HOLD; every standing ruling must still produce exactly one attached record.
+    """
+    graph = tmp_path / "memory-graph"
+    graph.mkdir()
+    last_safe = {
+        "anomalydetection": ("2026-11-21", "Anomaly Detection"),
+        "planning": ("2026-11-09", "Planning"),
+        "posttraining": ("2026-11-16", "Post Training"),
+        "skillsystem": ("2026-12-11", "Skill System"),
+    }
+    rulings = {}
+    for key, (date, canonical) in last_safe.items():
+        variant = key
+        row = _suffix_row(canonical, key, [(canonical, 10), (variant, 4)])
+        (graph / f"entity-merges-{date}-20261209T030000Z.jsonl").write_text(
+            json.dumps(row) + "\n", encoding="utf-8")
+        rulings[key] = {"key": key, "canonical": canonical, "variant": variant,
+                        "verdict": "HOLD", "ruled_on": "2026-12-18", "ruled_by": "Alan",
+                        "reason": f"Standing ruling for {key}."}
+    (graph / "entity-merges-2026-12-17-20261217T030000Z.jsonl").write_text(
+        json.dumps(_suffix_row("Unrelated", "unrelated", [("Unrelated", 3)]))
+        + "\n", encoding="utf-8")
+
+    held = kg_hygiene.suffix_held_review_records(
+        graph, today=PACKET_DAY, hold_rulings=rulings)
+    by_key = {record["key"]: record for record in held}
+    assert set(by_key) == set(last_safe), by_key
+    assert len(held) == 4
+    for key, (date, canonical) in last_safe.items():
+        record = by_key[key]
+        assert record["canonical"] == canonical
+        assert record["first_approved"] == date, (key, record)
+        assert record["ruling"] == rulings[key]
+        assert record["newest_date"] == "2026-12-17"
+        assert record["newest_found"] is False
+        assert record["newest_status"] is None
+
+
+def test_explicit_empty_rulings_work_without_dated_plans(tmp_path):
+    """#5392 clause 5: no plan files must not silently restore the tracked seed."""
+    graph = tmp_path / "memory-graph"
+    graph.mkdir()
+    summary = kg_hygiene.suffix_review_summary(
+        graph, today=PACKET_DAY, hold_rulings={})
+    assert summary["held"] == 0 and summary["waiting"] == 0
+    assert summary["derived_plan_date"] is None
+
+    path = kg_hygiene.write_suffix_review_packet(
+        graph, today=PACKET_DAY, out_dir=tmp_path / "packets", hold_rulings={})
+    text = path.read_text(encoding="utf-8")
+    assert "0 cluster(s) of this tier are HELD by a human ruling" in text
+    assert "no dated entity-merges-*.jsonl plan file exists" in text
+
+
 def test_retraction_pointer_requires_the_retraction_section(tmp_path):
     """#5301 clause 5: prose and heading describe the same packet.
 
