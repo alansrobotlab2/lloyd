@@ -1,7 +1,7 @@
 ---
 title: Desktop computer use
 status: implemented
-updated: 2026-11-24
+updated: 2026-12-24
 ---
 
 # Desktop computer use
@@ -243,9 +243,10 @@ This is what made any of the above visible to a model, and it also fixed
   - Relief rung 0 keeps the newest 3 images.
   - Microcompaction and truncation drop refs.
   - Each image is estimated at `models.<alias>.image_token_estimate` where the
-    slot declares one (primary: 1,300, since `b3dc8bf`), and at
-    `harness.images.token_estimate` (1,500) otherwise. A 1456×819 frame is
-    ~1,160 real tokens on this ViT (patch 16, merge 2 — 32×32 px per token).
+    slot declares one, and at `harness.images.token_estimate` (1,500) otherwise
+    (app/harness/tool_images.py:135). The primary is NemoChonk Nano since the
+    2026-12-21 cutover; its estimate is 1,600, measured 2026-12-21 at 1,590
+    tokens for a 1456×819 frame and 312 for 640×360 (config.yaml:1135).
 - The chat renders refs from `GET /api/sessions/{sid}/tool-results/{name}`.
 - Every capture is mirrored to the Desktop tab as well: `_push_frame` POSTs the
   JPEG and up to 300 element names to the desktop state route, and the backend
@@ -263,25 +264,23 @@ This is what made any of the above visible to a model, and it also fixed
 ## 6. Turning it on
 
 1. `desktop.enabled: true`.
-2. Phase 2 — the primary actually taking images — landed on 2026-09-23, so
-   nothing here is pending. These three had to agree and all three do:
-   - `agent-llm-primary.conf` sets `LANGUAGE_MODEL_ONLY="0"` and
-     `MM_IMAGES_PER_PROMPT="20"` (`7c7d6d6`);
-   - one `round restart --only agent-llm-primary`, which is what puts
-     `--limit-mm-per-prompt {"image": 20}` on the live process;
-   - `models.primary.supports_vision: true` (`b3dc8bf`).
+2. The primary actually takes images. Since the 2026-12-21 cutover it is
+   NemoChonk Nano, served by `agent-services/bin/start-nemochonk-primary.sh`
+   (engine on :8098 behind `nemochonk-compat-proxy.py` on :8096), with
+   `models.primary.supports_vision: true` (config.yaml:1134).
 
-   The tower costs ~0.84 GiB, which is ~29k KV tokens, and
-   `expect_kv_pool_tokens_min` must allow for that. The launcher's own
-   defaults are text-only, so the agreement is probed twice (#1420): the
-   identity sweep sends a slot whose `supports_vision` is literally `true` one
-   small image and reports `image_status` (`ok` / `REFUSED` / `unknown` /
-   `unreachable`, `unchecked` for every other slot) on
-   `GET /api/models/identity`, logging ERROR on a refusal; and
-   `flash-next-bootfacts.sh` fails a boot whose `non-default args` carry no
-   non-zero `limit_mm_per_prompt` image count (`EXPECT_IMAGE_INPUT=` waives it
-   for a text-only arm). When it is false, captures reach the model as the element
-   list only, which already works for GTK apps.
+   The identity sweep sends a slot whose `supports_vision` is literally `true`
+   one small image and reports `image_status` (`ok` / `REFUSED` / `unknown` /
+   `unreachable`, `unchecked` for every other slot) on `GET
+   /api/models/identity`, logging ERROR on a refusal (app/model_identity.py).
+   That is the working image-input guard on the current primary. The older
+   Qwen-only `flash-next-bootfacts.sh` check does not apply: it greps `A/B
+   config:` / `non-default args` / `GPU KV cache size` markers that the
+   NemoChonk boot log does not contain, and exits `INCOMPLETE` (filed as
+   backlog #5404). A `MultimodalRejectedError` still strips images, retries,
+   and latches tool-image attachment off for the rest of the turn
+   (app/harness/loop.py:845-876). When vision is false, captures reach the
+   model as the element list only, which already works for GTK apps.
 3. Accessibility for Chromium, Electron and Firefox apps: see §2.
 
 ## 7. Not built yet
@@ -354,3 +353,7 @@ This is what made any of the above visible to a model, and it also fixed
   story, and a line number in a doc is the part that rots. `tests/test_desktop_frame_mirror.py`
   gained the grant boundary as its third crossed pair, including the tailnet
   browser's rewritten peer under the real uvicorn producer.
+- 2026-12-24 — **stale**. Re-checked the lease, frame mirror, capture, routing,
+  retention and refusal claims against the tree at `2503005a3`; they still
+  hold. Corrected §5/§6 for the 2026-12-21 NemoChonk primary cutover and filed
+  #5404: `flash-next-bootfacts.sh` cannot parse the current primary's boot log.
