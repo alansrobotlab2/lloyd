@@ -1503,6 +1503,38 @@ def test_a_written_candidate_key_is_the_string_the_verdict_ledger_reads_back(tmp
     assert truncated.group(1) != f"{PHANTOM_927}/logic"
 
 
+def test_error_spellings_sharing_a_verdict_family_emit_one_candidate(tmp_path):
+    """Two ledger-equivalent tool spellings must not collide on one filename.
+
+    #4668 made verdict lookup case/underscore-insensitive on the tool leg, but the
+    miner still emitted one raw key per spelling. December's corpus therefore produced
+    two emittable errors whose slugs were both `backlog-write-task-logic`; the
+    pre-write guard correctly refused the batch instead of losing a file. Emission is
+    the correct place to fold them: mining retains both telemetry rows, candidate
+    keys and stored ledger rows stay byte-identical, and one candidate carries their
+    combined evidence under the family the verdict reader already resolves.
+    """
+    upper = _error_pattern("Backlog_write_task", "logic", n_sessions=2)
+    lower = _error_pattern("backlog_write_task", "logic", n_sessions=3)
+    upper["params_signature"] = "first_signature"
+    lower["params_signature"] = "second_signature"
+    assert upper["tool_name"] != lower["tool_name"]
+    assert mt.candidate_pattern_key(upper) != mt.candidate_pattern_key(lower)
+    assert mt.slug_for(mt.candidate_pattern_key(upper)) == mt.slug_for(
+        mt.candidate_pattern_key(lower))
+
+    written = mt.emit_candidates([upper, lower], tmp_path)
+
+    files = list(tmp_path.glob("candidate-*.md"))
+    assert len(written) == len(files) == 1
+    body = files[0].read_text(encoding="utf-8")
+    assert "pattern: Backlog_write_task/logic" in body
+    assert "occurrences: 7" in body  # _error_pattern makes n_sessions - 1 sessions
+    assert "sessions: 3" in body
+    assert "signature_buckets: 2" in body
+    assert "first_signature" in body and "second_signature" in body
+
+
 def test_the_live_december_corpus_emits_no_candidate_the_ledger_cannot_read(tmp_path, capsys):
     """The acceptance check over the published buckets rather than over fixtures: mine
     every December bucket on the machine at threshold=1 — the threshold at which one call

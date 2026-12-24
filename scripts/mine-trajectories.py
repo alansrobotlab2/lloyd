@@ -1698,7 +1698,7 @@ def _merged_examples(buckets: list[dict], cap: int = MAX_MERGED_EXAMPLES) -> lis
 
 
 def merge_error_patterns(patterns: list[dict]) -> list[dict]:
-    """One emission unit per candidate key, carrying every bucket behind that key.
+    """One emission unit per verdict-family key, carrying every bucket behind it.
 
     `mine_error_patterns` groups on `(tool_name, error_type, params_signature)`
     while `candidate_pattern_key` deliberately drops the signature, because
@@ -1715,6 +1715,11 @@ def merge_error_patterns(patterns: list[dict]) -> list[dict]:
     with the per-bucket breakdown printed inside the file so a reader can see how
     many distinct mined patterns one verdict is standing in front of (#515).
 
+    Groups use `verdict_family_key`, the same canonical tool-leg identity the
+    verdict reader uses (#4668). Raw candidate keys are deliberately not changed:
+    an existing file keeps its stored spelling, while differently spelled buckets
+    share one emission unit and one filename instead of colliding at the writer.
+
     Idempotent: a group of one is copied through with its own one-row breakdown,
     so feeding a merged list back in cannot rewrite an already-merged candidate.
     """
@@ -1722,7 +1727,14 @@ def merge_error_patterns(patterns: list[dict]) -> list[dict]:
     rest: list[dict] = []
     for pattern in patterns:
         if pattern.get("type") == "error":
-            groups.setdefault(candidate_pattern_key(pattern), []).append(pattern)
+            # Verdict lookup already joins tool-leg spelling variants into one
+            # family (#4668). Emission must use that same identity: two raw keys
+            # whose slugs collide otherwise reach the writer twice and trip its
+            # last-writer-wins guard. Keep `candidate_pattern_key()` unchanged so
+            # existing candidate files and stored ledger rows are not rewritten.
+            family = _verdicts_module().verdict_family_key(
+                candidate_pattern_key(pattern))
+            groups.setdefault(family, []).append(pattern)
         else:
             rest.append(pattern)
 
