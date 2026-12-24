@@ -2771,12 +2771,12 @@ min(tests, review), ~150 s, on ~570 reviews a week.
   both call it. An early answer starts no grade.
 - **A prefetch is joined only when it answered the question the rung
   asks**: head, patch-id, attempt, clause text and pending amendments all
-  unchanged (`_review_key`), and **no pre-existing failures** — the grader
-  was told of none, and the prompt is where it is told, so that case is
-  graded again serially, exactly as before. Either way `parse_review` gets
-  the real `tests_passed` and failure set. The `review` event and the rung
-  data carry `review_concurrent`, and `review_prefetch_discarded` names why
-  one was thrown away.
+  unchanged (`_review_key`), its grade succeeded, and — when the tests rung
+  passed over pre-existing failures the grader was not told of — its verdict
+  cites none of them (§4.5g; until 2026-12-24 any pre-existing failure
+  discarded it). Either way `parse_review` gets the real `tests_passed` and
+  failure set. The `review` event and the rung data carry `review_concurrent`,
+  and `review_prefetch_discarded` names why one was thrown away.
 - **A gate that stops before review records nothing.** A red `tests` or
   `prompt_surface`, or an exception: no `review` event, no attempt, the
   prefetch's checkout (`review-<head>-prefetch`, its own scratch dir) dropped
@@ -2837,6 +2837,103 @@ structurally different second reader would have to be before `on` could be
 re-armed — is the comment above `confirm: off` in `config.yaml`. That comment
 and this section are two carriers of one measurement;
 `tests/test_automod_doc_claims.py` fails if they ever state different figures.
+
+### 4.5g The rung reads the verdicts it paid for (2026-12-24)
+
+A colleague's review of a week of review rungs (to 2026-12-23) found 50 of 166
+recorded as "could not run", every one with `retries: 0, waited_s: 0`, and the
+grader unreachable in none of them. Replayed offline against the ledger and the
+grader sessions, the fixes and what each would have changed:
+
+- **A client timeout is followed by a read of the grader's session.** The gate
+  hung up at `REVIEW_TIMEOUT_S` (600 s, equal to Bash's own limit) while the
+  grader sat in a long test run, and the backend does not cancel a turn its
+  client left. Of 35 `review exceeded` / `timed out` rows in the nine days to
+  2026-12-24, 34 sessions later held a complete structured verdict; the 35th
+  ended on a finalizer truncation. `_grade_once` now reads the stream on a
+  daemon thread and keeps the clock itself (it was checked only when the next
+  SSE event arrived, so a serial grade used to hang up well past 600 s), and
+  `run_grader` then polls `<sessions>/<id>.json` for the final assistant row's
+  `structured` (`review.await_late_verdict`, `session_verdict`) for
+  `automod.review.late_verdict_wait_s` (600; 0 = the old hang-up). Measured
+  from a hang-up at exactly 600 s, 28 of the 34 verdicts landed within 300 s,
+  33 within 600 s, and the last at 716 s (`20261222_070448_review_2adf`, behind
+  the 600 s whole-file run the per-call cap below now stops). A verdict found is
+  the answer and the row carries `late_verdict`; a timeout that stands carries
+  `blocker_kind: grader_timeout`, `external_reason: grader timed out`, and its
+  turn is cancelled. A prefetch's turn is not cancelled in its thread: the join
+  reads its session again (`Gate._prefetch_failure`) and cancels only when the
+  rung falls back to a serial grade. All 21 timed-out prefetches of those nine
+  days had their verdict within 130 s of the hang-up.
+- **The grader runs nodes, not files.** 23 of the 28 timeouts in the report's
+  week were one foreground `run_tests.sh <whole changed file>`, 20 of them
+  `tests/test_architecture_coverage_doc_claims.py`. `run_tests.sh` caps one call
+  with coreutils `timeout` (`automod.review.run_tests_timeout_s`, 300; 0 = no
+  cap) and prints, when it fires, that the tests rung already ran every changed
+  file and to run single node ids; the prompt says the same beside the suite line.
+- **Unrecovered timeouts count per head.** They share `REVIEW_VOIDS_PER_HEAD`
+  with the voids (`review.row_is_grader_timeout`, old rows included) and stay
+  out of `REVIEW_HARD_CAP`; SM_20261220_104345 had been told "outside your diff"
+  four times on one head.
+- **A failed prefetch is no prefetch.** `_take_review_prefetch` returned any
+  finished bundle without reading `res["ok"]` (12 rows of the week had the
+  failure in hand at `rung_wait_s: 0.0`); a failed one is now discarded and the
+  rung grades serially.
+- **Pre-existing failures no longer discard a prefetch by themselves.** 53 a
+  week were thrown away and re-graded, and 0 of 40 re-grades rested a clause on
+  a pre-existing node (`parse_review` vetoes such a `met` either way). The
+  prefetch is joined unless its verdict cites a node in the pre-existing set
+  (`review.cited_pre_existing`, the veto's own per-citation reading). Replayed
+  over the 82 such discards of the seven days to 2026-12-24: 56 would have been
+  joined, 5 re-graded, 3 prefetches held no verdict, 18 prefetch sessions could
+  not be matched. `automod.gate.concurrent_review_join_red: false` restores the
+  old discard.
+- **Every grade is booked.** 111 of 239 grader sessions that week were on no
+  review row and 104 of them held a full verdict. `Gate._remember_verdict`
+  writes the round's `gate-state/review-verdicts.json` under (patch-id, clauses,
+  amendments): the session the moment it exists, the verdict when it lands.
+  `_recall_verdict` answers a later grade of the same question in the round from
+  the booking or the session file, never re-delivering a verdict a review row
+  already carried (a rebased head must not be charged twice for one diff), and
+  never one whose grader was not told of a pre-existing node it cites. The row
+  says `review_verdict_reused`. `automod.review.verdict_cache: false` turns it off.
+- **An operator hold is read before the tests rung.** It was read only at
+  dispatch, so 4 rounds re-gated 3-6 times each within minutes of a long hold,
+  each spending a tests run, and all 4 were abandoned with green tests.
+  `Gate._review_hold_answer` refuses the review rung before `tests` when a grade
+  is owed (`blocker_kind: operator_hold`, `retry_after_s` 1800).
+  `automod.review.hold_precheck: false` leaves only the dispatch-time refusal.
+- **Evidence rails.** `_ADDED_TEST_DENIAL_RX` now needs the diff as the subject of
+  a one-clause denial: of the 36 rows it voided since 2026-09, 33 were remarks
+  like "deletes no test" or "no test going red" (sessions
+  `20261220_142656_review_188d`, `20261220_143105_review_d44f`) and 3 real
+  denials still fire. A `met` needs its cited node's `def` at the graded head
+  and, where the tests rung's junit results for that file are in this process
+  (`review.junit_node_results`), a pass there (1 of the week's 375 `met` node
+  citations named no `def`, on a pass; `automod.review.node_rail_strict`). A
+  grader that gave no `amendments_ok` ratifies an amendment only on a passing
+  review (`amendments_answered`). The rung reads the whole live ledger
+  (`REVIEW_LEDGER_SCAN`) rather than its newest 1,000 rows, and grades
+  `report.head` — the head the gate tested and `land` lands — not the live
+  worktree's.
+- **Grader identity and self-agreement.** Calibration records carry
+  `grader_model_served` (the review rows already did, #3753), and the scorecard
+  reading passes it through. Where the rung holds two grades of one head (a
+  prefetch discarded for a pre-existing citation, then the told re-grade) the
+  row carries `self_agreement`; the report's pairing had 7 of 49 decisions
+  differ. It is recorded, never acted on: the two prompts differ by the
+  pre-existing block, so a disagreement is not pure noise.
+- **The cold read is cold.** An `automod-review` session gets no context
+  prefetch (`app/routers/messages.py::build_user_turn`), and its `run_tests.sh`
+  calls are exempt from the repetition guard
+  (`app/harness/turn_guards.py::_prescribed_test_run`): all 128 grader turns had
+  carried a vault-context block, and 90 had been told to "Stop" over the very
+  runs their prompt prescribes.
+- **The secondary reader parses its answer defensively**
+  (`secondary_reader.parse_answer`): a fenced or prefixed answer used to raise and
+  read as "upheld". The reader stays demote-only and `confirm` stays `off`.
+
+Tests: `tests/test_automod_ar_review_*.py`.
 
 ### 4.6 The judgment_replay rung: a round that rewrites a judge is measured (2026-11-22)
 

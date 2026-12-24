@@ -1730,6 +1730,12 @@ automod:
     # moved, and re-graded serially when the rung passed over pre-existing
     # failures the grader must be told about. false = the serial ladder.
     concurrent_review: true
+    # ...but only when the prefetched verdict CITES one of those pre-existing
+    # failures (2026-12-24): before, any pre-existing failure threw the prefetch
+    # away — 53 grades in a week re-graded serially, 0 of 40 re-grades resting a
+    # clause on a pre-existing node, and `parse_review` vetoes such a `met` either
+    # way. false = discard on any pre-existing failure, as before.
+    concurrent_review_join_red: true
     # The `judgment_replay` rung (scripts/automod/judgment_replay.py): a round
     # whose diff changes the TEXT of a judging prompt is measured before it
     # lands — the triage replay against a recorded run of the base's prompt
@@ -1826,6 +1832,38 @@ automod:
     # sends response_format json_schema, which Glimmer 1.5's muse_glimmer reasoning
     # parser does not enforce on a plain answer (architecture/vllm.md §1.2).
     confirm_engine: grader   # or `secondary` (GPU 4)
+    # The grader's client clock (600 s) is not the end of its grade: the backend
+    # keeps a turn running after its client hangs up, and in 34 of 35 timed-out
+    # grades of the nine days to 2026-12-24 the session went on to a complete
+    # verdict nobody read; from a hang-up at exactly 600 s, 28 landed within 300 s,
+    # 33 within 600 s, the last at 716 s. After a timeout the rung reads the
+    # grader's session file for its final row for this long before it calls the
+    # grade `external` (blocker_kind grader_timeout). 0 = hang up at the clock, as
+    # before. Read by each gate process at start.
+    late_verdict_wait_s: 600
+    # The per-call cap `run_tests.sh` puts on one grader pytest run (coreutils
+    # `timeout`); a stopped run tells the grader to run single nodes. 23 of those
+    # 28 timeouts were one foreground run of a whole changed test file. 0 = no cap.
+    run_tests_timeout_s: 300
+    # Every grade is booked in the round's gate-state/review-verdicts.json under
+    # (patch-id, clauses, amendments), its session the moment it exists; a later
+    # grade of the same question in the round reads a verdict no review row ever
+    # carried instead of buying another turn (111 of 239 grader sessions in the
+    # week to 2026-12-23 were on no review row, 104 with a full verdict). false =
+    # every grade is a fresh turn.
+    verdict_cache: true
+    # An armed operator pool hold refuses every grade, and it used to be read only
+    # at dispatch, after the tests rung: 4 rounds re-gated 3-6 times each within
+    # minutes of a hold and were abandoned with green tests. With this on, a round
+    # that owes a grade is refused at the review rung BEFORE the tests rung runs
+    # (blocker_kind operator_hold, retry_after_s 1800). false = read at dispatch only.
+    hold_precheck: true
+    # A `met` stands on a test node that EXISTS: its `def` at the graded head, and a
+    # pass in the tests rung's own junit results for its file where this gate ran
+    # them. Only the file part was checked before (1 of 390 node citations in the
+    # week to 2026-12-23 named a node that did not exist, on a pass). false = the
+    # file check alone.
+    node_rail_strict: true
   landing:
     # How long the backend may stay busy with NOTHING of the pool's in flight
     # (a chat turn, a leaked counter) before a landing gives up. While a

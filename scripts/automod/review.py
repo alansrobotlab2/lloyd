@@ -60,6 +60,7 @@ import re
 import secrets
 import shlex
 import subprocess
+import threading
 import time
 import tokenize
 import urllib.error
@@ -106,6 +107,35 @@ REVIEW_VOIDS_PER_HEAD = 2
 # The grader's wall clock, and the gate's: past this the rung is `external`
 # (the engine, not the diff) and the item keeps its attempt.
 REVIEW_TIMEOUT_S = 600.0
+# What the client does when that clock runs out (2026-12-24). The hang-up was
+# never the end of the grade: the backend does not cancel a turn whose client
+# went away, so in 34 of the 35 `review exceeded` / `timed out` rows of the nine
+# days to 2026-12-24 the session went on to hold a complete structured verdict
+# that nobody read. Measured from a hang-up at exactly 600 s (the clock this
+# module now keeps, `_grade_once`), 28 of the 34 arrived within 300 s, 33 within
+# 600 s and the last at 716 s, after the 600 s whole-file run that
+# `RUN_TESTS_CALL_TIMEOUT_S` now stops. So a timeout is followed by up to this
+# many seconds of reading the grader's own session file for its final row
+# (`await_late_verdict`), and only then is the rung `external`.
+# `automod.review.late_verdict_wait_s` overrides it; 0 is the old hang-up exactly.
+LATE_VERDICT_WAIT_S = 600.0
+LATE_VERDICT_POLL_S = 10.0
+# The per-call ceiling `run_tests.sh` puts on one pytest run (coreutils
+# `timeout`). 23 of those 28 timeouts were a foreground run of a WHOLE changed
+# test file — 20 of them `tests/test_architecture_coverage_doc_claims.py` —
+# and 19 ran into Bash's own 600 s limit, which is also the grader's whole
+# clock. A run stopped here tells the grader to run single nodes.
+# `automod.review.run_tests_timeout_s`; 0 = no cap.
+RUN_TESTS_CALL_TIMEOUT_S = 300
+# The `blocker_kind` words this rung puts on an external block (the contract
+# the autocode reaper reads beside `external_blocker` and `retry_after_s`).
+BLOCKER_GRADER_TIMEOUT = "grader_timeout"
+BLOCKER_OPERATOR_HOLD = "operator_hold"
+# A grader timeout that no late read recovered is a turn that graded nothing,
+# like a void, and it charged nothing anywhere until 2026-12-24 (`gate.py`
+# counted only `unreliable` rows per head), so SM_20261220_104345 was told
+# "outside your diff" four times on one head. It now counts toward
+# REVIEW_VOIDS_PER_HEAD beside the voids (`row_is_grader_timeout`).
 REVIEW_MAX_TURNS = 40
 DIFF_CAP_CHARS = 60_000
 BODY_CAP_CHARS = 12_000
@@ -201,9 +231,28 @@ def citation_standing_note(stale: list[str], n_clauses: int) -> str:
 # A grader note denying that the diff added a test, in the two shapes the
 # 2026-09-24 refusal used. `\bno\b` is deliberate: `adds nothing to the config`
 # is a true observation about a diff and must not read as a denial.
+#
+# The subject has to be the diff ADDING tests (2026-12-24, finding 5). The old
+# first branch matched "diff" and "no test" anywhere within 80 characters, so
+# sessions 20261220_142656_review_188d and 20261220_143105_review_d44f — "nothing
+# in this diff pins a vault item's prose, so a later sweep could drop it with no
+# test going red", "that prose arrived in a nightly writer's vault commit, not
+# this diff, and no test anywhere references it", both a legitimate `partial` —
+# were voided as denials, the void ceiling then said abort, and the author never
+# saw the finding. Now the denial must be one clause long: the diff (adds|has|…)
+# no test, the diff does not add a test, no test was added by the diff.
+_DENIAL_SUBJECT = r"(?:diff|round|change|commit|patch)(?:'s)?"
+_DENIAL_VERB = r"(?:adds|added|contains|carries|includes|introduces|has|touches)"
 _ADDED_TEST_DENIAL_RX = re.compile(
-    r"(?:diff|round|change|commit|patch)\b[^.\n]{0,80}?\bno\s+(?:such\s+|new\s+|added\s+)?"
-    r"tests?\b"
+    rf"\b{_DENIAL_SUBJECT}\s+{_DENIAL_VERB}\s+"
+    r"no\s+(?:such\s+|new\s+|added\s+)?tests?\b"
+    # "the diff adds no minting code and no test": one verb, two objects.
+    rf"|\b{_DENIAL_SUBJECT}\s+{_DENIAL_VERB}\s+no\s+[^.;,\n]{{1,40}}?\s+(?:and|or|nor)\s+"
+    r"(?:no\s+)?(?:new\s+)?tests?\b"
+    rf"|\b{_DENIAL_SUBJECT}\s+(?:does\s+not|doesn't|did\s+not|didn't)\s+"
+    r"(?:add|contain|carry|include|introduce|have)\s+(?:a\s+|any\s+)?(?:such\s+|new\s+)?tests?\b"
+    r"|\bno\s+(?:new\s+|added\s+)?tests?\s+(?:is|are|was|were)\s+(?:added|introduced)\s+"
+    rf"(?:by|in)\s+(?:this|the)\s+{_DENIAL_SUBJECT}\b"
     r"|\b(?:not|absent)\s+in\s+this\s+diff'?s\s+tests?\b", re.I)
 
 # Two judgments the grader makes about each finding, and the whole of what
@@ -1425,7 +1474,8 @@ def build_prompt(*, contract: dict, diff: str, diff_truncated: bool,
                  changed_tests: list[str], test_counts: dict,
                  worktree: Path, run_tests: Path,
                  prior_reviews: list[dict] | None = None,
-                 pre_existing_failures: list[str] | None = None) -> str:
+                 pre_existing_failures: list[str] | None = None,
+                 run_tests_timeout_s: int = 0) -> str:
     clauses = "\n".join(f"{i}. {c}" for i, c in enumerate(contract["clauses"], 1))
     counts = ", ".join(f"{k}={v}" for k, v in test_counts.items()
                        if k in ("passed", "failed", "skipped", "collected")) or "unknown"
@@ -1443,6 +1493,15 @@ def build_prompt(*, contract: dict, diff: str, diff_truncated: bool,
     # `parse_review` enforces in Python either way.
     rung_state = ("it already did" if test_counts else
                   "the gate checks that after you answer, and such a `met` falls if it did not")
+    # 2026-12-24: 23 of 28 grader timeouts were the grader re-running a whole
+    # changed test file the tests rung runs anyway. Said here, beside the
+    # suite line, so the cheap move (one node) is the one the prompt names.
+    suite += ("The gate's tests rung runs every changed test file in full, so do not "
+              "re-run a whole file: run the single node ids a clause needs "
+              "(`file.py::test_name`)"
+              + (f"; each call is stopped after {int(run_tests_timeout_s)} s"
+                 if run_tests_timeout_s and int(run_tests_timeout_s) > 0 else "")
+              + ". ")
     amendments = _amendments_block(list(contract.get("amendments") or []))
     human = _human_clauses_block(list(contract.get("human_clauses") or []))
     prior = _prior_reviews_block(prior_reviews or [])
@@ -1609,7 +1668,8 @@ def backend_url(root: Path | None = None) -> str:
         return "http://127.0.0.1:8080"
 
 
-def write_run_tests(scratch: Path, *, worktree: Path, python: Path, env: dict) -> Path:
+def write_run_tests(scratch: Path, *, worktree: Path, python: Path, env: dict,
+                    call_timeout_s: int | None = None) -> Path:
     """The one way the grader may run pytest: cwd, interpreter and scratch
     state baked in, so a grader-run suite cannot write live automod state.
 
@@ -1623,11 +1683,23 @@ def write_run_tests(scratch: Path, *, worktree: Path, python: Path, env: dict) -
     scratch.mkdir(parents=True, exist_ok=True)
     script = scratch / "run_tests.sh"
     exports = "\n".join(f"export {k}={json.dumps(str(v))}" for k, v in sorted(env.items()))
+    pytest_cmd = (f"{json.dumps(str(python))} -m pytest -q -p no:cacheprovider "
+                  f"-m {shlex.quote(TESTS_MARK_EXPR)} \"$@\"")
+    cap = run_tests_timeout_s() if call_timeout_s is None else int(call_timeout_s)
+    if cap > 0:
+        # One call may not eat the grader's whole clock (2026-12-24): `timeout`
+        # stops it, and the line it prints is the instruction the grader needs.
+        body = (f"timeout -k 10 {cap} {pytest_cmd}\nrc=$?\n"
+                f"if [ \"$rc\" -eq 124 ] || [ \"$rc\" -eq 137 ]; then\n"
+                f"  echo \"run_tests.sh: stopped after {cap}s. The gate's tests rung already "
+                f"ran every changed test file in full; run single node ids "
+                f"(file.py::test_name), not whole files.\"\nfi\nexit $rc\n")
+    else:
+        body = f"exec {pytest_cmd}\n"
     script.write_text(
         "#!/bin/sh\n# Written by the automod review rung. Runs pytest against the round's\n"
         "# worktree with the gate's own interpreter and scratch state.\n"
-        f"{exports}\ncd {json.dumps(str(worktree))} || exit 2\n"
-        f"exec {json.dumps(str(python))} -m pytest -q -p no:cacheprovider -m {shlex.quote(TESTS_MARK_EXPR)} \"$@\"\n",
+        f"{exports}\ncd {json.dumps(str(worktree))} || exit 2\n" + body,
         encoding="utf-8")
     script.chmod(0o755)
     return script
@@ -1877,7 +1949,7 @@ def grade(*, round_id: str, worktree: Path, base: str, contract: dict,
           max_turns: int = REVIEW_MAX_TURNS,
           prior_reviews: list[dict] | None = None,
           pre_existing_failures: list[str] | None = None,
-          on_session=None) -> dict:
+          on_session=None, cancel_on_timeout: bool = True) -> dict:
     """One grading turn on the live backend, for a code round. Never raises.
 
     `on_session(session_id)` is called once the grader's session exists and
@@ -1891,15 +1963,19 @@ def grade(*, round_id: str, worktree: Path, base: str, contract: dict,
     worktree = Path(worktree)
     changed_tests = TP.pick_test_files(changed_paths, worktree)
     diff, truncated = diff_text(worktree, base)
-    run_tests = write_run_tests(scratch_dir, worktree=worktree, python=python, env=child_env)
+    cap = run_tests_timeout_s()
+    run_tests = write_run_tests(scratch_dir, worktree=worktree, python=python, env=child_env,
+                                call_timeout_s=cap)
     prompt = build_prompt(contract=contract, diff=diff, diff_truncated=truncated,
                           prior_reviews=prior_reviews,
                           changed_tests=changed_tests, test_counts=test_counts,
                           worktree=worktree, run_tests=run_tests,
-                          pre_existing_failures=pre_existing_failures)
+                          pre_existing_failures=pre_existing_failures,
+                          run_tests_timeout_s=cap)
     return run_grader(prompt=prompt, item_id=contract["id"], round_id=round_id,
                       backend=backend, sessions_dir=sessions_dir, timeout=timeout,
-                      model=model, max_turns=max_turns, on_session=on_session)
+                      model=model, max_turns=max_turns, on_session=on_session,
+                      cancel_on_timeout=cancel_on_timeout)
 
 
 def cancel_grader(session_id: str, *, backend: str | None = None, timeout: float = 10.0) -> bool:
@@ -2888,8 +2964,21 @@ def run_grader(*, prompt: str, item_id: int, round_id: str, backend: str | None 
                unavailable_wait_s: float = DEFAULT_UNAVAILABLE_WAIT_S,
                final_schema: dict | None = None,
                final_schema_prompt: str = "",
-               on_session=None) -> dict:
+               on_session=None, late_wait_s: float | None = None,
+               cancel_on_timeout: bool = True) -> dict:
     """POST one grading turn to the live backend and collect its `done`.
+
+    **A client timeout is not the end of the grade** (2026-12-24). The clock is
+    checked by `_grade_once` independently of SSE traffic — a grader inside a
+    long Bash call sends no bytes — and when it runs out the turn is still
+    running on the backend, which does not cancel a turn its client left. So the
+    grader's session file is read for its final row for up to `late_wait_s`
+    (`automod.review.late_verdict_wait_s`, default `LATE_VERDICT_WAIT_S`) before
+    the timeout stands; a verdict found there is the answer, and the report
+    says so under `late_verdict`. A timeout that stands carries
+    `blocker_kind: grader_timeout`, and (unless `cancel_on_timeout` is False, as
+    for a prefetch) its turn is cancelled best effort so it does not go on
+    running tests in a checkout the gate is about to drop.
 
     `final_schema` defaults to `REVIEW_SCHEMA`, the full clause-by-clause
     review; the confirm reader of #1903 passes `CONFIRM_SCHEMA` instead, the
@@ -2942,14 +3031,17 @@ def run_grader(*, prompt: str, item_id: int, round_id: str, backend: str | None 
             pass
     report: dict = {"ok": False, "error": "", "session_id": session_id, "structured": None,
                     "structured_error": "", "text": "", "stop_reason": None, "duration_s": 0.0,
-                    "retries": 0, "waited_s": 0.0}
+                    "retries": 0, "waited_s": 0.0, "sessions_dir": str(sessions_dir)}
+    late_wait = late_verdict_wait_s() if late_wait_s is None else max(0.0, float(late_wait_s))
     overall_started = time.time()
     attempt = 0
+    stream = None
     while True:
-        _grade_once(report, backend=backend, payload_prompt=prompt,
-                    session_id=session_id, timeout=timeout, model=model,
-                    max_turns=max_turns, final_schema=final_schema,
-                    final_schema_prompt=final_schema_prompt)
+        stream = _grade_once(report, backend=backend, payload_prompt=prompt,
+                             session_id=session_id, timeout=timeout, model=model,
+                             max_turns=max_turns, final_schema=final_schema,
+                             final_schema_prompt=final_schema_prompt,
+                             read_grace_s=late_wait)
         if report["ok"] or not _is_unavailable(report["error"]):
             break
         if report.get("saw_event"):
@@ -2967,6 +3059,20 @@ def run_grader(*, prompt: str, item_id: int, round_id: str, backend: str | None 
         report["retries"] += 1
         attempt += 1
         report["error"] = ""
+    if not report["ok"] and is_grader_timeout(report["error"]):
+        report["blocker_kind"] = BLOCKER_GRADER_TIMEOUT
+        if late_wait > 0:
+            await_late_verdict(report, sessions_dir=sessions_dir, budget_s=late_wait,
+                               stream=stream)
+        if not report["ok"] and cancel_on_timeout:
+            # Nothing will read this turn now, and the gate drops its checkout
+            # next: stop it rather than let it go on running tests there. A
+            # prefetch passes False: its checkout lives until the rung joins it,
+            # and the join reads the session once more (`gate._prefetch_failure`).
+            try:
+                cancel_grader(session_id, backend=backend)
+            except Exception:  # noqa: BLE001 — best effort, as cancel_grader itself is
+                pass
     report["duration_s"] = round(time.time() - overall_started, 1)
     # The other half of #4562: a review that ran is as countable as one that was
     # held. Status is read off the same report the caller sees, so the row cannot
@@ -2981,12 +3087,22 @@ def run_grader(*, prompt: str, item_id: int, round_id: str, backend: str | None 
 def _grade_once(report: dict, *, backend: str, payload_prompt: str, session_id: str,
                 timeout: float, model: str, max_turns: int,
                 final_schema: dict | None = None,
-                final_schema_prompt: str = "") -> None:
-    """One POST. Fills `report` in place; never raises."""
+                final_schema_prompt: str = "",
+                read_grace_s: float = 0.0) -> "_StreamWatch":
+    """One POST. Fills `report` in place; never raises.
+
+    The stream is read on a daemon thread and the clock is kept here, so the
+    timeout fires at `timeout` whether or not the backend is sending anything —
+    it used to be checked only when the next SSE event arrived, and a grader
+    inside a 600 s Bash call sends none (17 of last week's 28 timeouts read
+    `review exceeded`, 11 more were the socket giving up at the same 600 s).
+    The socket itself waits `timeout + read_grace_s`, so the reader can still
+    take the `done` frame while `await_late_verdict` watches the session file.
+    Returns the watch, which that function reads.
+    """
     prompt = payload_prompt
     report["error"] = ""
     report["saw_event"] = False
-    started = time.time()
     payload = {
         "session_id": session_id, "text": prompt, "model": model,
         "priority": 1, "max_turns": int(max_turns),
@@ -3004,39 +3120,69 @@ def _grade_once(report: dict, *, backend: str, payload_prompt: str, session_id: 
             "found, not a new judgment; a `met` without evidence_path, test_node_id "
             "and how_verified=ran|read will be downgraded."),
     }
-    try:
-        for name, data in _post_stream(f"{backend}/api/message/stream", payload, timeout):
-            report["saw_event"] = True
-            if name == "error":
-                report["error"] = (report["error"] + " " + str(data)[:300]).strip()
-            elif name == "done":
-                report["text"] = str(data.get("response") or "")
-                report["stop_reason"] = data.get("stop_reason")
-                report["structured"] = data.get("structured")
-                report["structured_error"] = str(data.get("structured_error") or "")
-                # #2459: what the restatement cost, so a divergence can be
-                # attributed. Copied only when the frame carries the key — a turn
-                # with no final schema has none, and `report.get(key)` would then
-                # hand a caller a `None` to write into an int column.
-                for _key in (FINALIZER_OUTPUT_TOKENS, FINALIZER_REASONING_TOKENS):
-                    if _key in data:
-                        report[_key] = data.get(_key)
-                break
-            if time.time() - started > timeout:
-                report["error"] = f"review exceeded {timeout}s"
-                break
-    except urllib.error.HTTPError as e:
-        body = ""
+    watch = _StreamWatch()
+    url = f"{backend}/api/message/stream"
+
+    def _read() -> None:
         try:
-            body = e.read().decode("utf-8", "replace")[:300]
-        except Exception:
-            pass
-        report["error"] = f"HTTP {e.code}: {body}"
-    except Exception as e:
-        report["error"] = f"{type(e).__name__}: {str(e)[:300]}"
+            for name, data in _post_stream(url, payload, float(timeout) + float(read_grace_s)):
+                watch.saw_event = True
+                if name == "error":
+                    watch.error = (watch.error + " " + str(data)[:300]).strip()
+                elif name == "done":
+                    watch.done = data if isinstance(data, dict) else {}
+                    break
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                pass
+            watch.error = f"HTTP {e.code}: {body}"
+        except Exception as e:  # noqa: BLE001 — the report carries it
+            watch.error = f"{type(e).__name__}: {str(e)[:300]}"
+        finally:
+            watch.finished.set()
+
+    threading.Thread(target=_read, name=f"review-stream-{session_id}", daemon=True).start()
+    watch.finished.wait(max(0.0, float(timeout)))
+    report["saw_event"] = watch.saw_event
+    if watch.finished.is_set():
+        report["error"] = watch.error
+        if watch.done is not None:
+            _apply_done(report, watch.done)
+    else:
+        report["error"] = f"review exceeded {timeout}s"
     if report["structured"] is None and not report["error"]:
         report["error"] = report["structured_error"] or "turn ended without a structured review"
     report["ok"] = isinstance(report["structured"], dict)
+    return watch
+
+
+class _StreamWatch:
+    """What the stream reader thread of one `_grade_once` saw. Written by that
+    thread only; read after `finished` is set."""
+
+    def __init__(self) -> None:
+        self.finished = threading.Event()
+        self.saw_event = False
+        self.error = ""
+        self.done: dict | None = None
+
+
+def _apply_done(report: dict, data: dict) -> None:
+    """Copy a `done` frame's answer onto `report`."""
+    report["text"] = str(data.get("response") or "")
+    report["stop_reason"] = data.get("stop_reason")
+    report["structured"] = data.get("structured")
+    report["structured_error"] = str(data.get("structured_error") or "")
+    # #2459: what the restatement cost, so a divergence can be
+    # attributed. Copied only when the frame carries the key — a turn
+    # with no final schema has none, and `report.get(key)` would then
+    # hand a caller a `None` to write into an int column.
+    for _key in (FINALIZER_OUTPUT_TOKENS, FINALIZER_REASONING_TOKENS):
+        if _key in data:
+            report[_key] = data.get(_key)
 
 
 # ── judging the judge ────────────────────────────────────────────────────
@@ -4041,7 +4187,8 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
                  n_clauses: int, require_tests: bool = True,
                  tests_passed: bool = False, changed_paths=(),
                  repo: Path | None = None, added_tests: int = 0,
-                 pre_existing_failures=frozenset(), clause_texts=()) -> dict | None:
+                 pre_existing_failures=frozenset(), clause_texts=(),
+                 node_results: dict | None = None) -> dict | None:
     """The grader's object, validated, with `met` downgraded where the
     evidence does not hold up. None if unusable. `require_tests=False` is
     the vault shape: prose has no pytest node to point at, and — since #3105 —
@@ -4121,6 +4268,7 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
     # never off a caller's flag — a round cannot grant itself the exemption.
     rail_stale = stale_citation_rail(changed_paths)
     rail_demoted = 0
+    strict_nodes = require_tests and node_rail_strict()
     clauses: list[dict] = []
     downgraded: list[int] = []
     broken: dict[int, list[str]] = {}
@@ -4299,6 +4447,22 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
                     why.append("test_node_id not in a test file this diff changed")
                 elif reason:
                     accepted.append(reason)
+                if node_holds and strict_nodes:
+                    # Finding 7: the FILE holding is not the NODE existing. Its `def`
+                    # at the graded head, and its pass where the rung's per-node
+                    # results for that file are in hand (`node_results`).
+                    ghosts = undefined_test_nodes(node, worktree=worktree, changed=changed)
+                    unpassed = ([] if ghosts else
+                                unpassed_test_nodes(node, node_results or {},
+                                                    worktree=worktree, changed=changed))
+                    if ghosts:
+                        why.append(f"test_node_id names {ghosts[0][:160]}, which no `def` "
+                                   f"defines at the graded head")
+                    elif unpassed:
+                        why.append(f"test_node_id {unpassed[0][0][:160]} did not pass in the "
+                                   f"tests rung ({unpassed[0][1]})")
+                    if why:
+                        accepted = []
             if not path:
                 # Absence waives the path rail only beside a node that holds
                 # on its own — a changed test file, not a second waiver: a
@@ -4600,6 +4764,10 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
             "citation_note": citation_standing_note(rail_stale, rail_demoted),
             # Absent means "no amendments were shown", which is the same as ok.
             "amendments_ok": amend_ok if isinstance(amend_ok, bool) else True,
+            # Whether the grader ANSWERED the amendment question at all (finding 12,
+            # 2026-12-24): a missing key used to ratify whatever it was shown.
+            # `gate._settle_amendments` ratifies on silence only a passing review.
+            "amendments_answered": isinstance(amend_ok, bool),
             "amendments_note": " ".join(str(obj.get("amendments_note") or "").split())[:600],
             # Absent means every clause index the grader sent was readable.
             **({"clauses_unreadable": unreadable} if unreadable else {})}
@@ -5274,3 +5442,368 @@ def summarize_clause_rows(clauses: object) -> str:
     named = [f"{counts[v]} {v}" for v in CLAUSE_VERDICTS if counts.get(v)]
     named += [f"{n} {v}" for v, n in sorted(counts.items()) if v not in CLAUSE_VERDICTS]
     return f"{', '.join(named)} of {len(rows)}"
+
+
+# ── 2026-12-24: reading the verdicts the rung already paid for ─────────────
+#
+# `scratch/review/review-the-review-rung.md` finding 1: the gate's client hung
+# up at `REVIEW_TIMEOUT_S` while the grader was inside a long Bash test run, and
+# in 27 of 28 such sessions the turn went on to a complete structured verdict
+# that no reader ever opened. The grader writes that verdict onto its own
+# session file (the final assistant row's `structured`, beside
+# `stats.structured_error` — `app/routers/messages.py` persists the same dict
+# it sends in `done`), so reading it needs no backend call at all.
+
+def _review_cfg(key: str, default):
+    """`automod.review.<key>` from config, or `default`. Never raises."""
+    try:
+        from app.config import CONFIG
+        return ((CONFIG.get("automod") or {}).get("review") or {}).get(key, default)
+    except Exception:  # noqa: BLE001 — an unreadable config is the default
+        return default
+
+
+def _cfg_number(key: str, default: float) -> float:
+    raw = _review_cfg(key, default)
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def late_verdict_wait_s() -> float:
+    """`automod.review.late_verdict_wait_s`, else `LATE_VERDICT_WAIT_S`; 0 = off."""
+    return _cfg_number("late_verdict_wait_s", LATE_VERDICT_WAIT_S)
+
+
+def run_tests_timeout_s() -> int:
+    """`automod.review.run_tests_timeout_s`, else `RUN_TESTS_CALL_TIMEOUT_S`; 0 = no cap."""
+    return int(_cfg_number("run_tests_timeout_s", RUN_TESTS_CALL_TIMEOUT_S))
+
+
+def is_grader_timeout(error: object) -> bool:
+    """Whether a `run_grader` error is the client clock running out.
+
+    Both spellings the ledger carries: `review exceeded 600.0s` (the wall clock)
+    and `TimeoutError: timed out` / `The read operation timed out` (the socket).
+    A backend that is still landing is `_is_unavailable`, not this."""
+    e = str(error or "").lower()
+    return "review exceeded" in e or "timed out" in e
+
+
+def row_is_grader_timeout(row: dict) -> bool:
+    """A `review` ledger row that recorded a grader timeout, new shape or old."""
+    if not isinstance(row, dict) or row.get("ok"):
+        return False
+    return (row.get("blocker_kind") == BLOCKER_GRADER_TIMEOUT
+            or (not row.get("unreliable") and not row.get("operator_hold")
+                and is_grader_timeout(row.get("error"))))
+
+
+def session_verdict(sessions_dir: Path | str, session_id: str) -> dict | None:
+    """The finished turn's answer off a grader's session file, or None.
+
+    None while the turn is still running (no final row yet), when the file is
+    missing, or when it is caught mid-write. A final row is the assistant row
+    whose `stats` carries `num_turns` — the one the router writes when the turn
+    ends — and one grading session holds one turn, so the newest such row is
+    the answer. Returns `{structured, structured_error, text, finished}`;
+    `structured` is None for a turn that ended without one, which is a finished
+    answer too (the caller stops waiting).
+    """
+    if not session_id:
+        return None
+    path = Path(sessions_dir) / f"{session_id}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for row in reversed(data.get("messages") or [] if isinstance(data, dict) else []):
+        if not isinstance(row, dict) or row.get("role") != "assistant":
+            continue
+        stats = row.get("stats")
+        if not isinstance(stats, dict) or "num_turns" not in stats:
+            continue
+        structured = row.get("structured")
+        if not isinstance(structured, dict):
+            structured = stats.get("structured") if isinstance(stats.get("structured"), dict) else None
+        text = ""
+        content = row.get("content")
+        if isinstance(content, list):
+            text = "".join(str(c.get("text") or "") for c in content if isinstance(c, dict))
+        elif isinstance(content, str):
+            text = content
+        return {"structured": structured,
+                "structured_error": str(stats.get("structured_error") or ""),
+                "text": text, "finished": True,
+                "cancelled": bool(row.get("cancelled"))}
+    return None
+
+
+def await_late_verdict(report: dict, *, sessions_dir: Path | str | None = None,
+                       budget_s: float = LATE_VERDICT_WAIT_S,
+                       poll_s: float = LATE_VERDICT_POLL_S, stream=None) -> bool:
+    """Read a timed-out grade's verdict where the grader left it. Never raises.
+
+    Waits up to `budget_s` for either the stream reader (`stream`, the watch
+    `_grade_once` returned, which may still take the `done` frame) or the
+    session file to show the finished turn. On a verdict `report` becomes the
+    `ok` answer it would have been had the client waited, with `late_verdict`
+    saying where it came from and how late; a turn that finished WITHOUT a
+    verdict ends the wait at once with that turn's own `structured_error`. On
+    neither, `report` keeps its timeout and `late_verdict.recovered` is False.
+    `budget_s` 0 is one look and no wait — what the gate does at a join.
+    """
+    session_id = str(report.get("session_id") or "")
+    sessions_dir = sessions_dir or report.get("sessions_dir") or ""
+    started = time.monotonic()
+    deadline = started + max(0.0, float(budget_s))
+    timeout_error = str(report.get("error") or "")
+    while True:
+        found = None
+        via = ""
+        if stream is not None and getattr(stream, "finished", None) is not None \
+                and stream.finished.is_set() and stream.done is not None:
+            found = {"structured": stream.done.get("structured"),
+                     "structured_error": str(stream.done.get("structured_error") or ""),
+                     "text": str(stream.done.get("response") or ""),
+                     "stop_reason": stream.done.get("stop_reason"), "_done": stream.done}
+            via = "stream"
+        elif sessions_dir and session_id:
+            found = session_verdict(sessions_dir, session_id)
+            via = "session"
+        if found is not None:
+            waited = round(time.monotonic() - started, 1)
+            if isinstance(found.get("structured"), dict):
+                if "_done" in found:
+                    _apply_done(report, found["_done"])
+                else:
+                    report["structured"] = found["structured"]
+                    report["structured_error"] = found.get("structured_error") or ""
+                    report["text"] = found.get("text") or report.get("text") or ""
+                report["ok"] = True
+                report["error"] = ""
+                report.pop("blocker_kind", None)
+                report["late_verdict"] = {"recovered": True, "via": via, "waited_s": waited,
+                                          "timeout_error": timeout_error[:200]}
+                return True
+            # The turn ended and left no verdict: that is the answer, and waiting
+            # longer reads the same row.
+            why = found.get("structured_error") or "turn ended without a structured review"
+            report["error"] = f"{timeout_error}; the turn then ended without a verdict ({why})"[:400]
+            report["late_verdict"] = {"recovered": False, "via": via, "waited_s": waited,
+                                      "finished": True}
+            return False
+        now = time.monotonic()
+        if now >= deadline:
+            report["late_verdict"] = {"recovered": False, "waited_s": round(now - started, 1),
+                                      "finished": False}
+            return False
+        time.sleep(max(0.0, min(float(poll_s), deadline - now)))
+
+
+#: `external_reason` per `blocker_kind`, the sentence `gate.rung_review` records
+#: on an ungraded review. "grader unreachable" stays the word for the rest.
+REVIEW_EXTERNAL_REASONS = {BLOCKER_OPERATOR_HOLD: "operator hold",
+                           BLOCKER_GRADER_TIMEOUT: "grader timed out"}
+#: `retry_after_s` per `blocker_kind`. A hold is a person's, and the one that
+#: started all this lasted 27 h 21 m: 4 rounds re-gated 3-6 times each within
+#: minutes and were abandoned with green tests, so the hint is half an hour
+#: rather than the two minutes an engine blip needs.
+REVIEW_RETRY_AFTER_S = {BLOCKER_OPERATOR_HOLD: 1800, BLOCKER_GRADER_TIMEOUT: 120}
+REVIEW_RETRY_AFTER_DEFAULT_S = 120
+
+
+def review_blocker_kind(res: dict) -> str:
+    """The contract's `blocker_kind` for an ungraded `run_grader` answer, or ""."""
+    if not isinstance(res, dict) or res.get("ok"):
+        return ""
+    if res.get("operator_hold") or OPERATOR_HOLD_ERROR in str(res.get("error") or ""):
+        return BLOCKER_OPERATOR_HOLD
+    if res.get("blocker_kind") == BLOCKER_GRADER_TIMEOUT or is_grader_timeout(res.get("error")):
+        return BLOCKER_GRADER_TIMEOUT
+    return ""
+
+
+def review_retry_after_s(kind: str) -> int:
+    return int(REVIEW_RETRY_AFTER_S.get(kind, REVIEW_RETRY_AFTER_DEFAULT_S))
+
+
+def cited_pre_existing(structured, pre_existing, *, worktree=None, changed=()) -> list[str]:
+    """The test-node citations in a raw grader object that lean on a failure the
+    tests rung passed over as pre-existing — the same per-citation reading
+    `parse_review` vetoes with (`_cites_pre_existing`, after `_bare_node_target`).
+
+    The gate asks it of a prefetched verdict whose grader was not told which
+    failures predate the round (finding 3, 2026-12-24): only when one of ITS
+    citations is such a node is a told grader worth a second turn.
+    """
+    if not isinstance(structured, dict) or not pre_existing:
+        return []
+    pre = {str(n) for n in pre_existing}
+    out: list[str] = []
+    for raw in structured.get("clauses") or []:
+        if not isinstance(raw, dict):
+            continue
+        for tok in str(raw.get("test_node_id") or "").replace(",", " ").split():
+            target = (_bare_node_target(tok, worktree=Path(worktree), changed=set(changed))
+                      if worktree else tok)
+            if _cites_pre_existing(target, pre) and target not in out:
+                out.append(target)
+    return out
+
+
+#: How many ledger rows the review rung reads back. `state.read_events` decodes
+#: the file once per change and slices, so the window costs a slice, not a read;
+#: it was 1,000 until 2026-12-24, which this week was 21-48 h of ledger, so a
+#: round re-gated after a long hold lost its own prior reviews and its patch-id
+#: reuse (finding 12). The live file rotates monthly, which is the real bound.
+REVIEW_LEDGER_SCAN = 1_000_000
+
+
+def verdict_cache_on() -> bool:
+    """`automod.review.verdict_cache`, default on (gate.py's verdict cache)."""
+    return bool(_review_cfg("verdict_cache", True))
+
+
+def hold_precheck_on() -> bool:
+    """`automod.review.hold_precheck`, default on (`gate.Gate._review_hold_answer`)."""
+    return bool(_review_cfg("hold_precheck", True))
+
+
+# ── finding 7 (2026-12-24): a `met` stands on a node that exists and passed ──
+#
+# `_node_rail` checked only the FILE part of `test_node_id` against the changed
+# tests, so `tests/test_automod_review.py::test_this_node_does_not_exist_anywhere_zzz`
+# with `evidence_path: CLAUDE.md` and `how_verified: read` stood as `met`. Live
+# rate 1 of 390 node citations (SM_20261219_020408 clause 5, a pass). Two checks,
+# per `::` citation: its function is DEFINED at the graded head, and where the
+# tests rung's per-node junit results for its file are in hand, it PASSED there.
+# `automod.review.node_rail_strict: false` turns both off.
+
+def node_rail_strict() -> bool:
+    return bool(_review_cfg("node_rail_strict", True))
+
+
+def _cited_node_tokens(node: str, *, worktree: Path, changed) -> list[str]:
+    """Every `path::…::name` a `test_node_id` names, bare names resolved first."""
+    out: list[str] = []
+    for tok in str(node or "").replace(",", " ").split():
+        target = _bare_node_target(tok, worktree=worktree, changed=changed)
+        target = target.strip("`'\"(),;")
+        if "::" in target and target not in out:
+            out.append(target)
+    return out
+
+
+def _node_parts(target: str) -> tuple[str, str, str]:
+    """`(file, name, name_with_params)` of one `path::…::name[params]` citation."""
+    file_part = _trim_citation_prefix((target.split("::", 1)[0].strip().split() or [""])[0])
+    last = target.rsplit("::", 1)[-1].strip().strip("`'\"(),;")
+    return file_part, last.split("[", 1)[0], last
+
+
+def undefined_test_nodes(node: str, *, worktree: Path, changed=()) -> list[str]:
+    """The cited nodes whose function no `def` defines in their file at the graded head.
+
+    Only a citation whose file exists is judged here: a file that is not there is
+    the phantom-file rail's (`_test_file_cited`), which voids rather than downgrades.
+    """
+    worktree = Path(worktree)
+    out: list[str] = []
+    for target in _cited_node_tokens(node, worktree=worktree, changed=changed):
+        rel, name, _ = _node_parts(target)
+        if not rel or not re.fullmatch(r"[A-Za-z_]\w*", name or ""):
+            continue
+        try:
+            body = (worktree / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not re.search(r"^\s*(?:async\s+)?def\s+" + re.escape(name) + r"\s*\(", body, re.M):
+            out.append(target)
+    return out
+
+
+def junit_node_results(reports) -> dict[str, dict[str, set[str]]]:
+    """`{file: {name: {kinds}}}` over the tests rung's junit reports, or `{}`.
+
+    Read through `predating._read_report` / `_file_of`, the reader the rung's own
+    lineage check uses, so the two cannot disagree about what a report says. A
+    report that does not read contributes nothing: an unreadable report is no
+    evidence, never a failure.
+    """
+    from scripts.automod import predating as PR  # noqa: PLC0415 — only the gate asks
+    out: dict[str, dict[str, set[str]]] = {}
+    for path in reports or []:
+        nodes, why = PR._read_report(Path(path))
+        if why:
+            continue
+        for n in nodes:
+            rel = PR._file_of(n.get("file") or "", n.get("classname") or "", set())
+            if rel and n.get("name"):
+                out.setdefault(rel, {}).setdefault(str(n["name"]), set()).add(str(n["kind"]))
+    return out
+
+
+def unpassed_test_nodes(node: str, results: dict, *, worktree: Path,
+                        changed=()) -> list[tuple[str, str]]:
+    """`(citation, what the tests rung recorded)` for each cited node whose FILE the
+    rung ran but which did not pass there. A file the rung did not run is not judged."""
+    if not results:
+        return []
+    out: list[tuple[str, str]] = []
+    for target in _cited_node_tokens(node, worktree=Path(worktree), changed=changed):
+        rel, base, full = _node_parts(target)
+        ran = results.get(rel)
+        if not ran:
+            continue
+        kinds: set[str] = set()
+        for name, seen in ran.items():
+            if name == full or ("[" not in full and name.split("[", 1)[0] == base):
+                kinds |= set(seen)
+        if "passed" in kinds:
+            continue
+        out.append((target, "/".join(sorted(kinds)) if kinds else "not in its run"))
+    return out
+
+
+# ── finding 9 (2026-12-24): the grader's agreement with itself ─────────────
+#
+# Pairing each discarded prefetch verdict with the serial re-grade of the same
+# head, 7 of 49 round decisions differed (3 pass to refuse, 4 refuse to pass) and
+# clause agreement was 184/202. Where the rung holds both verdicts of one head
+# — a prefetch discarded for citing a pre-existing node, then the told re-grade —
+# the comparison is free, so it rides the review row as `self_agreement`.
+
+def _raw_decision(structured: dict) -> tuple[str, dict[int, str]]:
+    """`(pass|refuse, {clause: verdict})` read off a raw grader object — the
+    grader's own answer, before any Python rail, which is what a re-ask varies."""
+    grouped: dict[int, list[dict]] = {}
+    for raw in structured.get("clauses") or []:
+        if not isinstance(raw, dict):
+            continue
+        try:
+            idx = int(raw.get("clause") or 0)
+        except (TypeError, ValueError):
+            continue
+        if idx >= 1:
+            grouped.setdefault(idx, []).append(raw)
+    verdicts = {i: str(merge_clause_verdicts(es).get("verdict") or "").strip().lower()
+                for i, es in sorted(grouped.items())}
+    sound = str(structured.get("premise") or "").strip().lower() == "sound"
+    ok = sound and bool(verdicts) and all(v in ("met", "post_landing") for v in verdicts.values())
+    return ("pass" if ok else "refuse"), verdicts
+
+
+def self_agreement(first: dict | None, second: dict | None, *,
+                   first_session: str = "") -> dict | None:
+    """How two grades of one question agree, or None unless both are objects."""
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return None
+    d1, v1 = _raw_decision(first)
+    d2, v2 = _raw_decision(second)
+    both = sorted(set(v1) | set(v2))
+    return {"other_session": str(first_session or ""),
+            "decisions": [d1, d2], "decision_agrees": d1 == d2,
+            "clauses_agree": sum(1 for i in both if v1.get(i) == v2.get(i)),
+            "clauses": len(both)}

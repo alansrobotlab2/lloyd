@@ -127,7 +127,7 @@ def secondary_grader_fn(*, prompt: str, final_schema: dict | None = None,
         resp = (post or _post)(f"{base}/v1/chat/completions", body, timeout)
         msg = (resp.get("choices") or [{}])[0].get("message") or {}
         text = (msg.get("content") or "").strip()
-        structured = json.loads(text) if text else None
+        structured = parse_answer(text, final_schema)
         out = {"ok": isinstance(structured, dict), "structured": structured,
                "session_id": "", "error": "" if isinstance(structured, dict)
                else "the secondary returned no JSON object", "model": served}
@@ -151,3 +151,53 @@ def confirm_engine() -> str:
 def confirm_engine_fn():
     """The `run_grader_fn` the gate's confirm step should use: None = the grader."""
     return secondary_grader_fn if confirm_engine() == ENGINE_SECONDARY else None
+
+
+def parse_answer(text: str, schema: dict | None = None) -> dict | None:
+    """The JSON object in a secondary answer, read defensively. Never raises.
+
+    `secondary_grader_fn` used to `json.loads` the whole `content`, and the slot's
+    current occupant does not enforce `response_format: json_schema` on a plain
+    answer (config.yaml `automod.review.confirm_engine`; architecture/vllm.md
+    §1.2), so an answer wrapped in a ```json fence, led by a sentence, or carrying a
+    stray `<think>` block raised `ValueError` and came back `ok: False` — which every
+    confirm path reads as "upheld". Every vote would then have been a silent
+    abstention (automod review, finding 11, 2026-12-24; read from code, the
+    endpoint was not called). Order: the whole text, then each fenced block, then
+    each balanced `{…}`; among candidates the first carrying every key the schema
+    requires wins, else the first object. None when nothing parses.
+    """
+    import re
+    body = re.sub(r"<think>.*?</think>", "", str(text or ""), flags=re.S).strip()
+    if not body:
+        return None
+    candidates: list[dict] = []
+
+    def _take(blob: str) -> None:
+        try:
+            obj = json.loads(blob)
+        except (ValueError, TypeError):
+            return
+        if isinstance(obj, dict) and obj not in candidates:
+            candidates.append(obj)
+
+    _take(body)
+    for blob in re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", body, re.S):
+        _take(blob)
+    for start in [i for i, ch in enumerate(body) if ch == "{"][:64]:
+        depth = 0
+        for j in range(start, len(body)):
+            if body[j] == "{":
+                depth += 1
+            elif body[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    _take(body[start:j + 1])
+                    break
+    if not candidates:
+        return None
+    required = [str(k) for k in ((schema or {}).get("required") or [])]
+    for obj in candidates:
+        if all(k in obj for k in required):
+            return obj
+    return candidates[0]

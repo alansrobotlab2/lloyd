@@ -204,9 +204,12 @@ def test_a_red_tests_rung_writes_no_review_and_spends_nothing(armed):
 
 
 def test_pre_existing_failures_discard_the_prefetch_and_grade_again_told(armed):
-    grader = _Grader()
-    armed["monkeypatch"].setattr(RV, "grade", grader)
+    # Since 2026-12-24 a prefetch is discarded over pre-existing failures only when
+    # its verdict CITES one (`concurrent_review_join_red`); this grader's clause
+    # rests on the red node, so the told re-grade is still bought.
     red = ["tests/test_old.py::test_red"]
+    grader = _Grader({**MET, "clauses": [{**MET["clauses"][0], "test_node_id": red[0]}]})
+    armed["monkeypatch"].setattr(RV, "grade", grader)
 
     def tests(g):
         # Both grades append to `grader.calls` from different threads — the
@@ -223,7 +226,6 @@ def test_pre_existing_failures_discard_the_prefetch_and_grade_again_told(armed):
         return _green(g, pre_existing_failures=red)
 
     report = _Gate(armed["tmp"], tests).run()
-    assert report.ok
     assert len(grader.calls) == 2
     serial = grader.calls[1]
     assert serial["pre_existing_failures"] == red
@@ -235,7 +237,12 @@ def test_pre_existing_failures_discard_the_prefetch_and_grade_again_told(armed):
     assert armed["parse"][-1]["pre_existing_failures"] == set(red)
 
 
-def test_a_head_that_moved_during_the_suite_is_graded_again(armed):
+def test_a_head_that_moved_during_the_suite_is_not_the_head_graded(armed):
+    """Until 2026-12-24 the rung re-read the live worktree's HEAD, so a commit the
+    author made while the suite ran was graded — a head this gate never tested — and
+    the prefetch of the tested head was thrown away. The rung now grades the head the
+    gate pinned on its report (`report.head`, what `land` reads back), so the
+    prefetch of that head is the answer (finding 12)."""
     grader = _Grader()
     armed["monkeypatch"].setattr(RV, "grade", grader)
 
@@ -244,11 +251,34 @@ def test_a_head_that_moved_during_the_suite_is_graded_again(armed):
         armed["head"]["now"] = "d" * 40
         return _green(g)
 
+    g = _Gate(armed["tmp"], tests)
+    assert g.report.head == HEAD
+    g.run()
+    assert len(grader.calls) == 1
+    rev = _reviews(armed["events"])
+    assert rev[0]["review_concurrent"] is True and rev[0]["head"] == HEAD
+
+
+def test_a_contract_that_moved_during_the_suite_is_graded_again(armed):
+    """What the prefetch key still catches within one gate: the question changing
+    under it (here the clauses, re-read live by the rung)."""
+    grader = _Grader()
+    armed["monkeypatch"].setattr(RV, "grade", grader)
+    clauses = {"now": ["the thing happens once"]}
+    armed["monkeypatch"].setattr(RV, "item_contract", lambda iid, ledger=None: {
+        "id": iid, "title": "t", "body": "b", "clauses": list(clauses["now"]), "path": ""})
+
+    def tests(g):
+        grader.started.wait(10)
+        g._pinned_contract = None
+        clauses["now"] = ["the thing happens twice"]
+        return _green(g)
+
     _Gate(armed["tmp"], tests).run()
     assert len(grader.calls) == 2
     rev = _reviews(armed["events"])
-    assert rev[0]["review_concurrent"] is False and rev[0]["head"] == "d" * 40
-    assert "head" in rev[0]["review_prefetch_discarded"]
+    assert rev[0]["review_concurrent"] is False
+    assert "clauses" in rev[0]["review_prefetch_discarded"]
 
 
 # ── the early answers are exactly what they were ─────────────────────────
@@ -425,6 +455,9 @@ def test_two_grades_under_two_served_models_record_two_values(armed, monkeypatch
     than a reuse of the first.
     """
     armed["monkeypatch"].setattr(RV, "grade", _Grader())
+    # A moved head is a new change, so its patch-id moves too: with one fixed patch-id
+    # the round's verdict cache (2026-12-24) would answer the second gate from the first.
+    monkeypatch.setattr(_Gate, "_patch_id", lambda self: "p" * 32 + armed["head"]["now"][:8])
     _resolver(monkeypatch, SERVED_A)
     _Gate(armed["tmp"], _green).run()
     armed["head"]["now"] = "d" * 40

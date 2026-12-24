@@ -511,7 +511,8 @@ def record_path() -> Path:
 
 
 def record_run(rows: list[dict], cases: list[dict], sets: list[str], *, repo: Path | None = None,
-               path: Path | None = None, now: float | None = None, partial: bool = False) -> dict:
+               path: Path | None = None, now: float | None = None, partial: bool = False,
+               grader_model_served: str | None = None) -> dict:
     """Append one row for this run. `partial` (an `--only` run) is written and
     marked, so the scorecard reader can leave it out of the trend.
 
@@ -522,7 +523,15 @@ def record_run(rows: list[dict], cases: list[dict], sets: list[str], *, repo: Pa
     rows — cause -> {"ok": n, "n": n}, with an `unlabelled` bucket for a graded case
     carrying no label — so the number in the record and the number on the terminal cannot
     come apart. `scorecard_reading` does not read it (its key list is the aggregate the
-    scorecard renders); this is the disk-side record, not a new row."""
+    scorecard renders); this is the disk-side record, not a new row.
+
+    `grader_model_served` (2026-12-24, finding 8) is what the grading engine said
+    it was serving when the run ended — `gate.grader_served_model`, the probe the
+    review ledger rows already carry (#3753). Only two runs existed, both before
+    the primary slot changed hands around 2026-12-20, and the record kept no model,
+    so the scorecard's grader error described a retired grader with nothing to say
+    so. The CLI resolves it; a caller that passes nothing writes no key, so a
+    test never probes an engine."""
     now = time.time() if now is None else now
     try:
         head = _git(repo or RT.LIVE_ROOT, "rev-parse", "HEAD")
@@ -537,6 +546,8 @@ def record_run(rows: list[dict], cases: list[dict], sets: list[str], *, repo: Pa
            "seconds": round(sum(float(x.get("seconds") or 0) for x in rows), 1),
            "verdicts": {f"{x.get('set')}/{x['name']}": x.get("kind") for x in rows},
            "by_cause": RC.agreement_by_cause(rows, rows)}
+    if grader_model_served:
+        row["grader_model_served"] = str(grader_model_served)
     path = path or record_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
@@ -573,7 +584,7 @@ def scorecard_reading(path: Path | None = None, *, now: float | None = None) -> 
     now = time.time() if now is None else now
     keys = ("false_met", "labelled_retry", "false_met_ci", "false_refusal", "labelled_pass",
             "false_refusal_ci", "ungraded", "false_met_by_source", "false_met_review_only",
-            "sets", "commit", "created_at")
+            "sets", "commit", "created_at", "grader_model_served")
     out = {"measured": True, "runs": len(runs), "age_days": round((now - last["ts"]) / 86400, 1),
            **{k: last.get(k) for k in keys}}
     if len(runs) > 1:
@@ -589,10 +600,12 @@ def render_scorecard_reading(reading: dict) -> str:
         return "— | no recorded calibration run (unmeasured, not zero)"
     def frac(k, n, ci):
         return (f"{k}/{n} ({ci[0]:.0%}–{ci[1]:.0%})" if n and ci else "unmeasured")
+    served = str(reading.get("grader_model_served") or "")
     return (f"false met {frac(reading['false_met'], reading['labelled_retry'], reading['false_met_ci'])}"
             f" | false refusal "
             f"{frac(reading['false_refusal'], reading['labelled_pass'], reading['false_refusal_ci'])}"
-            f"; {reading['age_days']:g} d old, run {reading['runs']}")
+            f"; {reading['age_days']:g} d old, run {reading['runs']}"
+            + (f"; graded by {served[:80]}" if served else ""))
 
 
 # ── the CLI half `review_tools.main` hands over ──────────────────────────
@@ -630,7 +643,16 @@ def cli(args) -> int:
     print("\n" + RC.render_agreement(RC.agreement_by_cause(rows, rows)))
     print(rates_line(rows, cases))
     if args.record:
-        row = record_run(rows, cases, sets, partial=bool(args.only))
+        row = record_run(rows, cases, sets, partial=bool(args.only),
+                         grader_model_served=served_grader())
         print(f"recorded → {record_path()} ({row['created_at']})")
     print(f"{sum(r['ok'] for r in rows)}/{len(rows)} agree")
     return 0 if rows and all(r["ok"] for r in rows) else 1
+
+
+def served_grader() -> str:
+    """What the grading slot serves now (`gate.grader_served_model`), for a record.
+    One `GET /v1/models` on the engine that just graded; `unknown` when it will not
+    say. Only the CLI calls it."""
+    from scripts.automod.gate import GRADER_MODEL_ALIAS, grader_served_model
+    return grader_served_model(GRADER_MODEL_ALIAS)

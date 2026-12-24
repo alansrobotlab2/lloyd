@@ -3980,8 +3980,10 @@ def wt_pair(tmp_path):
     (tmp_path / "app").mkdir()
     (tmp_path / "tests").mkdir()
     (tmp_path / "app" / "x.py").write_text("1\n" * 6)
+    # Line 1 defines the cited node (a `met` needs its `def` since 2026-12-24); still
+    # twelve lines.
     (tmp_path / "tests" / "test_pair.py").write_text(
-        "\n".join(f"# l{i}" for i in range(1, 13)) + "\n")
+        "def test_it(): pass\n" + "\n".join(f"# l{i}" for i in range(2, 13)) + "\n")
     return tmp_path
 
 
@@ -4222,7 +4224,7 @@ def test_a_mispaired_citation_no_longer_sends_the_round_back_for_a_re_gate(
     (tmp_path / "tests").mkdir()
     (tmp_path / "app" / "x.py").write_text("1\n" * 6)
     (tmp_path / "tests" / "test_pair.py").write_text(
-        "\n".join(f"# l{i}" for i in range(1, 13)) + "\n")
+        "def test_it(): pass\n" + "\n".join(f"# l{i}" for i in range(2, 13)) + "\n")
     events = _arm(monkeypatch, tmp_path, grade=_grader(_mispaired_obj()))
     ok, detail, data = _Gate(7, ["app/x.py", "tests/test_pair.py"],
                              tmp_path).rung_review()
@@ -6686,10 +6688,16 @@ _MULTI_CITATION = ("eval/refusal_detour_devset_2026-10.jsonl (30 rows), "
 def multi_wt(tmp_path):
     """#3565's head `961f2465` in miniature: the four changed paths at the line
     counts `wc -l` gives at that head, plus one long file no diff touched."""
+    node_file, node_name = _MULTI_NODE.split("::")
     for rel, n in _MULTI_LINES.items():
         target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("\n".join(f"line {i + 1}" for i in range(n)) + "\n")
+        lines = [f"line {i + 1}" for i in range(n)]
+        if rel == node_file:
+            # The cited node is DEFINED in its file (2026-12-24: a `met` needs its
+            # `def` at the graded head); the line count is unchanged.
+            lines[0] = f"def {node_name}(): pass"
+        target.write_text("\n".join(lines) + "\n")
     return tmp_path
 
 

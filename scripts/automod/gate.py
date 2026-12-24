@@ -3155,6 +3155,13 @@ class Gate:
         try:
             for name, fn in ladder:
                 if name == "tests":
+                    # An operator hold refuses every grade, so a round that owes one
+                    # does not spend a tests run first (finding 4, 2026-12-24).
+                    held = self._review_hold_answer()
+                    if held is not None:
+                        self._rung("review", lambda: held)
+                        self.report.ok = False
+                        return self.report
                     # The review's grading turn starts now and is joined at
                     # the review rung (`_take_review_prefetch`).
                     self._start_review_prefetch()
@@ -5768,6 +5775,18 @@ class Gate:
                 raise
         res, snapshot, started = bundle["res"], bundle["snapshot"], bundle["started"]
         grade_root, base_event = bundle["grade_root"], bundle["base_event"]
+        if res.get("late_verdict"):
+            # Read after the client's clock ran out (finding 1): the row says how
+            # late, so the scorecard can count verdicts the rung used to discard.
+            base_event["late_verdict"] = res["late_verdict"]
+        # Two grades of one head in hand: how the grader agreed with itself (finding
+        # 9), recorded and never acted on.
+        prev, self._discarded_verdict = self._discarded_verdict, None
+        if prev and not concurrent and res.get("ok"):
+            agreement = RV.self_agreement(prev["structured"], res.get("structured"),
+                                          first_session=prev["session_id"])
+            if agreement:
+                base_event["self_agreement"] = agreement
         # Whether the grade ran beside the tests rung, on every review row and
         # in the rung data, so the scorecard can tell the two paths apart and
         # a discarded prefetch says why.
@@ -5788,18 +5807,26 @@ class Gate:
         parsed = None
         try:
             if not res["ok"]:
+                # Three waits, one outcome — nobody's diff failed, so no attempt is
+                # spent — but a reader must tell them apart (#4562; 2026-12-24): a
+                # person's hold, a grader that ran out of clock (it was never
+                # unreachable: 34 of 35 timed-out graders went on to a verdict), and
+                # a backend that really did not answer.
+                kind = RV.review_blocker_kind(res)
                 S.append_event({**base_event, "ok": False, "blocking": False,
-                                "error": str(res.get("error") or "")[:400]})
+                                "error": str(res.get("error") or "")[:400],
+                                **({"blocker_kind": kind} if kind else {}),
+                                **({"operator_hold": res["operator_hold"]}
+                                   if res.get("operator_hold") else {}),
+                                **({"late_verdict": res["late_verdict"]}
+                                   if res.get("late_verdict") else {})})
                 return False, (f"review could not run: {res.get('error')} — the grader, not the "
                                f"diff; neither the item's attempt nor a review attempt is spent"), {
                                    "external_blocker": True, "external_failures": [],
-                                   # One outcome for both waits — nobody's diff failed, so no
-                                   # attempt is spent — but they are different waits, and #4562 is
-                                   # the cost of a record that could not tell them apart: a reader
-                                   # of this row is waiting on a person, not on a model server.
-                                   "external_reason": ("operator hold" if res.get("operator_hold")
-                                                       else "grader unreachable"),
-                                   "retry_after_s": 120,
+                                   "external_reason": RV.REVIEW_EXTERNAL_REASONS.get(
+                                       kind, "grader unreachable"),
+                                   **({"blocker_kind": kind} if kind else {}),
+                                   "retry_after_s": RV.review_retry_after_s(kind),
                                    "review_session": res.get("session_id"), **concurrency}
             parsed = RV.parse_review(res["structured"], worktree=grade_root,
                                      changed_tests=changed_tests, n_clauses=len(contract["clauses"]),
@@ -5825,7 +5852,13 @@ class Gate:
                                      # `clauses=` below — so a note quoting a literal
                                      # its own contract named is corroborated by the
                                      # input, not invented (#2567).
-                                     clause_texts=contract["clauses"])
+                                     clause_texts=contract["clauses"],
+                                     # Finding 7 (2026-12-24): the tests rung's own
+                                     # per-node results, where this process ran it, so
+                                     # a `met` stands on a node that PASSED there. A
+                                     # reused rung has no reports here and is not judged.
+                                     node_results=RV.junit_node_results(
+                                         list(getattr(self, "junit_reports", []) or [])))
         finally:
             self._drop_snapshot(snapshot)
         tree_note = (f" (citations validated against {head[:8] or 'the working tree'} "
@@ -6242,8 +6275,17 @@ class Gate:
         contract = {**contract, "amendments": [
             a for a in (contract.get("amendments") or [])
             if str(a.get("round_id") or "") == str(self.round_id)]}
-        head = W.head(self.worktree) or self.report.head or ""
-        reviews = [e for e in S.read_events(limit=1000) if e.get("event") == "review"]
+        # The commit the gate TESTED, which preflight pinned on the report (and
+        # `land` reads back), before the live worktree's HEAD: a commit the author
+        # made mid-gate is a head this gate never tested, and grading it would pass
+        # a review over untested code (finding 12, 2026-12-24).
+        head = self.report.head or W.head(self.worktree) or ""
+        # The whole live ledger, not its newest 1,000 rows (21-48 h of ledger in the
+        # week to 2026-12-23): a round re-gated after a long hold lost its own prior
+        # reviews and its patch-id reuse (finding 12). `read_events` slices a cached
+        # decode, so the window costs nothing.
+        reviews = [e for e in S.read_events(limit=RV.REVIEW_LEDGER_SCAN)
+                   if e.get("event") == "review"]
         prior = [e for e in reviews if e.get("round_id") == self.round_id]
         # What the GRADER is shown is the item's history, not the round's: a
         # re-offered round's first review otherwise judges `same_as_prior`
@@ -6280,6 +6322,13 @@ class Gate:
                 # so it is charged neither this ceiling nor the per-head count.
                 if e.get("unreliable"):
                     graded_total += 1
+                    voided_by_head.setdefault(str(e.get("head") or ""), []).append(e)
+                elif RV.row_is_grader_timeout(e):
+                    # 2026-12-24: a timeout no late read recovered graded nothing
+                    # either, and it is a TURN too (600 s + the late wait). It
+                    # shares the per-head ceiling with the voids, and stays out
+                    # of REVIEW_HARD_CAP: an engine that is slow is not a reason
+                    # to exhaust a round across heads.
                     voided_by_head.setdefault(str(e.get("head") or ""), []).append(e)
                 continue
             graded_total += 1
@@ -6373,18 +6422,32 @@ class Gate:
                 if "long enough to hold it" in str(cand):
                     pair = str(cand)
                     break
-            why = (f"review has voided {len(voids)} grades on this exact commit "
-                   f"{head[:8]} (ceiling {RV.REVIEW_VOIDS_PER_HEAD} per head) and nothing "
-                   f"has been committed since — no grading turn spent: the grader keeps "
-                   f"re-asking with a citation that is not in the tree it is handed")
+            timed_out = sum(1 for v in voids if RV.row_is_grader_timeout(v))
+            if timed_out == len(voids):
+                why = (f"review has timed out {len(voids)} times on this exact commit "
+                       f"{head[:8]} (ceiling {RV.REVIEW_VOIDS_PER_HEAD} per head) with no "
+                       f"verdict even after the late read, and nothing has been committed "
+                       f"since — no grading turn spent: the grader cannot finish this diff "
+                       f"inside its clock")
+                tail = (" — abort and report (automod_abort with this as the reason); a "
+                        "third grade of an unchanged head runs into the same clock, and the "
+                        "item comes back to the next round with it")
+            else:
+                why = (f"review has voided {len(voids)} grades on this exact commit "
+                       f"{head[:8]} (ceiling {RV.REVIEW_VOIDS_PER_HEAD} per head"
+                       + (f", {timed_out} of them grader timeouts" if timed_out else "")
+                       + ") and nothing "
+                       f"has been committed since — no grading turn spent: the grader keeps "
+                       f"re-asking with a citation that is not in the tree it is handed")
+                tail = (" — abort and report (automod_abort with this as the reason); a "
+                        "third grade of an unchanged head answers the same question with the "
+                        "same phantom citation, and the item comes back to the next round "
+                        "with it")
             why += f": {pair}" if pair else ""
-            return False, (
-                why + " — abort and report (automod_abort with this as the reason); a "
-                      "third grade of an unchanged head answers the same question with the "
-                      "same phantom citation, and the item comes back to the next round "
-                      "with it"), {
+            return False, (why + tail), {
                     "review_retry": True, "review_exhausted": True,
                     "review_voids_on_head": len(voids),
+                    **({"review_timeouts_on_head": timed_out} if timed_out else {}),
                     "review_unreliable": last.get("unreliable") or [],
                     "review_attempt": attempt,
                     "clauses": last.get("clauses") or []}
@@ -6469,9 +6532,39 @@ class Gate:
                       # rather than the ledger inferring them by head.
                       prior_reviews=ctx["item_history"],
                       pre_existing_failures=pre_existing_failures)
-        if on_session is not None:
-            kwargs["on_session"] = on_session
-        res = RV.grade(**kwargs)
+        shown = list(pre_existing_failures or [])
+        res = self._recall_verdict(ctx, shown)
+        if res is not None:
+            # A verdict this round already paid for and never delivered (finding 3).
+            base_event["review_verdict_reused"] = res.pop("verdict_reused", {})
+            # The engine that GRADED it, not the one serving now (finding 8).
+            if base_event["review_verdict_reused"].get("grader_model_served"):
+                base_event["grader_model_served"] = \
+                    base_event["review_verdict_reused"]["grader_model_served"]
+        else:
+            if on_session is not None:
+                # A prefetch: its timed-out turn is not cancelled in the thread,
+                # because the rung joins it later and reads its session again.
+                kwargs["cancel_on_timeout"] = False
+
+                def _on_session(sid, _cb=on_session):
+                    # Booked the moment the session exists: a gate that stops at
+                    # `tests` exits and kills this thread, and the grader's verdict
+                    # still lands in its session file for the next gate to read.
+                    self._remember_verdict(ctx, {"session_id": sid, "head": head,
+                                                 "pre_existing_shown": shown,
+                                                 "grader_model_served":
+                                                     base_event["grader_model_served"]})
+                    _cb(sid)
+                kwargs["on_session"] = _on_session
+            res = RV.grade(**kwargs)
+            if res.get("session_id"):
+                self._remember_verdict(ctx, {
+                    "session_id": res.get("session_id"), "head": head,
+                    "sessions_dir": str(res.get("sessions_dir") or ""),
+                    "structured": res.get("structured") if res.get("ok") else None,
+                    "pre_existing_shown": shown,
+                    "grader_model_served": base_event["grader_model_served"]})
         base_event.update({"session_id": res.get("session_id"),
                            "seconds": round(time.time() - started, 1),
                            # Waits the grader sat out because another
@@ -6491,6 +6584,42 @@ class Gate:
     # the grading turn (p50 ~280 s) starts when the suite (p50 ~150 s) does,
     # and is joined to the real tests result when the review rung is reached.
     # `automod.gate.concurrent_review: false` is the serial ladder exactly.
+
+    def _review_hold_answer(self):
+        """The review rung's refusal, given BEFORE the tests rung, when a person
+        holds the pool and this round owes a grade; None otherwise.
+
+        Finding 4 (2026-12-24): the hold was read only at dispatch, after the tests
+        rung, so 4 rounds re-gated 3-6 times each within minutes, each spending a
+        tests run on a grade that could not happen, and all 4 were abandoned with
+        green tests. Asked only when a grade is owed — no item, or a rung that would
+        answer from the ledger, is not held — and answered as the rung's own
+        external block (`blocker_kind: operator_hold`, a `retry_after_s` sized for a
+        hold rather than an engine blip). `automod.review.hold_precheck: false`
+        turns it off; the dispatch-time refusal in `run_grader` stays either way.
+        """
+        from scripts.automod import review as RV
+        if not self.item_id or not RV.hold_precheck_on():
+            return None
+        holder = RV.operator_hold_armed()
+        if not holder:
+            return None
+        try:
+            ctx = self._review_prepare()
+        except Exception as exc:  # noqa: BLE001 — the rung will ask again
+            print(f"[warn] review hold precheck could not prepare: {exc}")
+            return None
+        if isinstance(ctx, tuple):
+            return None
+        kind = RV.BLOCKER_OPERATOR_HOLD
+        return False, (f"review cannot run: {RV.OPERATOR_HOLD_ERROR} (holder {holder}); checked "
+                       f"before the tests rung, which was not run — a person has the machine, "
+                       f"not the diff; neither the item's attempt nor a review attempt is "
+                       f"spent. Gate again once the hold is released"), {
+                           "external_blocker": True, "external_failures": [],
+                           "external_reason": RV.REVIEW_EXTERNAL_REASONS[kind],
+                           "blocker_kind": kind, "retry_after_s": RV.review_retry_after_s(kind),
+                           "operator_hold": holder, "review_hold_precheck": True}
 
     def _start_review_prefetch(self) -> None:
         """Start the review's grading turn in a daemon thread, if owed."""
@@ -6546,9 +6675,10 @@ class Gate:
         self._review_prefetch = None
         if pf is None:
             return None, False, ""
-        if pre_existing_failures:
+        join_red = bool(_gate_cfg("concurrent_review_join_red", True))
+        if pre_existing_failures and not join_red:
             # The grader was not told which failures predate the round, and
-            # the prompt is where it is told — so grade again, as today.
+            # the prompt is where it is told — so grade again, as before.
             why = (f"the tests rung passed over {len(pre_existing_failures)} pre-existing "
                    f"failure(s) the prefetched grader was not told about")
         else:
@@ -6564,10 +6694,183 @@ class Gate:
             elif pf.bundle is None:
                 why = "it produced nothing"
             else:
-                return pf.bundle, True, ""
+                why = self._prefetch_failure(pf.bundle)
+                if not why and pre_existing_failures:
+                    # Finding 3 (2026-12-24): the prefetch used to be thrown away
+                    # whenever the tests rung carried ANY pre-existing failure — 53
+                    # grades a week, re-graded serially — and 0 of 40 serial
+                    # re-grades had a clause resting on a pre-existing node.
+                    # `parse_review` vetoes such a `met` either way; what the
+                    # serial grade adds is a grader that was TOLD, so it is
+                    # bought only when the prefetched verdict cites one.
+                    from scripts.automod import review as RV
+                    cited = RV.cited_pre_existing(pf.bundle["res"].get("structured"),
+                                                  pre_existing_failures,
+                                                  worktree=pf.bundle.get("grade_root"),
+                                                  changed=ctx.get("changed_tests") or ())
+                    if cited:
+                        why = (f"it cites {len(cited)} node(s) the tests rung passed over as "
+                               f"pre-existing, which the prefetched grader was not told "
+                               f"about: {', '.join(cited[:3])}")
+                        self._stash_discarded_verdict(pf.bundle)
+                if not why:
+                    return pf.bundle, True, ""
         self._abandon_prefetch(pf)
         print(f"[info] review prefetch discarded: {why}")
         return None, False, why
+
+    # ── verdicts paid for and never read (finding 3, 2026-12-24) ──────
+    # 111 of 239 round-grader sessions in the week to 2026-12-23 appear on no
+    # review row, and 104 of them ran to a full verdict: gates that stopped at
+    # `tests`, discarded prefetches, client timeouts. Each grade is booked in
+    # the round's `gate-state/review-verdicts.json` under (patch-id, clauses,
+    # amendments) — its session the moment it exists, its verdict when it
+    # arrives — and a later grade of the same question in this round reads it
+    # instead of buying another turn. Only a verdict no review row ever carried
+    # is reused: a delivered refusal is already answered by the ledger, and
+    # re-delivering it on a rebased head would charge the same diff twice.
+    # `automod.review.verdict_cache: false` turns it off.
+    _verdict_lock = threading.Lock()
+
+    def _verdict_store(self) -> Path | None:
+        """The round's verdict file, or None when the round dir does not exist
+        (a test's synthetic round: nothing is written outside a real round)."""
+        root = W.round_dir(self.round_id)
+        if not root.is_dir():
+            return None
+        return root / "gate-state" / "review-verdicts.json"
+
+    @staticmethod
+    def _verdict_key(ctx: dict) -> str:
+        import hashlib  # noqa: PLC0415 — local, as elsewhere in this module
+        blob = json.dumps([str(ctx.get("patch_id") or ""), list(ctx["contract"]["clauses"]),
+                           [[a.get("clause"), a.get("now")] for a in ctx["pending_amendments"]]],
+                          sort_keys=True, default=str)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+
+    def _read_verdicts(self, path: Path) -> dict:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _remember_verdict(self, ctx: dict, entry: dict) -> None:
+        """Book one grade under its question. Never raises: a lost row costs reuse."""
+        from scripts.automod import review as RV
+        if not ctx.get("patch_id") or not RV.verdict_cache_on():
+            return
+        try:
+            path = self._verdict_store()
+            if path is None:
+                return
+            key = self._verdict_key(ctx)
+            with self._verdict_lock:
+                data = self._read_verdicts(path)
+                old = data.get(key) if isinstance(data.get(key), dict) else {}
+                if old.get("session_id") and old.get("session_id") != entry.get("session_id") \
+                        and isinstance(old.get("structured"), dict) \
+                        and not isinstance(entry.get("structured"), dict):
+                    return  # never trade a held verdict for a pending one
+                merged = {**old, **{k: v for k, v in entry.items() if v not in (None, "")},
+                          "ts": time.time()}
+                if entry.get("session_id") != old.get("session_id"):
+                    merged["structured"] = entry.get("structured")
+                data[key] = merged
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(json.dumps(data, default=str), encoding="utf-8")
+                tmp.replace(path)
+        except Exception as exc:  # noqa: BLE001 — bookkeeping, never the verdict
+            print(f"[warn] review verdict not booked: {type(exc).__name__}: {exc}")
+
+    def _recall_verdict(self, ctx: dict, pre_existing_failures: list[str]) -> dict | None:
+        """A `run_grader`-shaped answer for this question from a grade this round
+        already paid for, or None. Never raises."""
+        from scripts.automod import review as RV
+        if not ctx.get("patch_id") or not RV.verdict_cache_on():
+            return None
+        try:
+            path = self._verdict_store()
+            if path is None or not path.exists():
+                return None
+            entry = self._read_verdicts(path).get(self._verdict_key(ctx))
+            if not isinstance(entry, dict) or not entry.get("session_id"):
+                return None
+            sid = str(entry["session_id"])
+            structured = entry.get("structured")
+            via = "booked"
+            if not isinstance(structured, dict):
+                sessions_dir = entry.get("sessions_dir") or ""
+                if not sessions_dir:
+                    from app.paths import production_data_root
+                    sessions_dir = str(production_data_root() / "sessions")
+                found = RV.session_verdict(sessions_dir, sid)
+                structured = (found or {}).get("structured")
+                via = "session"
+            if not isinstance(structured, dict):
+                return None
+            if any(e.get("event") == "review" and e.get("ok")
+                   and str(e.get("session_id") or "") == sid
+                   for e in S.read_events(limit=RV.REVIEW_LEDGER_SCAN)):
+                return None
+            unshown = set(pre_existing_failures or []) - set(entry.get("pre_existing_shown") or [])
+            # The prefetch's own rule, so the cache cannot undo its switch: a grader
+            # not told of a pre-existing failure answers only when its verdict cites
+            # none of them, and with `concurrent_review_join_red` off, not at all.
+            if unshown and (not _gate_cfg("concurrent_review_join_red", True)
+                            or RV.cited_pre_existing(structured, unshown)):
+                return None
+            print(f"[info] review verdict reused from session {sid} ({via})")
+            return {"ok": True, "error": "", "session_id": sid, "structured": structured,
+                    "structured_error": "", "text": "", "stop_reason": None,
+                    "duration_s": 0.0, "retries": 0, "waited_s": 0.0,
+                    "verdict_reused": {"session_id": sid, "via": via,
+                                       "graded_head": str(entry.get("head") or ""),
+                                       "graded_at": entry.get("ts"),
+                                       "grader_model_served":
+                                           str(entry.get("grader_model_served") or "")}}
+        except Exception as exc:  # noqa: BLE001 — a cache that fails is a fresh grade
+            print(f"[warn] review verdict cache unreadable: {type(exc).__name__}: {exc}")
+            return None
+
+    @staticmethod
+    def _prefetch_failure(bundle: dict) -> str:
+        """Why a finished prefetch is not the rung's answer, or "" when it is.
+
+        A prefetch whose grade FAILED used to be joined as the answer (finding 2,
+        2026-12-24): `_take_review_prefetch` returned any bundle without reading
+        `res["ok"]`, and 12 rows of the week before had that failure in hand long
+        before the rung arrived (`rung_wait_s: 0.0`). A failure is no prefetch.
+        A timed-out one gets one more read of its session first — the grader
+        kept going after the client hung up (finding 1), and the tests rung has
+        been running all that while — then the rung grades serially.
+        """
+        from scripts.automod import review as RV
+        res = bundle.get("res") or {}
+        if res.get("ok"):
+            return ""
+        if RV.review_blocker_kind(res) == RV.BLOCKER_GRADER_TIMEOUT and res.get("session_id"):
+            RV.await_late_verdict(res, budget_s=RV.late_verdict_wait_s())
+            if res.get("ok"):
+                return ""
+            # The serial grade replaces it, and its checkout goes with the abandon.
+            try:
+                RV.cancel_grader(str(res["session_id"]))
+            except Exception:  # noqa: BLE001 — best effort
+                pass
+        return f"its grade failed ({str(res.get('error') or 'no structured review')[:200]})"
+
+    #: A finished prefetch verdict thrown away for a reason that leaves the QUESTION
+    #: unchanged (it cited a pre-existing node), kept so the serial re-grade of the
+    #: same head can be compared with it (finding 9). None otherwise.
+    _discarded_verdict: dict | None = None
+
+    def _stash_discarded_verdict(self, bundle: dict) -> None:
+        res = (bundle or {}).get("res") or {}
+        if res.get("ok") and isinstance(res.get("structured"), dict):
+            self._discarded_verdict = {"session_id": str(res.get("session_id") or ""),
+                                       "structured": res["structured"]}
 
     def _discard_review_prefetch(self, why: str) -> None:
         """Throw a prefetch away without recording anything.
@@ -6609,7 +6912,9 @@ class Gate:
         patch-id costs the reuse, not the rung.
         """
         try:
-            diff = _run(["git", "diff", f"{self.base}...HEAD"],
+            # The tested head, like `_review_prepare` (finding 12), not whatever
+            # the live worktree has moved to since.
+            diff = _run(["git", "diff", f"{self.base}...{self.report.head or 'HEAD'}"],
                         cwd=self.worktree, timeout=120).stdout
             if not diff.strip():
                 return ""
@@ -6668,9 +6973,19 @@ class Gate:
             return
         from scripts.automod import backlog as B
         ok = bool(parsed.get("amendments_ok", True))
+        note = str(parsed.get("amendments_note") or "")[:600]
+        if parsed.get("amendments_answered") is False:
+            # The grader was shown the amendment and said nothing about it (finding
+            # 12, 2026-12-24): silence used to ratify. Now it ratifies only a review
+            # that passed — every clause, amended text included, graded met — and a
+            # refusal that never answered restores the clause for the next review.
+            ok = kind == "pass"
+            note = (note + " " if note else "") + (
+                "(the grader gave no amendments_ok answer; "
+                + ("ratified because the review passed)" if ok else
+                   "not ratified because the review did not pass)"))
         try:
-            B.settle_amendments(self.item_id, self.round_id, ratified=ok,
-                                note=str(parsed.get("amendments_note") or "")[:600])
+            B.settle_amendments(self.item_id, self.round_id, ratified=ok, note=note)
         except Exception as exc:  # pragma: no cover - bookkeeping only
             print(f"[warn] settle_amendments failed: {exc}")
 

@@ -790,7 +790,8 @@ def main(argv=None) -> int:
             from scripts.automod import calibration_cases as CC
             named = [{**c, "set": CC.TOP_LEVEL_SET} for c in load_fixtures()]
             row = CC.record_run([{**r, "set": CC.TOP_LEVEL_SET} for r in rows], named,
-                                [CC.TOP_LEVEL_SET], partial=bool(args.only))
+                                [CC.TOP_LEVEL_SET], partial=bool(args.only),
+                                grader_model_served=CC.served_grader())
             print(f"recorded → {CC.record_path()} ({row['created_at']})")
         print(f"{sum(r['ok'] for r in rows)}/{len(rows)} agree")
         return 0 if rows and all(r["ok"] for r in rows) else 1

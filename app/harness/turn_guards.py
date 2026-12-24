@@ -380,6 +380,13 @@ def install_turn_guards(
             del state.recent[:-ring_cap]
         if not cfg.get("repetition", True):
             return {}
+        if _prescribed_test_run(state.source, tool, input_data.get("tool_input") or {}):
+            # The review grader's runs of its `run_tests.sh` are the procedure its
+            # prompt prescribes, one node per clause, so they look alike by design;
+            # 90 of 128 grader turns in the week to 2026-12-23 were told to "Stop"
+            # over them, and in one the next call was a 600 s whole-file run
+            # (automod review, finding 10, 2026-12-24). Still recorded in the ring.
+            return {}
         # Compare only calls made SINCE the guard last spoke, so a second
         # fire needs a fresh cluster; ambient terms are judged over the whole
         # ring, which is longer than that slice.
@@ -601,3 +608,20 @@ def install_turn_guards(
 
 
 __all__ = ["GuardFire", "TurnGuardState", "install_turn_guards"]
+
+
+def _prescribed_test_run(source: str, tool: str, tool_input: dict) -> bool:
+    """A review grader's Bash call of the `run_tests.sh` the review rung wrote for it.
+
+    Exempt from the repetition guard and nothing else: keyed on the session's
+    `source` (the registry's `automod-review`, the one value `review.write_session`
+    mints) AND the command naming that script, so no other session and no other
+    command of the grader's changes behaviour.
+    """
+    try:
+        from app.background_sources import AUTOMOD_REVIEW
+    except Exception:  # noqa: BLE001 — no registry, no exemption
+        return False
+    if source != AUTOMOD_REVIEW or str(tool or "").rsplit("__", 1)[-1] != "Bash":
+        return False
+    return "run_tests.sh" in str((tool_input or {}).get("command") or "")

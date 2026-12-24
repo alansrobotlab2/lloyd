@@ -2355,9 +2355,17 @@ async def build_user_turn(session_id: str, data: dict, text: str) -> SessionTurn
     # streams for other sessions, Inner Voice, ambient producers) for the
     # full budget on every user message. plan_mode is passed through so
     # prefetch doesn't re-read the session JSON we just loaded.
-    prefetched_text = await prefetch_context_async(
-        text, session_id=session_id, plan_mode=snapshot.plan_mode,
-    )
+    # The review grader's read is cold by design (scripts/automod/review.py: "your
+    # value is that you read the diff cold"), and all 128 grader turns of the week to
+    # 2026-12-23 were handed a vault-context block of unrelated backlog items. Its
+    # session gets the bare prompt (automod review, finding 10, 2026-12-24).
+    from app.background_sources import AUTOMOD_REVIEW
+    if snapshot.source == AUTOMOD_REVIEW:
+        prefetched_text = text
+    else:
+        prefetched_text = await prefetch_context_async(
+            text, session_id=session_id, plan_mode=snapshot.plan_mode,
+        )
     # A voice room is open on this session: the worker speaks this typed
     # turn's reply as it streams (app/voice_tap.py), so the model is told so,
     # in the prompt's tail like the spoken turn's own reminder.
