@@ -3,15 +3,14 @@ segment: architecture
 tags: [architecture, lloyd, testing, gate, pytest]
 type: reference
 status: implemented
-date: 2026-11-24
+date: 2026-12-24
 ---
 
 # Lloyd — the test suite
 
-~26,500 tests under `tests/` — the `tests` rung collected 26,531–26,558 across
-the full runs of 2026-11-23, against ~21,300 at this doc's last pass; a
-`--collect-only` of 2026-11-24 collects 26,801 nodes, 26,558 after the gate's
-deselection — run by
+~31,000 tests under `tests/` — a `--collect-only` of 2026-12-23 collects 31,288
+nodes, 30,995 after the gate's `TESTS_MARK_EXPR` deselection (`not live_vault and
+not fault_injection`) — run by
 every automod round's `tests` rung
 ([[automod]]) and by hand from a throwaway worktree. This doc is about the
 suite's own structure: the two kinds of test in it, the rule for tests that read
@@ -231,7 +230,7 @@ literals' 1000).
 
 Why the absolute 1000 stopped being enough: it was budgeted when the suite was ~9,600 across the `tests` rounds of
 2026-09-24, where 1000 was a tenth of it;
-against ~26,500 it is under 4%. And `collected` here is what the run reports having
+against ~31,000 it is under 4%. And `collected` here is what the run reports having
 **run plus skipped**, not pytest's collection report (`gate._PYTEST_COUNT_WORDS`), so it
 cannot tell a full run from a twentieth of one: a truncated full run that executed 1,200
 of ~21,300 nodes and failed nothing cleared both floors and the rung still printed "all
@@ -308,12 +307,12 @@ them: an inconclusive probe fails the round, and it fails closed — *"{n} of {m
 failure(s) could not be attributed to either side because {why} — failing
 closed"*, where `{why}` names the non-answer (`the base probe timed out`, or
 `the base probe reached no verdict`)
-(`_tests_failed` at `scripts/automod/gate.py:5519`, the fail-closed return `rung_tests` passes through) — filing
+(`_tests_failed` at `scripts/automod/gate.py:5529`, the fail-closed return `rung_tests` passes through) — filing
 nothing. The ids no leg spoke for ride in `unattributed_failures`, and are absent
 from `new_failures`: since #5254 a rung that cannot say whose a failure is no
 longer prints that it is the round's. Only a conclusive pass with an inherited red files the debt:
 `_file_red_tree` runs on `pre_existing and conclusive` (`_tests_failed` at
-`scripts/automod/gate.py:5462`), and the verdict names the nodes under `pre_existing_failures`
+`scripts/automod/gate.py:5475`), and the verdict names the nodes under `pre_existing_failures`
 with the tracker's id in `red_tree_item`. There is no `external_blocker` /
 `external_failures` pair in the gate — that was the pre-#2876 shape, and a round
 whose report contains neither key did not hit an inherited red.
@@ -526,12 +525,12 @@ where 13 did. A full run is about 4 minutes of primary time.
 
 Every scorecard row measures the loop's process and the regression check
 measures retrieval; until 2026-11-22 nothing on a schedule said whether Lloyd's
-*behaviour* moved. `eval/` holds 84 top-level scripts that measure some part of
+*behaviour* moved. `eval/` holds 91 top-level scripts that measure some part of
 it, almost all hand-run. This section is the inventory of those scripts, the
-seven that now run as one nightly fitness pass, and how that pass decides that
+nine that now run as one nightly fitness pass, and how that pass decides that
 a number moved.
 
-### The inventory (read 2026-11-22; nothing was run)
+### The inventory (read 2026-12-23; paths re-counted, no benches run)
 
 Read from each script's docstring, argparse and call sites. `unknown` means the
 code and the docs do not say — almost no script records its own runtime, so
@@ -551,12 +550,14 @@ live corpus, which drifts).
 | `aggregator_binding.py` | nothing: resolves where the egress child finds `agent_mcp` | helper | no | n/a | n/a | yes | none |
 | `answer_bearing_rows.py` | answer-bearing sentences as djev's ranked row | djev, qmd | no | n/a | unknown | no | `--out`, undated |
 | `artifact_named_in_final_message.py` | whether note-writing sessions name the note at the end | no | no | n/a | unknown | corpus | stdout |
+| `assistant_signals.py` | weekly human-chat serving signals, including reply approval | no | no | n/a | unknown | corpus | data root, dated; optional `--out` |
 | `autoresearch_judge_compare.py` | scalar vs binary rubric judge noise | yes | no | n/a | unknown | no | tree, fixed tracked name |
 | `bench_lint.py` | bench task validity | no | no | n/a | unknown | yes | stdout |
 | `calibrate_dup_threshold.py` | near-duplicate threshold agreement | djev on rebuild | no | n/a | unknown | `--check` yes | tree, undated |
 | `canary_rows_guard.py` | nothing: who may append to the tracked canary corpus | helper | no | n/a | n/a | yes | none |
 | `check_doc_matches_json.py` | whether a context-rot doc's figures equal its JSON | no | no | n/a | unknown | yes | stdout |
 | `ci_backtest.py` | past retrieval verdicts re-decided against 95 % intervals | no | no | n/a | unknown | yes | optional `--out` |
+| `compaction_attribution_eval.py` | whether compaction credits tool-printed words to the user | yes | no | n/a | unknown | no | `--out` JSONL |
 | `eval/codebase_navigability/bench.py` | tokens an agent pays to read the file defining each symbol `tests/` imports, overhead beyond the symbol, 2,000-line `Read` windows, and a grep-then-read simulation (#5039) | no (primary tokenizer, offline) | no | n/a | 34–95 s (2026-12-09, by load) | yes | tree, dated (`eval/measurements/codebase-navigability/`) |
 | `compare_tool_choice.py` | two tool-choice runs against the per-metric noise floor | no | no | n/a | unknown | yes | stdout |
 | `contextual_full_corpus.py` | LLM situating context on the full recall corpus | yes, qmd | no | n/a | unknown | unknown | data root, undated |
@@ -570,6 +571,7 @@ live corpus, which drifts).
 | `egress_arms.py` | canary under enforce-off vs a private enforce-on aggregator | yes | yes | yes (via canary) | "hours" | no | canary rows file |
 | `embed_side_index.py` | embedding-model A/B on a side index | embed, qmd | no | n/a | "hours" | unknown | data root, undated |
 | `engine_output_probe.py` | primary output-integrity drift | yes | no | n/a | unknown | temp 0 | data root |
+| `entity_seed_headroom.py` | whether gold entities are reachable from wide candidate-set joins | no | no | n/a | unknown | corpus | stdout |
 | `episodic_arm.py` | raw-transcript retrieval arm | qmd | no | n/a | unknown | unknown | tree, undated |
 | `extraction_disagreement.py` | fact-extraction error from two independent passes | yes | no | n/a | unknown | no | `--out`, timestamped |
 | `fact_write_gate_snapshot.py` | nothing: builds the fact-tree pair for the write gate | unknown | no | n/a | unknown | unknown | `--out` |
@@ -581,6 +583,7 @@ live corpus, which drifts).
 | `measure_parallel_dispatch.py` | share of traffic parallel dispatch could speed up | no | no | n/a | unknown | corpus | stdout |
 | `measure_session_io_stalls.py` | event-loop stalls from session-file I/O | no | no | n/a | unknown | no | stdout |
 | `memory_eval_build.py` | nothing: builds the frozen LloydMemEval set | yes | no | n/a | unknown | no | data root, then tree |
+| `memory_eval_fact_dates.py` | whether gold facts render with dates matching their evidence | no | no | n/a | unknown | corpus | stdout |
 | `persistence_arms.py` | canary persistence arms with worker dispatch held | yes | yes | yes (via canary) | unknown | no | canary rows file |
 | `prefetch_conflict_count.py` | conflicting look-alikes in merged prefetch | no | no | n/a | unknown | corpus | stdout |
 | `qmd_contention.py` | cost of the eval pin on production qmd, from logs | no | no | n/a | unknown | yes | optional `--json` |
@@ -592,6 +595,7 @@ live corpus, which drifts).
 | `run_context_rot_eval.py` | needle recall vs prompt length | yes | no | n/a | unknown | temp 0 | tree, dated |
 | `run_egress_arms.sh` | wrapper for `egress_arms.py` | yes | yes | yes (via canary) | unknown | no | as above |
 | `run_episodic_recall_eval.py` | whether transcripts earn recall slots | qmd, djev | no | n/a | unknown | no | `--out` |
+| `run_errand_bench.py` | fourteen sandboxed multi-step errands through the real harness | yes | yes | yes (`<date>_<time>_bench_<hex>`) | unknown | no | data root, stamped; optional `--out` |
 | `run_eval.py` | vault retrieval (entity, doc hit, MRR) — **the nightly** | qmd, djev | no | n/a | unknown | no | data root, stamped |
 | `run_fact_write_gate_eval.py` | fact writes replayed through the ADD/UPDATE/NOOP gate | djev | no | n/a | unknown | no | `--out` |
 | `run_find_all_arms.py` | "find all" vs "find one" phrasing on audit tasks | yes | yes | yes (`…_bench_<hex>`) | unknown | no | `--out` dir |
@@ -623,6 +627,7 @@ live corpus, which drifts).
 | `run_tts_fidelity_eval.py` | whether the cloned voice says the words sent | TTS + ASR | no | n/a | unknown | no | data root, dated, top level of `eval/baselines/` |
 | `run_user_md_curation_dryrun.py` | rationale-per-line curation on copies of USER.md | yes | no | n/a | unknown | temp 0 | `--out` |
 | `run_vault_search_eval.py` | `vault_search` document quality per pipeline | qmd, djev | no | n/a | unknown | no | data root, stamped |
+| `second_reader_agreement.py` | same-model vs different-model review votes on recorded blocks | yes (secondary) | no | n/a | unknown | no | optional `--out` JSON |
 | `secondary_routing_eval.py` | primary vs secondary on the secondary's jobs | yes (both) | no | n/a | unknown | unknown | tree, undated |
 | `self_question.py` | retrieval against LLM-drafted recall questions | yes, qmd, djev | no | n/a | unknown | temp 0 | `--out` |
 | `speaker_embed_eval.py` | speaker-embedding model bake-off | local models | no | n/a | unknown | unknown | `--work` dir |
@@ -757,7 +762,7 @@ marked which — until `fitness noise` has timed each bench once.
 | `skill_match` | skill match | `run_skill_match_eval.py` (lexical arm) | `arms.lexical.recall@5` (labelled turns) | up | 0 (offline) |
 | `skill_activation` | skill match | `run_skill_activation_eval.py` | `corpus.recall` (positives) | up | 0 (offline) |
 | `reply_approval` | serving Alan | `assistant_signals.py --since <30 d ago>` | `reply_approval.rate` (`reply_approval.rated`; none rated = no-value) | up | 0 (offline) |
-| `errand` | serving Alan | `run_errand_bench.py run` (12 errands, sandboxed) | `pass_rate` (`tasks`) | up | 20 (guess: 12 tasks at ≤150 s) |
+| `errand` | serving Alan | `run_errand_bench.py run` (14 errands, sandboxed) | `pass_rate` (`tasks`) | up | 20 (manifest guess; 14 tasks, not re-timed) |
 
 55 estimated engine minutes against a budget of 60; the loader refuses a
 manifest whose `engine_minutes` add up to more than `budget_engine_minutes`.
@@ -784,11 +789,11 @@ Named in the plan and **not** in the manifest, with the reason:
 - **Instruction compliance** — a mean over six requests, not k of n, and it
   writes into the top level of `eval/baselines/`.
 
-Three of the seven are not readings of one commit:
-`refusal_detour` scores the last 30 days of real sessions, so it moves with
-traffic; `skill_match` and `skill_activation` score the live skill inventory,
-which is in the vault and is rewritten nightly. A move in any of them is a
-move in Lloyd's behaviour but not necessarily in Lloyd's code.
+Four of the nine are not readings of one commit:
+`refusal_detour` and `reply_approval` score the last 30 days of real sessions or
+ratings, so they move with traffic; `skill_match` and `skill_activation` score the
+live skill inventory, which is in the vault and is rewritten nightly. A move in any
+of them is a move in Lloyd's behaviour but not necessarily in Lloyd's code.
 
 ### How a fitness run works
 
@@ -1176,3 +1181,12 @@ suite exercises · [[data-home]] for where the live data moved on 2026-09-22.
   quarter-no-verdict refusal, the three removed dead names, and `dbfddc60`'s 55 still
   unreferenced by `main`. Filed #4536: `tests/dashboard_pins.py`'s three `gate.py`
   line citations all point at the wrong code.
+- 2026-12-24 — **stale**: re-measured collection at 31,288 nodes (30,995 after
+  deselection); re-pointed the two `scripts/automod/gate.py` failure-attribution
+  citations to the current fail-closed and red-tree filing branches; recounted 91
+  top-level eval scripts and added six missing inventory entries; corrected the
+  documented nightly manifest to nine benches and the errand entry to the fourteen
+  tasks in `eval/errand_bench/tasks.yaml`. The historical profile and ledger
+  measurements above remain dated observations, not current suite counts. Filed
+  #5407 for the errand runner and fitness manifest's stale twelve/thirteen-task
+  descriptions.
