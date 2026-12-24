@@ -264,6 +264,14 @@ PS_13_RULING_DATE = "2026-12-12"
 PS_13_REFUSED_PAIRS = frozenset({("Per-Stage Token Budgets", "Budgets"),
                                  ("git verify-pack", "Verify")})
 
+#: Carrier #5395's pair, ruled `REFUSED, not applied` by owed-check on 2026-12-23. This is
+#: the same confidence-0.5 name-substring artifact class PS-13 refused, with every admissibility
+#: guard on the target side. The pair remains absent from the live store, so the receipt still
+#: prints `ACTIVE_NAME_EMBEDDING=28 PAIRS_LIVE=0/1` and exits 1; PS-14 records that decision and
+#: prevents a reprint from filing another carrier.
+PS_14_RULING_DATE = "2026-12-23"
+PS_14_REFUSED_PAIRS = frozenset({("Per-Stage Token Budgets", "Token Budgets")})
+
 
 def _missing(path: Path) -> str:
     """Fail-loud, after NO_VAULT in tests/test_yaml_fix_skill_claims.py:96."""
@@ -1650,6 +1658,49 @@ def _without_key(script: str, key: str) -> str:
     return out
 
 
+def test_ps_14_records_the_settled_refusal_and_covers_its_reprint(tmp_path):
+    """#5397 pins all four PS-14 clauses without making a new attended ruling.
+
+    The vault registry must carry exactly this pair under a dated REFUSED marker with PS-13's
+    name-substring grounds, and the agreement node must accept that marker with no apply instant.
+    The test constant is the same exact frozenset. A real setcheck run over a reprint must print
+    `covered_by=['PS-14']`; removing only that key must make the same pair novel again.
+    """
+    text = _skill_text()
+    section = _step_2_5_section(text)
+    script = _setcheck_script(section)
+    ruled = _ruled_dict(script)
+
+    assert isinstance(PS_14_REFUSED_PAIRS, frozenset)
+    assert PS_14_REFUSED_PAIRS == frozenset({
+        ("Per-Stage Token Budgets", "Token Budgets")
+    })
+    assert ruled.get("PS-14") == PS_14_REFUSED_PAIRS, (
+        f"RULED reads {sorted(ruled.get('PS-14', ()))}, not exactly the pair refused in #5395")
+    marker = _ruled_comment(section, "PS-14")
+    assert _declared_execution(marker, "PS-14") == ("refused", PS_14_RULING_DATE)
+    assert "PS-13" in marker and "confidence 0.5" in marker and "target-side" in marker, (
+        f"PS-14 must retain PS-13's refusal grounds: {marker}")
+    assert "PS-14" not in APPLY_INSTANTS, (
+        "a REFUSED key must not carry an APPLY_INSTANTS entry")
+
+    _count, live = _live_name_embedding_pairs()
+    assert PS_14_REFUSED_PAIRS.isdisjoint(live), (
+        "the refused pair is already live, so the marker no longer matches the store")
+    assert _agreement_judgement(section, ruled, "PS-14", live) == (
+        "refused", PS_14_RULING_DATE)
+
+    payload = _pair_payload(set(PS_14_REFUSED_PAIRS))
+    out = _run_setcheck(script, "ps14-refused", payload, tmp_path)
+    assert out.endswith("pairs=1 novel=none covered_by=['PS-14']"), (
+        f"a reprint of the PS-14 pair was not covered by its refusal: {out}")
+    without_14 = _without_key(script, "PS-14")
+    out2 = _run_setcheck(without_14, "ps14-key-removed", payload, tmp_path)
+    assert out2.endswith(
+        "pairs=1 novel=['Per-Stage Token Budgets -> Token Budgets'] covered_by=none"), (
+        f"removing PS-14 did not make its pair novel again: {out2}")
+
+
 def test_ps_10_is_a_ruled_key_whose_pair_the_set_check_covers_by_name(tmp_path):
     """#4519 clauses 1-4: the applied pair is a ruled key, and the snippet now says so by name.
 
@@ -1741,12 +1792,12 @@ def test_ps_10_is_a_ruled_key_whose_pair_the_set_check_covers_by_name(tmp_path):
 
     # Clause 2: the figure, derived, attributed per apply, and unchanged where it counts the store.
     n_pairs = _ruled_pair_total(text)
-    assert n_pairs == 18 == len(set().union(*ruled.values())), (
+    assert n_pairs == 19 == len(set().union(*ruled.values())), (
         f"the distinct pairs `RULED` enumerates is {len(set().union(*ruled.values()))} while the "
         f"figure checkers derive {n_pairs}: PS-1..PS-3 are nested and PS-11 sits inside PS-12, so "
         "they contribute nothing new and the sum is the size of the union — 14 through PS-10, plus "
-        "PS-12's two, plus PS-13's two, which are enumerated but NOT live because that key records "
-        "a refusal")
+        "PS-12's two, PS-13's two, and PS-14's one, which are enumerated but NOT live because those "
+        "keys record refusals")
     assert _wrong_ruled_pair_figures(text, n_pairs) == [], (
         f"a site still states a ruled-pair figure other than {n_pairs}")
     assert len(re.findall(RULED_PAIR_FIGURE_RE, " ".join(text.split()))) == 2, (
@@ -1820,7 +1871,7 @@ def test_ps_11_and_ps_12_are_ruled_keys_the_one_apply_of_2026_11_26_wrote(tmp_pa
         "proposals no carrier held")
     assert ruled["PS-11"] < ruled["PS-12"], "PS-11 is not inside PS-12"
     keys = list(ruled)
-    assert keys[-4:] == ["PS-10", "PS-11", "PS-12", "PS-13"], (
+    assert keys[-5:] == ["PS-10", "PS-11", "PS-12", "PS-13", "PS-14"], (
         f"`RULED` is in dict order, and the smallest covering set is named first only if the "
         f"subset precedes its superset, with the newest ruling last: {keys}")
 
@@ -2107,10 +2158,11 @@ def test_no_present_tense_reading_claims_nineteen_active_edges_and_the_pasts_sta
     written down. A present-tense count in prose and a present-tense count pinned here are one
     claim with two owners.
 
-    The arithmetic is attributed per set, and the enumerated ruled pairs are EIGHTEEN — `PS-3`'s
-    seven, `PS-4`'s two, `PS-9`'s four, `PS-10`'s one, `PS-12`'s two and `PS-13`'s two — because
-    `PS-1` ⊂ `PS-2` ⊂ `PS-3` and `PS-11` ⊂ `PS-12` contribute no pair of their own. `PS-13`'s two
-    are enumerated and NOT live: that key records a set ruled and deliberately not written, so
+    The arithmetic is attributed per set, and the enumerated ruled pairs are NINETEEN — `PS-3`'s
+    seven, `PS-4`'s two, `PS-9`'s four, `PS-10`'s one, `PS-12`'s two, `PS-13`'s two and `PS-14`'s
+    one — because `PS-1` ⊂ `PS-2` ⊂ `PS-3` and `PS-11` ⊂ `PS-12` contribute no pair of their own.
+    `PS-13`'s two and `PS-14`'s one are enumerated and NOT live: those keys record sets ruled and
+    deliberately not written, so
     the figure is a count of decisions on the record, not of edges in the store, which is why it
     and the measured 28 move independently. `PS-10`'s one is in that sum only because the key is in
     `RULED`: #4519 added it, and until then the record enumerated thirteen while its own prose
