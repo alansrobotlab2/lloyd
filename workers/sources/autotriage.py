@@ -95,6 +95,10 @@ PER_ITEM_MIN_CHARS = 2500
 # yields to it (`yield_to_sweep`). Ships off: `workers.sources.autotriage.sweep`.
 DEFAULT_SWEEP_BATCH = 8
 DEFAULT_SWEEP_MAX_TURNS = 60
+# A sweep session waits for this many unread items, or for the oldest to have
+# waited this long (`backlog.sweep_batch_due`); a `high` one goes at once.
+DEFAULT_SWEEP_MIN_BATCH = 4
+DEFAULT_SWEEP_MAX_WAIT_SECONDS = 10800
 # Read-only by construction, not by instruction: a sweep may not write the
 # board, the tree or the vault, and may not open a round.
 SWEEP_DISALLOWED: tuple[str, ...] = (
@@ -493,11 +497,22 @@ a clause the refusal shows no round can meet. If what survives is not worth a \
 round, retire it (`stale`) and say why. This item gets no third automatic \
 chance: a second refused attempt goes to the owed-check job, which grants \
 another or closes it as tried.
+  `<origin>`'s **"why the last round failed"** line is the ledger's account of \
+that round: the rung it failed at, the new test failures, the clauses it did not \
+meet, the abort reason. **Change the contract in response to it; do not re-issue \
+it.** Rounds after a re-triage land about half the time against about two in \
+three first time, and most second contracts were the first one again. Narrow it \
+(drop or rewrite the clause that failed), split it (confirm the slice one round \
+can finish and put the rest under `## Findings`), or retire the item as not \
+worth another attempt. A round that ran out of clock or iterations needs a \
+SMALLER contract, not the same one. Only when the line says the failure was \
+EXTERNAL (outside the round's diff) may the contract stand as it was.
 
 Finish with exactly this block and nothing after it:
 
 VERDICT: <one of confirmed|already_done|stale|unverifiable|not_code>
 SURFACE: <one of code|frontend|vault|mixed|external>
+SIZE: <if confirmed: small|medium|large — the change your contract asks one round to make, judged after investigating; otherwise the word none>
 CHECK: <the command or method you ran, one line>
 EVIDENCE: <2-4 sentences citing what you actually observed>
 ACCEPTANCE: <if confirmed: what must become true for this to be done; otherwise the word none>
@@ -524,6 +539,15 @@ on its own and one unmet clause refuses the round, so six pass together less \
 than half the time and twelve one time in five. If the work needs more, \
 confirm the part one small change can finish and append the rest to this item \
 under `## Findings` (step 6) — clauses past the cap are dropped, not graded.
+
+**Size the contract to one round, not to the clause cap.** The clause count no \
+longer predicts whether a round lands; the size of the change does — rounds on \
+items sized small promoted 68%, medium 56%, large 37% (30 d to 2026-12-24) — and \
+`<origin>`'s capacity line says how much of the round the gate alone takes. \
+Write SIZE after investigating. A `medium` or `large` item is confirmed as its \
+first `small` slice (one module and its test, well inside one gate), with the \
+rest under `## Findings`; a `large` contract, or a clause that names no test \
+file, is handed back to you once to be fixed before it is recorded.
 """
 PROMPT = PROMPT_HEAD + BASH_CEILING_BULLET + PROMPT_TAIL
 
@@ -535,7 +559,7 @@ def _when(ts) -> str:
         return "?"
 
 
-def _origin_block(candidate, ledger) -> str:
+def _origin_block(candidate, ledger, *, failure_summary: bool = True) -> str:
     """Where this item came from and what has already been done with it.
 
     The prompt used to carry six fields — id, status, priority, name, body,
@@ -576,12 +600,20 @@ def _origin_block(candidate, ledger) -> str:
     if candidate.worth or candidate.size:
         lines.append(f"a sweep read it and ranked it worth={candidate.worth or '?'} "
                      f"size={candidate.size or '?'}; your contract should fit that size")
+    capacity = _capacity_line(ledger)
+    if capacity:
+        lines.append(capacity)
     sections = B.findings_sections(candidate.body)
     if sections:
         lines.append(f"{sections} Findings section(s) already on this item")
     retriage = B.last_retriage(ledger, candidate.id)
     if retriage:
         lines.append(_retriage_line(retriage))
+        if failure_summary and retriage.get("kind") != B.CONTRACTLESS_RETRIAGE_KIND:
+            why = B.failure_summary_text(B.last_round_failure_summary(candidate.id,
+                                                                      ledger=ledger))
+            if why:
+                lines.append(f"why the last round failed: {why}")
     if B.BLOCKER_TAG in candidate.tags:
         blocked = B.blocked_item_of(candidate, B.blocker_targets(ledger))
         target = B.item_by_id(blocked) if blocked is not None else None
@@ -598,6 +630,25 @@ def _origin_block(candidate, ledger) -> str:
         parent_attr = f' parent="#{parent_id} ({parent.status if parent else "not found"})"'
     return (f'<origin tags="{",".join(candidate.tags)}" created="{(candidate.created or "")[:10]}"'
             f'{parent_attr}>\n' + "\n".join(lines) + "\n</origin>")
+
+
+def _capacity_line(ledger) -> str:
+    """What one implement round can carry, measured where it is read: the round's
+    clock (`autocode`'s turn budget) and the full-gate time over the newest gates
+    (`backlog.gate_duration_stats`). "" when there is no gate history."""
+    from scripts.automod import backlog as B
+    from workers.sources._common import turn_timeout_for
+    try:
+        stats = B.gate_duration_stats(ledger)
+        turn_min = round(turn_timeout_for("autocode") / 60)
+    except Exception:  # noqa: BLE001 - a missing figure costs the line, not the prompt
+        return ""
+    if not stats.get("n"):
+        return ""
+    return (f"capacity: an implement round has {turn_min} min, and a full gate takes a median "
+            f"{round(stats['median_s'] / 60)} min (p90 {round(stats['p90_s'] / 60)}) of it "
+            f"over the last {stats['n']} full gates; a contract must be written, tested and "
+            f"gated inside what is left")
 
 
 def _live_blocker_waiting() -> bool:
@@ -645,17 +696,25 @@ def _retriage_line(ev: dict) -> str:
     return " — ".join(parts)
 
 
+def _body_view(body: str, limit: int) -> str:
+    """The item body as a prompt shows it: head plus newest tail (`backlog.body_view`)."""
+    from scripts.automod.backlog import body_view
+    return body_view(body, limit)
+
+
 def _single_max_clauses() -> int:
     from scripts.automod.backlog import SINGLE_MAX_CLAUSES
     return SINGLE_MAX_CLAUSES
 
 
-def render_prompt(candidate, *, ledger, body_chars: int = 30_000, spawn_cap: int = SPAWN_CAP) -> str:
+def render_prompt(candidate, *, ledger, body_chars: int = 30_000, spawn_cap: int = SPAWN_CAP,
+                  failure_summary: bool = True) -> str:
     """The single-item prompt for one candidate."""
     return PROMPT.format(
         item_id=candidate.id, status=candidate.status, priority=candidate.priority,
-        name=candidate.name, body=candidate.body[:body_chars], age=candidate.age_days,
-        origin=_origin_block(candidate, ledger), spawn_cap=spawn_cap,
+        name=candidate.name, body=_body_view(candidate.body, body_chars), age=candidate.age_days,
+        origin=_origin_block(candidate, ledger, failure_summary=failure_summary),
+        spawn_cap=spawn_cap,
         max_clauses=_single_max_clauses(),
     )
 
@@ -671,7 +730,7 @@ def _parse_spawned(value: str) -> list[int]:
 
 
 _FIELD = re.compile(
-    r"^(VERDICT|SURFACE|CHECK|EVIDENCE|ACCEPTANCE_CLAUSES|HUMAN_CLAUSES|ACCEPTANCE|SPAWNED|(?-i:CLASS|METRIC)):\s*(.*)$",
+    r"^(VERDICT|SURFACE|CHECK|EVIDENCE|ACCEPTANCE_CLAUSES|HUMAN_CLAUSES|ACCEPTANCE|SPAWNED|(?-i:CLASS|METRIC|SIZE)):\s*(.*)$",
     re.I)
 
 
@@ -1027,7 +1086,7 @@ def _render_cluster(members, per_item_chars: int) -> str:
     parts = []
     for m in members:
         parts.append(f'<item id="{m.id}" status="{m.status}" age="{m.age_days}" '
-                     f'tags="{",".join(m.tags)}">\n# {m.name}\n\n{m.body[:per_item_chars]}\n</item>')
+                     f'tags="{",".join(m.tags)}">\n# {m.name}\n\n{_body_view(m.body, per_item_chars)}\n</item>')
     return "\n\n".join(parts)
 
 
@@ -1055,7 +1114,16 @@ async def enqueue_if_due(queue: WorkQueue, src_cfg: dict) -> None:
                # Sweep mode, carried like the budgets. Off: never runs.
                "sweep": bool(src_cfg.get("sweep", False)),
                "sweep_batch": int(src_cfg.get("sweep_batch", DEFAULT_SWEEP_BATCH)),
-               "sweep_max_turns": int(src_cfg.get("sweep_max_turns", DEFAULT_SWEEP_MAX_TURNS))}
+               "sweep_max_turns": int(src_cfg.get("sweep_max_turns", DEFAULT_SWEEP_MAX_TURNS)),
+               "sweep_min_batch": int(src_cfg.get("sweep_min_batch", DEFAULT_SWEEP_MIN_BATCH)),
+               "sweep_max_wait_seconds": float(src_cfg.get("sweep_max_wait_seconds",
+                                                           DEFAULT_SWEEP_MAX_WAIT_SECONDS)),
+               # Off: a re-triaged item's <origin> loses the "why the last round
+               # failed" line (`backlog.last_round_failure_summary`).
+               "retriage_failure_summary": bool(src_cfg.get("retriage_failure_summary", True)),
+               # Off: a confirmation that is untestable, `large` or the refused
+               # contract re-issued is recorded as it stands, with no hand-back.
+               "contract_repair": bool(src_cfg.get("contract_repair", True))}
     # One row per free slot per look (`triage_depth`): with depth 2 an idle
     # source fills both at once rather than one per `interval_seconds`. A
     # live row coalesces its slot's enqueue, exactly as the one key did.
@@ -1090,8 +1158,11 @@ def _has_work(src_cfg: dict) -> bool:
         floor = int(src_cfg.get("implement_pool_floor", DEFAULT_IMPLEMENT_POOL_FLOOR))
         if B.implement_pool_full(S.LEDGER_PATH, floor=floor).get("full"):
             return False
-        if bool(src_cfg.get("sweep", False)) and B.select_sweep_batch(
-                S.LEDGER_PATH, int(src_cfg.get("sweep_batch", DEFAULT_SWEEP_BATCH))):
+        if bool(src_cfg.get("sweep", False)) and B.sweep_batch_due(
+                S.LEDGER_PATH, int(src_cfg.get("sweep_batch", DEFAULT_SWEEP_BATCH)),
+                min_batch=int(src_cfg.get("sweep_min_batch", DEFAULT_SWEEP_MIN_BATCH)),
+                max_wait_s=float(src_cfg.get("sweep_max_wait_seconds",
+                                             DEFAULT_SWEEP_MAX_WAIT_SECONDS))):
             return True
         return B.select_candidate(S.LEDGER_PATH) is not None
     except Exception:  # noqa: BLE001 — a failed look is the interval, not a crash
@@ -1320,12 +1391,16 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
         # The sweep goes first: while any open item is unread, reading eight
         # of them beats confirming one. Group and single triage resume on
         # their own once the pool is empty.
-        batch = await asyncio.to_thread(B.select_sweep_batch, S.LEDGER_PATH,
-                                        int(payload.get("sweep_batch") or DEFAULT_SWEEP_BATCH))
+        batch = await asyncio.to_thread(
+            lambda: B.sweep_batch_due(
+                S.LEDGER_PATH, int(payload.get("sweep_batch") or DEFAULT_SWEEP_BATCH),
+                min_batch=int(payload.get("sweep_min_batch", 1)),
+                max_wait_s=float(payload.get("sweep_max_wait_seconds", 0.0))))
         if batch:
             claim(batch)
             return await _execute_sweep(item, batch)
-        logger.info("sweep: every open item has been read; falling through to group/single triage")
+        logger.info("sweep: nothing due (every open item read, or too few waiting for a "
+                    "batch); falling through to group/single triage")
 
     group_pick = None
     if urgent is None and bool(payload.get("group_triage", True)):
@@ -1400,12 +1475,15 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
 
     spawn_cap = int(payload.get("spawn_cap") or SPAWN_CAP)
     # Off the event loop: the origin block reads the ledger four times.
-    prompt = await asyncio.to_thread(render_prompt, candidate, ledger=S.LEDGER_PATH,
-                                     body_chars=body_chars, spawn_cap=spawn_cap)
+    prompt = await asyncio.to_thread(
+        lambda: render_prompt(candidate, ledger=S.LEDGER_PATH, body_chars=body_chars,
+                              spawn_cap=spawn_cap,
+                              failure_summary=bool(payload.get("retriage_failure_summary", True))))
     # Taken BEFORE the turn: an id the turn claims that is at or below this
     # already existed, so it is a merge (or a citation), not a spawn. A glob of
     # every item file, so off the event loop.
     id_floor = await asyncio.to_thread(B.max_item_id)
+    turn_started = time.monotonic()
     try:
         run = await run_prompt_in_session(
             prompt, title=f"backlog triage #{candidate.id}: {candidate.name[:48]}",
@@ -1546,6 +1624,27 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
                 "artifact_path": backlog_artifact(candidate.id),
                 "session_id": session_id, "summary": evidence[:200]}
 
+    # The contract checks (findings 1, 5 and 8 of the 2026-12-23 review): a
+    # confirmation that is untestable, `large`, or the refused contract re-issued is
+    # handed back once, in the same session, before anything is recorded.
+    size_stated = _stated_size(run.get("text") or "")
+    defects = await asyncio.to_thread(contract_defects, parsed, candidate,
+                                      ledger=S.LEDGER_PATH, size_stated=size_stated)
+    repair: dict = {}
+    if defects and bool(payload.get("contract_repair", True)):
+        repair = await _repair_contract(candidate, session_id, defects,
+                                        turn_started=turn_started)
+        if repair.get("parsed"):
+            # What the first turn filed stays filed whether or not the hand-back
+            # restates it: SPAWNED is a claim checked against disk below.
+            parsed = {**repair["parsed"], "spawned": list(dict.fromkeys(
+                list(parsed.get("spawned") or []) + list(repair["parsed"].get("spawned") or [])))}
+            size_stated = repair.get("size_stated") or size_stated
+            run = {**run, "num_turns": (run.get("num_turns") or 0) + (repair.get("num_turns") or 0)}
+    defects_after = (await asyncio.to_thread(contract_defects, parsed, candidate,
+                                             ledger=S.LEDGER_PATH, size_stated=size_stated)
+                     if defects else [])
+
     # Retiring verdicts close the item; everything else only annotates it.
     # `confirmed` deliberately does NOT open a round — implementation is the
     # `autocode` source's job, and it is gated separately.
@@ -1660,7 +1759,15 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
                     "structured_error": structured_error,
                     "finalizer_tokens": run.get("finalizer_tokens"),
                     "session_id": session_id, "stop_reason": stop_reason,
-                    "num_turns": run.get("num_turns"), "budget": budget})
+                    "num_turns": run.get("num_turns"), "budget": budget,
+                    **({"size_stated": size_stated} if size_stated else {}),
+                    # Present only when a check fired: which, whether the hand-back
+                    # ran and produced a verdict, and what was still wrong after it.
+                    **({"contract_defects": [d["code"] for d in defects],
+                        "contract_repaired": bool(repair.get("parsed")),
+                        "contract_repair_error": str(repair.get("error") or ""),
+                        "contract_defects_after": [d["code"] for d in defects_after]}
+                       if defects else {})})
 
     logger.info("backlog #%s → %s%s%s (session %s)", candidate.id, parsed["verdict"],
                 " (closed)" if close else "", " (held: pool full)" if hold else "", session_id)
@@ -1676,6 +1783,109 @@ async def execute(item: QueueItem, claim) -> dict[str, Any]:
                        f"{' (closed)' if close else ''}"
                        f"{' (held: implement pool full)' if hold else ''}"}
 
+
+
+_SIZE_LINE = re.compile(r"^\s*SIZE:\s*`?(small|medium|large)\b", re.M)
+
+
+def _stated_size(text: str) -> str:
+    """The SIZE the verdict block states (the last one in the tail), or ""."""
+    found = _SIZE_LINE.findall(str(text or "")[-6000:])
+    return found[-1] if found else ""
+
+
+#: Measured 2026-12-24 over 30 d of finished implement turns, by the sweep's size.
+SIZE_PROMOTED = {"small": "68%", "medium": "56%", "large": "37%"}
+
+
+def contract_defects(parsed: dict | None, candidate, *, ledger, size_stated: str = "") -> list[dict]:
+    """What is wrong with a `confirmed` contract before it enters `up_next`:
+    `[{"code", "say"}]`, empty when nothing is (or the verdict is not a confirmation,
+    or the contract is `human-only:`).
+
+    * `untestable` — a clause a grader has nothing to tie a `met` to
+      (`backlog.untestable_clauses`);
+    * `large` — the turn sized the change `large` (its SIZE line, else the sweep's
+      size on the item);
+    * `reissued` — a re-triage whose clauses are the refused contract again, when
+      the last round's failure was not external (`backlog.reissued_contract`).
+    """
+    from scripts.automod import backlog as B
+    if not parsed or parsed.get("verdict") != "confirmed" or B.is_human_only(parsed.get("acceptance") or ""):
+        return []
+    clauses = list(parsed.get("acceptance_clauses") or [])
+    out: list[dict] = []
+    bad = B.untestable_clauses(clauses, parsed.get("surface") or "")
+    if bad:
+        out.append({"code": "untestable", "say": (
+            f"clause(s) {', '.join(map(str, bad))} name no test file the grader can tie a "
+            f"`met` to. End each with the test file that pins it (`— tests/<file>.py`, an "
+            f"existing file or the one the round should create), or drop or merge a clause "
+            f"that is a fragment of another")})
+    size = size_stated or str(getattr(candidate, "size", "") or "")
+    if size == "large":
+        out.append({"code": "large", "say": (
+            f"the change is sized `large`, and rounds on large items promoted "
+            f"{SIZE_PROMOTED['large']} against {SIZE_PROMOTED['small']} for small ones. Confirm "
+            f"only the first `small` slice one round can write, test and gate, put the rest "
+            f"under `## Findings` on this item, and state SIZE for the slice")})
+    mark = B.last_retriage(ledger, candidate.id)
+    if mark and mark.get("kind") != B.CONTRACTLESS_RETRIAGE_KIND and B.reissued_contract(
+            clauses, mark.get(B.RETRIAGE_PREVIOUS_CLAUSES_KEY) or []):
+        failure = B.last_round_failure_summary(candidate.id, ledger=ledger)
+        if not failure.get("external"):
+            out.append({"code": "reissued", "say": (
+                "these are the clauses the last round failed against, unchanged. Change the "
+                "contract in response to why it failed (`<origin>`): narrow it, split it, or "
+                "retire the item as not worth another attempt")})
+    return out
+
+
+CONTRACT_REPAIR_PROMPT = """Your verdict on backlog item #{item_id} has NOT been recorded yet. Before a confirmation enters the implement pool its contract is checked, and this one needs a fix:
+
+{defects}
+
+Fix only that — read again only what the fix needs — and finish with the complete verdict block once more (VERDICT, SURFACE, SIZE, CHECK, EVIDENCE, ACCEPTANCE, ACCEPTANCE_CLAUSES, HUMAN_CLAUSES, SPAWNED, and CLASS/METRIC if you gave them), in the same format as before. If after this you judge the item not worth a round, give the verdict that says so instead, with the reason.
+"""
+
+CONTRACT_REPAIR_MAX_TURNS = 15
+#: The least wall clock a hand-back must have left in the source's turn budget.
+CONTRACT_REPAIR_MIN_SECONDS = 180.0
+
+
+async def _repair_contract(candidate, session_id: str, defects: list[dict], *,
+                           turn_started: float) -> dict:
+    """One follow-up turn in the triage's own session, asking for the contract fixed.
+
+    `{"parsed", "size_stated", "num_turns"}` when it produced a usable verdict,
+    `{"error"}` otherwise; the caller then records the original verdict as it
+    stands, so a failed hand-back never loses a verdict. Bounded by what is left of
+    the source's own turn budget, so it cannot outlive the pool's timer."""
+    from scripts.automod import backlog as B
+    from workers.sources._common import run_prompt_in_session, turn_timeout_for
+    left = turn_timeout_for(NAME) - (time.monotonic() - turn_started)
+    if left < CONTRACT_REPAIR_MIN_SECONDS:
+        return {"error": f"no time left for a hand-back ({int(left)} s)"}
+    prompt = CONTRACT_REPAIR_PROMPT.format(
+        item_id=candidate.id, defects="\n".join(f"- {d['say']}" for d in defects))
+    try:
+        run = await run_prompt_in_session(
+            prompt, title=f"backlog triage #{candidate.id}: contract check",
+            source=NAME, max_turns=CONTRACT_REPAIR_MAX_TURNS, priority=1,
+            timeout_seconds=left - 30, session_id=session_id,
+            final_schema=B.TRIAGE_VERDICT_SCHEMA,
+            final_schema_prompt=(
+                "Restate the verdict block above as a single JSON object matching the "
+                "schema. Same verdict, same acceptance check, same filed ids — this is a "
+                "transcription, not a re-decision."))
+    except Exception as exc:  # noqa: BLE001 - the original verdict stands
+        logger.warning("backlog #%s: contract hand-back failed: %s", candidate.id, exc)
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    parsed = parse_verdict(run.get("text") or "", run.get("structured"))
+    if not parsed or contractless_confirmation(parsed):
+        return {"error": f"no usable verdict in the hand-back ({run.get('stop_reason')})"}
+    return {"parsed": parsed, "size_stated": _stated_size(run.get("text") or ""),
+            "num_turns": run.get("num_turns") or 0}
 
 
 async def _execute_group(item: QueueItem, cluster: dict, members: list) -> dict[str, Any]:
@@ -1724,15 +1934,16 @@ async def _execute_group(item: QueueItem, cluster: dict, members: list) -> dict[
     structured = run.get("structured")
     parsed = parse_group_verdict(run.get("text") or "", structured, member_ids)
     if not parsed:
-        attempts = sum(1 for d in await asyncio.to_thread(B.group_triage_events, S.LEDGER_PATH)
-                       if d.get("cluster_id") == cid and d.get("verdict") == B.INCOMPLETE) + 1
-        outcome = B.INCOMPLETE if attempts < B.MAX_INCOMPLETE_ATTEMPTS else "abandoned"
+        prior = [d for d in await asyncio.to_thread(B.group_triage_events, S.LEDGER_PATH)
+                 if d.get("cluster_id") == cid]
+        outcome, attempts, infra = unparsed_outcome(prior, stop_reason)
         S.append_event({"event": "backlog_group_triage", "cluster_id": cid, "item_ids": member_ids,
                         "verdict": outcome, "attempt": attempts, "judged": {},
+                        **({"infra": True} if infra else {}),
                         "session_id": session_id, "stop_reason": stop_reason,
                         "num_turns": run.get("num_turns"), "budget": budget}, path=S.LEDGER_PATH)
         logger.warning("group triage %s: no parseable verdict block (%s); %s", cid, stop_reason, outcome)
-        return {"status": "skipped" if outcome == B.INCOMPLETE else "success",
+        return {"status": "success" if outcome == "abandoned" else "skipped",
                 "summary": f"group triage {cid}: no verdict ({stop_reason}); {outcome}"}
 
     if not form_umbrellas:
@@ -1859,22 +2070,65 @@ async def _execute_sweep(item: QueueItem, members: list) -> dict[str, Any]:
             **{k: result[k] for k in ("retired", "duplicates", "kept", "parked")}}
 
 
+#: Stop reasons that mean a turn ran out of room. Anything else that left no
+#: verdict block is a missing measurement, the single route's `no_measurement`.
+BUDGET_STOP_REASONS = ("max_turns", "turn_timeout")
+#: Stream closures (`stop_reason` None: no `done` frame, the backend went away)
+#: tolerated per batch or cluster before it is abandoned. Not the model's doing,
+#: so they are not charged to the one retry a budget death or an unanswered turn gets.
+INFRA_UNPARSED_CAP = 4
+
+
+def unparsed_outcome(prior_rows: list[dict], stop_reason) -> tuple[str, int, bool]:
+    """`(verdict, attempt, infra)` for a sweep batch or a cluster whose turn left no
+    verdict block, from that unit's earlier rows.
+
+    The sweep and group routes used to read every unparsed result as a budget death
+    (`incomplete`, then `abandoned`), so a turn that simply ended without the block,
+    or a stream the backend dropped, used up the unit's one retry exactly as running
+    out of iterations did. They now make the single route's distinction: a budget
+    stop is `incomplete` (abandoned on the second), any other stop is
+    `no_measurement` (abandoned past `MAX_NO_MEASUREMENT_ATTEMPTS` retries), and a
+    stream closure (`stop_reason` None) is a `no_measurement` marked `infra`, counted
+    on its own up to `INFRA_UNPARSED_CAP`. Counts restart after the unit's latest
+    `abandoned` row, so an abandonment that expired (`SWEEP_ABANDON_EXPIRY_S`) earns
+    a fresh try rather than an instant re-abandonment.
+    """
+    from scripts.automod import backlog as B
+    rows = list(prior_rows)
+    for k in range(len(rows) - 1, -1, -1):
+        if rows[k].get("verdict") == "abandoned":
+            rows = rows[k + 1:]
+            break
+    sr = None if stop_reason in (None, "", "None") else str(stop_reason)
+    if sr in BUDGET_STOP_REASONS:
+        n = sum(1 for d in rows if d.get("verdict") == B.INCOMPLETE) + 1
+        return (B.INCOMPLETE if n < B.MAX_INCOMPLETE_ATTEMPTS else "abandoned"), n, False
+    infra = sr is None
+    n = sum(1 for d in rows if d.get("verdict") == B.NO_MEASUREMENT
+            and bool(d.get("infra")) == infra) + 1
+    cap = INFRA_UNPARSED_CAP if infra else B.MAX_NO_MEASUREMENT_ATTEMPTS + 1
+    return (B.NO_MEASUREMENT if n < cap else "abandoned"), n, infra
+
+
 def _sweep_out_of_budget(batch_id: str, member_ids: list[int], budget: int, *, session_id: str,
                          stop_reason: str, detail: str = "", num_turns=None) -> dict[str, Any]:
-    """A batch that reached no verdict block: `incomplete` once (the same
-    batch is offered again, since its items are still unswept), `abandoned`
-    the second time — its items are then left to the ordinary passes rather
-    than retried forever. Nothing is written on the items either way."""
+    """A batch that reached no verdict block: `incomplete` (a budget stop) or
+    `no_measurement` (any other) once — the same batch is offered again, since its
+    items are still unswept — and `abandoned` past that (`unparsed_outcome`); its
+    items are then left out of the sweep for `SWEEP_ABANDON_EXPIRY_S`. Nothing is
+    written on the items either way."""
     from scripts.automod import backlog as B, state as S
-    attempts = B.sweep_incomplete_attempts(S.LEDGER_PATH, batch_id) + 1
-    outcome = B.INCOMPLETE if attempts < B.MAX_INCOMPLETE_ATTEMPTS else "abandoned"
+    outcome, attempts, infra = unparsed_outcome(B.sweep_batch_rows(S.LEDGER_PATH, batch_id),
+                                                stop_reason)
     S.append_event({"event": "backlog_sweep", "batch_id": batch_id, "item_ids": member_ids,
                     "verdict": outcome, "attempt": attempts, "judged": {}, "ranked": {},
+                    **({"infra": True} if infra else {}),
                     "session_id": session_id, "stop_reason": stop_reason,
                     "num_turns": num_turns, "budget": budget, "detail": detail[:300]},
                    path=S.LEDGER_PATH)
     logger.warning("sweep %s: no parseable verdict block (%s); %s", batch_id, stop_reason, outcome)
-    return {"status": "skipped" if outcome == B.INCOMPLETE else "success",
+    return {"status": "success" if outcome == "abandoned" else "skipped",
             "batch_id": batch_id,
             "summary": f"sweep {batch_id}: no verdict ({stop_reason}); {outcome}"}
 

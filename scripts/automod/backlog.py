@@ -2737,6 +2737,7 @@ def _ledger_cache_clear() -> None:
     from scripts.automod import state as S
 
     S.ledger_rows_reset()
+    _derived_cache.clear()
 
 
 def _ledger_events(ledger: Path, event: str, *, require_item: bool = True,
@@ -3685,15 +3686,19 @@ def _last_gate_per_round(ledger: Path, *, merged: bool = False) -> dict[str, dic
     fact about that round, and the retention sweep folding it out of the live
     file must not change what the item's attempt is read as.
     """
-    rows = (_ledger_events(ledger, "gate", require_item=False, merged=merged)
-            + _ledger_events(ledger, "land_failed", require_item=False, merged=merged))
-    rows.sort(key=lambda d: float(d.get("ts") or 0))
-    last: dict[str, dict] = {}
-    for d in rows:
-        rid = str(d.get("round_id") or "")
-        if rid:
-            last[rid] = d
-    return last
+    def build() -> dict[str, dict]:
+        rows = (_ledger_events(ledger, "gate", require_item=False, merged=merged)
+                + _ledger_events(ledger, "land_failed", require_item=False, merged=merged))
+        rows.sort(key=lambda d: float(d.get("ts") or 0))
+        last: dict[str, dict] = {}
+        for d in rows:
+            rid = str(d.get("round_id") or "")
+            if rid:
+                last[rid] = d
+        return last
+    # Memoised on the ledger's fingerprint (`_ledger_memo`): `implement_outcomes`
+    # asks this once per externally blocked item, and each ask sorted ~51k rows.
+    return dict(_ledger_memo("last_gate_per_round", ledger, merged, build))
 
 
 def gate_passed_unlanded_rounds(ledger: Path, *, merged: bool = False) -> set[str]:
@@ -3787,13 +3792,15 @@ def review_events_for_item(ledger: Path, item_id: int, *,
     `merged=True` (#3612) asks the rotations too, so an item's graded history
     does not shrink when a round's rows age out of the live file."""
     mark = retriage_marks(ledger, with_archives=merged).get(int(item_id), float("-inf"))
+    # Both scans go through per-fingerprint indexes (`_implement_rows_by_item`,
+    # `_review_rows_by_round`): `implement_outcomes` asks this once per item.
     rids = {str(d.get("round_id") or "")
-            for d in _ledger_events(ledger, "backlog_implement", merged=merged)
-            if int(d["item_id"]) == int(item_id) and d.get("round_id")
-            and float(d.get("ts") or 0) > mark}
+            for d in _implement_rows_by_item(ledger, merged).get(int(item_id), ())
+            if d.get("round_id") and float(d.get("ts") or 0) > mark}
     rids.discard("")
-    rows = [d for d in _ledger_events(ledger, "review", require_item=False, merged=merged)
-            if str(d.get("round_id") or "") in rids and float(d.get("ts") or 0) > mark]
+    by_round = _review_rows_by_round(ledger, merged)
+    rows = [d for rid in rids for d in by_round.get(rid, ())
+            if float(d.get("ts") or 0) > mark]
     rows.sort(key=lambda d: float(d.get("ts") or 0))
     return rows
 
@@ -6731,7 +6738,10 @@ def reopen_item(item_id: int, reason: str, *, ledger: Path | None = None) -> dic
     if not reason:
         raise ValueError("a reason is required — a reopen is a decision, and decisions are recorded")
     ledger = ledger or LEDGER_DEFAULT()
-    if int(item_id) not in {int(d["item_id"]) for d in _ledger_events(ledger, "backlog_implement")}:
+    # `merged=True`: `implement_outcomes` reads the rotations, so an item it reads
+    # as `spent` from an archived row must be reopenable (#4808 raised here).
+    if int(item_id) not in {int(d["item_id"]) for d in _ledger_events(ledger, "backlog_implement",
+                                                                      merged=True)}:
         raise ValueError(f"#{item_id} has no implement attempt on record; nothing to reopen")
     from scripts.automod import state as S
     S.append_event({"event": "backlog_implement", "item_id": int(item_id), "phase": "reopened",
@@ -8108,6 +8118,9 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
     fm, body = _split_frontmatter(text)
     if _unparsed_guard(item.path, text, fm, "record_verdict"):
         return None
+    # The parse the verdict is computed from; the write below re-bases this call's
+    # changes onto the file as it stands then (`rebase_frontmatter`).
+    fm_before = _copy.deepcopy(fm)
 
     stamp = now_stamp()
     entry = f"**{stamp}** — autotriage: **{verdict}**. {evidence.strip()}"
@@ -8333,6 +8346,7 @@ def record_verdict(item: Item, verdict: str, evidence: str, *,
     # second `commit_lock` taken while this one is held would wait on itself until
     # the wait expires rather than re-entering.
     with commit_lock(item.path) as lock:
+        fm, body = rebase_frontmatter(item.path, fm_before, fm, body)
         BW.write_item(item.path, fm, f"{body.rstrip()}{section}", lock=lock)
     # A verdict that leaves the item parked with no one to act — `not_code`,
     # `unverifiable`, or a confirmed contract only a protected path can land —
@@ -8386,7 +8400,8 @@ def select_cluster(ledger: Path, clusters: dict, *, min_size: int = 3, max_size:
     claimed = triage_claimed_ids()
     for c in (clusters or {}).get("clusters") or []:
         cid = str(c.get("id") or "")
-        if cid in last_group and last_group[cid] != INCOMPLETE:
+        # `no_measurement` is the other retryable unparsed outcome (`autotriage.unparsed_outcome`).
+        if cid in last_group and last_group[cid] not in (INCOMPLETE, NO_MEASUREMENT):
             continue
         # A cluster another triage turn is reading any member of is skipped
         # whole: what is left of it would form a second group over the theme
@@ -10296,3 +10311,280 @@ def retriage_contractless_confirmations(ledger: Path,
             set_status(item.id, TRIAGE_POOL_STATUS, why)
         note_item(item.id, why)
     return out
+
+
+# --- Ledger-derived memo (finding 4 of the 2026-12-23 triage review) ---------------
+#
+# `implement_outcomes` cost 4.5 s warm on the live ledger (2026-12-24: 3,312 items,
+# ~51k gate rows) and is asked 1-3 times per autotriage/autocode poll, because
+# `_last_gate_per_round` concatenated and sorted every gate and land_failed row on
+# each of its ~122 calls inside one table, and `review_events_for_item` re-scanned
+# every implement and review row once per item. The rows underneath were already
+# memoised (`_events_cache`); the derivations on top of them were not. These are,
+# against the same fingerprint, so they can be no staler than `_ledger_events`.
+
+# `{(name, ledger, merged): (fingerprint, value)}`. Values are shared: a reader that
+# hands one out copies it (`_last_gate_per_round`) or only reads it.
+_derived_cache: dict[tuple, tuple[tuple, object]] = {}
+
+
+def _ledger_memo(name: str, ledger: Path, merged: bool, build):
+    """`build()` once per ledger fingerprint. A fingerprint that moved during the
+    build (an append landed) or could not be taken is not stored, so the next ask
+    rebuilds — never a stale answer, at worst a repeat of the old cost."""
+    key = (name, str(ledger), bool(merged))
+    before = _rows_fingerprint(ledger, merged)
+    hit = _derived_cache.get(key)
+    if hit is not None and hit[0] == before and before[0] != "unreadable":
+        return hit[1]
+    value = build()
+    if before[0] != "unreadable" and _rows_fingerprint(ledger, merged) == before:
+        if len(_derived_cache) > 64:
+            _derived_cache.clear()
+        _derived_cache[key] = (before, value)
+    return value
+
+
+def _implement_rows_by_item(ledger: Path, merged: bool) -> dict[int, list[dict]]:
+    """`{item_id: [backlog_implement rows]}` in ledger order, memoised."""
+    def build() -> dict[int, list[dict]]:
+        out: dict[int, list[dict]] = {}
+        for d in _ledger_events(ledger, "backlog_implement", merged=merged):
+            out.setdefault(int(d["item_id"]), []).append(d)
+        return out
+    return _ledger_memo("implement_rows_by_item", ledger, merged, build)
+
+
+def _review_rows_by_round(ledger: Path, merged: bool) -> dict[str, list[dict]]:
+    """`{round_id: [review rows]}` in ledger order, memoised."""
+    def build() -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = {}
+        for d in _ledger_events(ledger, "review", require_item=False, merged=merged):
+            rid = str(d.get("round_id") or "")
+            if rid:
+                out.setdefault(rid, []).append(d)
+        return out
+    return _ledger_memo("review_rows_by_round", ledger, merged, build)
+
+
+# --- Why the last round failed (finding 1 of the 2026-12-23 triage review) ----------
+#
+# A spent item came back to triage carrying the review rows and the last gate event
+# only (`_refusal_for_retriage`): over 30 d, 54 of 135 re-triage marks carried nothing
+# but the old clause list, though for 33 of those the ledger already held a not-met
+# clause outcome with evidence or an abort reason. The second triage re-confirmed 103
+# of 134, with the same or more clauses in 89, and rounds after a re-triage promoted
+# 50% against 63% first time. This is the account the re-triage prompt is now given.
+
+def last_round_failure_summary(item_id: int, *, ledger: Path | None = None) -> dict:
+    """What the item's last implement round ran into, from the ledger (live + rotations).
+
+    `{}` when no implement round is on record. Otherwise::
+
+        {"round_id", "stop_reason", "num_turns",
+         "failing_rung", "detail", "new_failures": [...],
+         "review_findings", "clauses": [{"clause", "verdict", "note"}],
+         "abort_reason", "external": bool, "blocker_kind"}
+
+    `failing_rung` is the rung that ended the round's last gate run (`land` for a
+    failed landing, "" when the gate passed or never ran). `clauses` are the clauses
+    the round did not meet: the last review's non-`met` verdicts, else the turn's own
+    `clause_outcomes`. `external` is True when what stopped the round was outside its
+    diff — an `external_blocker` gate or landing failure, or an infra row — which says
+    nothing about the contract. Reads every row regardless of re-triage marks: the
+    round it describes is, by construction, the one before the newest mark.
+    """
+    from scripts.automod import state as S
+    ledger = Path(ledger or S.LEDGER_PATH)
+    rows = [d for d in _implement_rows_by_item(ledger, True).get(int(item_id), ())
+            if not is_declined_row(d)]
+    with_round = [d for d in rows if d.get("round_id")]
+    if not with_round:
+        return {}
+    rid = str(with_round[-1]["round_id"])
+    same = [d for d in rows if str(d.get("round_id") or "") == rid]
+    finished = next((d for d in reversed(same)
+                     if str(d.get("phase") or "") in ("finished", "infra_failed")), {})
+    out: dict = {"round_id": rid, "stop_reason": finished.get("stop_reason"),
+                 "num_turns": finished.get("num_turns"), "failing_rung": "", "detail": "",
+                 "new_failures": [], "review_findings": "", "clauses": [],
+                 "abort_reason": "", "external": bool(finished) and _is_infra_row(finished),
+                 "blocker_kind": ""}
+    gate = _last_gate_per_round(ledger, merged=True).get(rid) or {}
+    if gate and not gate.get("ok"):
+        out["failing_rung"] = "land" if gate.get("event") == "land_failed" else str(gate.get("rung") or "")
+        out["detail"] = str(gate.get("detail") or "")[:600]
+        out["new_failures"] = [str(n) for n in (gate.get("new_failures") or [])][:12]
+        out["review_findings"] = str(gate.get("review_findings") or "")[:800]
+        out["blocker_kind"] = str(gate.get("blocker_kind") or "")
+        if gate.get("external_blocker"):
+            out["external"] = True
+    reviews = _review_rows_by_round(ledger, True).get(rid) or []
+    last_review = reviews[-1] if reviews else {}
+    clauses = [{"clause": c.get("clause"), "verdict": c.get("verdict"),
+                "note": str(c.get("note") or "")[:240]}
+               for c in (last_review.get("clauses") or [])
+               if isinstance(c, dict) and c.get("verdict") not in (None, "met")]
+    if not clauses:
+        outcome = finished.get("outcome") if isinstance(finished.get("outcome"), dict) else {}
+        clauses = [{"clause": c.get("clause"), "verdict": c.get("outcome"),
+                    "note": str(c.get("evidence") or "")[:240]}
+                   for c in (outcome.get("clause_outcomes") or [])
+                   if isinstance(c, dict) and c.get("outcome") not in (None, "met")]
+    out["clauses"] = clauses
+    if not out["review_findings"] and last_review.get("findings"):
+        out["review_findings"] = str(last_review["findings"])[:800]
+    aborted = [d for d in _ledger_events(ledger, "round_aborted", require_item=False, merged=True)
+               if str(d.get("round_id") or "") == rid]
+    if aborted:
+        out["abort_reason"] = str(aborted[-1].get("reason") or "")[:600]
+    return out
+
+
+def failure_summary_text(summary: dict) -> str:
+    """`last_round_failure_summary` as one prompt paragraph, or "" for `{}`."""
+    if not summary:
+        return ""
+    parts = [f"round {summary.get('round_id')}"]
+    if summary.get("stop_reason"):
+        parts.append(f"turn stopped `{summary['stop_reason']}` after "
+                     f"{summary.get('num_turns') or '?'} iteration(s)")
+    if summary.get("failing_rung"):
+        parts.append(f"failed at the `{summary['failing_rung']}` rung"
+                     + (f": {summary['detail'][:300]}" if summary.get("detail") else ""))
+    elif summary.get("stop_reason") in INCOMPLETE_STOP_REASONS:
+        parts.append("never reached a gate verdict")
+    if summary.get("new_failures"):
+        parts.append("new test failures: " + ", ".join(summary["new_failures"][:6]))
+    if summary.get("review_findings"):
+        parts.append(f"review findings: {summary['review_findings'][:500]}")
+    if summary.get("clauses"):
+        parts.append("clauses not met: " + "; ".join(
+            f"{c.get('clause')} {c.get('verdict')}" + (f" ({c['note'][:160]})" if c.get("note") else "")
+            for c in summary["clauses"][:6]))
+    if summary.get("abort_reason"):
+        parts.append(f"aborted: {summary['abort_reason'][:300]}")
+    if summary.get("external"):
+        parts.append("the failure was EXTERNAL (outside the round's diff"
+                     + (f", {summary['blocker_kind']}" if summary.get("blocker_kind") else "")
+                     + "): it says nothing against the contract")
+    return " — ".join(parts)
+
+
+# --- Contract checks before `up_next` (findings 5 and 8 of the 2026-12-23 review) ---
+
+#: A test file named anywhere in a clause: a path under a tests dir, a test module, a web
+#: `*.test.ts(x)` / `*.spec.ts(x)`, or anything under an `e2e/` or `__tests__/` dir.
+_TEST_FILE_RX = re.compile(
+    r"(?:^|[\s`'\"(/])("
+    r"(?:[\w.\-]+/)*(?:tests?|e2e|__tests__)/[\w./\-]+\.(?:py|[cm]?[jt]sx?)"
+    r"|(?:[\w.\-]+/)*test_[\w\-]+\.py"
+    r"|[\w./\-]+\.(?:test|spec)\.[cm]?[jt]sx?)")
+
+
+def untestable_clauses(clauses, surface: str) -> list[int]:
+    """1-based indices of the clauses a grader has nothing to tie a `met` to.
+
+    A code or frontend clause is gradeable when it ends in a pointer
+    (`clause_pointer`), names a test file anywhere, or names a node (`::`); the
+    red-tree item's no-escape clause is gradeable off the diff. A `vault` or
+    `external` contract is not judged here: its review wants a vault path or no
+    test at all. Measured over the 565 code/frontend confirmations of the 30 d to
+    2026-12-24: 45 had at least one clause like this (58 clauses), several of them
+    fragments a parse had split off (`post-landing`, `A pool whose hold was taken
+    with actor=`), and the grader downgraded `met` to `partial` 130 times for want
+    of a node it could tie to the diff.
+    """
+    if str(surface or "") not in ("code", "frontend", "mixed"):
+        return []
+    out = []
+    for n, c in enumerate(clauses or (), 1):
+        text = str(c or "")
+        if clause_pointer(text) or _TEST_FILE_RX.search(text) or "::" in text:
+            continue
+        if " ".join(_RED_TREE_NO_ESCAPE.split()) in " ".join(text.split()):
+            continue
+        out.append(n)
+    return out
+
+
+def _clause_key(text) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(text or "").lower()).split())
+
+
+def reissued_contract(new_clauses, previous_clauses) -> bool:
+    """Whether a re-triage's contract is the refused one again: the same clauses,
+    in any order, ignoring case, punctuation and spacing."""
+    new = sorted(_clause_key(c) for c in (new_clauses or ()) if _clause_key(c))
+    old = sorted(_clause_key(c) for c in (previous_clauses or ()) if _clause_key(c))
+    return bool(new) and new == old
+
+
+# --- The view of an append-only body (finding 9 of the 2026-12-23 review) ----------
+
+#: Share of a capped body view given to the head; the rest goes to the newest tail.
+BODY_VIEW_HEAD_SHARE = 0.4
+
+
+def body_view(body: str, limit: int) -> str:
+    """`body` within `limit` characters, keeping its head AND its newest tail.
+
+    Item bodies are append-only: triage sections, `## Findings` and merged
+    findings land at the foot (triage appended 963 finding bullets in the 7 d to
+    2026-12-24, 7.1 per turn). A plain `body[:limit]` kept the oldest text and cut
+    exactly those; of 18 open `up_next`/`in_progress` items, 9 bodies were over
+    12,000 characters and 5 had their newest triage section past that cut. The
+    head (the original claim) gets `BODY_VIEW_HEAD_SHARE` of the limit, the tail
+    the rest, both cut at a line break where one is near, and the gap says how
+    much was left out. A body within the limit comes back unchanged."""
+    s = str(body or "")
+    limit = int(limit)
+    if limit <= 0 or len(s) <= limit:
+        return s
+    marker = "\n\n[… {n} characters of older text omitted; the newest sections follow …]\n\n"
+    room = max(0, limit - len(marker.format(n=len(s))))
+    head_n = int(room * BODY_VIEW_HEAD_SHARE)
+    head = s[:head_n]
+    cut = head.rfind("\n")
+    if cut > head_n * 0.8:
+        head = head[:cut]
+    tail_n = room - len(head)
+    tail = s[len(s) - tail_n:] if tail_n > 0 else ""
+    nl = tail.find("\n")
+    if 0 <= nl < tail_n * 0.2:
+        tail = tail[nl + 1:]
+    omitted = len(s) - len(head) - len(tail)
+    return head + marker.format(n=omitted) + tail
+
+
+# --- A locked write applies its delta (finding 11 of the 2026-12-23 review) ---------
+
+import copy as _copy  # noqa: E402 - beside its one use, at the foot
+
+
+def rebase_frontmatter(path: Path, before: dict, after: dict, body: str) -> tuple[dict, str]:
+    """`(fm, body)`: this call's front-matter changes (`before` -> `after`) applied to
+    the file as it stands NOW, and the on-disk body. Call inside `commit_lock(path)`.
+
+    `record_verdict` read the item, then spent seconds outside the lock (the
+    `hand_run` receipt alone is a subprocess of ~10 s) and wrote its stale parse
+    back; `write_item` merges only `activity_log` from disk, so a body append or a
+    key another lane wrote in that window was lost. A key whose value this call
+    changed is this call's, a key it removed stays removed, every other key and the
+    body are disk's (the caller appends its own section to the body it gets back).
+    An unreadable file returns `(after, body)` and `write_item` refuses it as before."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return after, body
+    disk_fm, disk_body = _split_frontmatter(raw)
+    if not isinstance(disk_fm, dict) or (not disk_fm and raw.startswith("---")):
+        return after, body
+    out = dict(disk_fm)
+    for key, value in after.items():
+        if key not in before or before[key] != value:
+            out[key] = value
+    for key in before:
+        if key not in after:
+            out.pop(key, None)
+    return out, disk_body

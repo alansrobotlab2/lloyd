@@ -31,12 +31,22 @@ def sweep_enabled() -> bool:
         return False
 
 
-def sweep_abandoned_ids(ledger: Path) -> set[int]:
-    """Items in a batch that ran out of budget twice. Left unswept for the
-    ordinary passes rather than retried forever."""
+#: How long an abandoned batch keeps its items out of the sweep. Abandonment used
+#: to be forever, and for a self-filed draft the sweep is the only way out of
+#: quarantine, so an abandoned one sat in no pool at all: #5061's batch was
+#: abandoned after two attempts 27 s apart with `stop_reason: None` (2026-12-23).
+SWEEP_ABANDON_EXPIRY_S = 3 * 86_400.0
+
+
+def sweep_abandoned_ids(ledger: Path, *, now: float | None = None) -> set[int]:
+    """Items in a batch abandoned within `SWEEP_ABANDON_EXPIRY_S`. Left unswept
+    for the ordinary passes rather than retried at once; past the window they
+    are offered to the sweep again."""
+    import time as _time
+    cutoff = (_time.time() if now is None else float(now)) - float(B.SWEEP_ABANDON_EXPIRY_S)
     out: set[int] = set()
     for d in B._ledger_events(ledger, "backlog_sweep", require_item=False, merged=True):
-        if d.get("verdict") == "abandoned":
+        if d.get("verdict") == "abandoned" and float(d.get("ts") or 0) > cutoff:
             out |= {int(i) for i in (d.get("item_ids") or [])}
     return out
 
@@ -46,6 +56,12 @@ def sweep_pool(ledger: Path, boards: tuple[str, ...] | None = B.DEFAULT_BOARDS, 
     """Open items the sweep has not read, never-judged first, then by the
     human's priority, then oldest. A `high` item is not the sweep's to read:
     single triage takes it next, whatever else is unread.
+
+    The exception is a quarantined `high` item (self-filed, not released):
+    single triage never sees it (`triage_pool` quarantines it), so skipping it
+    here left it in no pool — #5050, #5243, #5278 and #5167 sat 6-14 days that
+    way on 2026-12-23. The sweep reads it, which releases it, and single
+    triage then takes it next as before.
 
     Quarantine does not apply — reading a self-filed item once is the whole
     point. `draft` and `up_next` both: a confirmed item is ranked so the
@@ -62,10 +78,15 @@ def sweep_pool(ledger: Path, boards: tuple[str, ...] | None = B.DEFAULT_BOARDS, 
     done = B.swept_ids(ledger, merged=True) | B.sweep_abandoned_ids(ledger)
     seen = B.triaged_ids(ledger)
     claimed = B.triage_claimed_ids() | B.implement_claimed_ids()
+    released = B.released_ids(ledger)
+
+    def single_triage_takes(i: B.Item) -> bool:
+        return B.is_high(i) and not B.is_quarantined(i, released=released)
+
     pool = [i for i in (items if items is not None else B.open_items(boards))
             if i.status in B.SWEEP_POOL_STATUSES and i.id not in done
             and i.id not in claimed
-            and not B.has_standing_rank(i) and not B.is_parked(i) and not B.is_high(i)
+            and not B.has_standing_rank(i) and not B.is_parked(i) and not single_triage_takes(i)
             and not B.is_grouped(i) and not B.is_umbrella(i)
             and NEEDS_HUMAN_TAG not in i.tags and B.EXPIRED_TAG not in i.tags]
     return sorted(pool, key=lambda i: (i.id in seen, B.priority_key(i), i.created or "9999", i.id))
@@ -74,6 +95,32 @@ def sweep_pool(ledger: Path, boards: tuple[str, ...] | None = B.DEFAULT_BOARDS, 
 def select_sweep_batch(ledger: Path, n: int,
                        boards: tuple[str, ...] | None = B.DEFAULT_BOARDS) -> list[B.Item]:
     return B.sweep_pool(ledger, boards)[:max(1, int(n))]
+
+
+def sweep_batch_due(ledger: Path, n: int, *, min_batch: int = 1, max_wait_s: float = 0.0,
+                    now: float | None = None,
+                    boards: tuple[str, ...] | None = B.DEFAULT_BOARDS) -> list[B.Item]:
+    """`select_sweep_batch`, but only once a batch is worth a session: the pool
+    holds `min_batch` items, or any of them is `high`, or the oldest has waited
+    `max_wait_s` since it was created. `[]` otherwise, and the caller falls
+    through to group and single triage.
+
+    The sweep was built to read a 560-item board once, eight at a time. With the
+    board read, it took whatever had arrived since: 388 of 496 batches in the 30 d
+    to 2026-12-24 were a single item, a whole pre-triage session ahead of that
+    item's own single-triage session ~12 minutes later, and it released quarantine
+    so fast (median 10 minutes) that the 2-hourly clustering pass found nothing to
+    cluster. `min_batch=1` is the old behaviour."""
+    import time as _time
+    pool = B.sweep_pool(ledger, boards)
+    if not pool:
+        return []
+    batch = pool[:max(1, int(n))]
+    if len(pool) >= max(1, int(min_batch)) or any(B.is_high(i) for i in pool):
+        return batch
+    now = _time.time() if now is None else float(now)
+    oldest = min((B._created_ts(i) or 0.0) for i in pool)
+    return batch if now - oldest >= float(max_wait_s) else []
 
 
 def sweep_pending(ledger: Path, boards: tuple[str, ...] | None = B.DEFAULT_BOARDS) -> int:
@@ -93,6 +140,12 @@ def sweep_batch_id(item_ids) -> str:
 def sweep_incomplete_attempts(ledger: Path, batch_id: str) -> int:
     return sum(1 for d in B._ledger_events(ledger, "backlog_sweep", require_item=False)
                if d.get("batch_id") == batch_id and d.get("verdict") == B.INCOMPLETE)
+
+
+def sweep_batch_rows(ledger: Path, batch_id: str) -> list[dict]:
+    """Every `backlog_sweep` row of one batch, in ledger order."""
+    return [d for d in B._ledger_events(ledger, "backlog_sweep", require_item=False)
+            if d.get("batch_id") == batch_id]
 
 
 def record_sweep_verdicts(batch_id: str, members: list[B.Item], verdicts: dict[int, dict], *,
@@ -232,9 +285,12 @@ SWEEP_NAMES = (
     "sweep_abandoned_ids",
     "sweep_pool",
     "select_sweep_batch",
+    "sweep_batch_due",
     "sweep_pending",
     "sweep_batch_id",
     "sweep_incomplete_attempts",
+    "sweep_batch_rows",
+    "SWEEP_ABANDON_EXPIRY_S",
     "record_sweep_verdicts",
     "unfold_oversized_umbrellas",
 )

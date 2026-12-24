@@ -7,9 +7,12 @@ Data: ~/obsidian/backlog/ (markdown files with YAML frontmatter)
 Tools: backlog_boards, backlog_tasks, backlog_get_task, backlog_write_task
 """
 
+import asyncio
+import copy
 import json
 import logging
 import re
+import threading
 from datetime import datetime
 
 from mcp.types import Tool
@@ -95,7 +98,7 @@ def load_task(task_id: int) -> dict | None:
     return frontmatter
 
 
-def save_task(task: dict) -> bool:
+def save_task(task: dict, before: dict | None = None) -> bool:
     """Commit one task dict to its file, under the store's cross-process lock.
 
     The parse that produced `task` was taken in `load_task`, and on the
@@ -119,19 +122,24 @@ def save_task(task: dict) -> bool:
         # it is not fine to round-trip.
         return False
     filepath = BACKLOG_DIR / task["filename"]
-    fm = {}
-    for key, value in task.items():
-        if key in ("id", "filename", "body") or value is None:
-            continue
-        if isinstance(value, datetime):
-            value = value.isoformat()
-        fm[key] = value
-    # `body` is stripped by `parse_frontmatter`, so the blank line after the
-    # closing fence is added back here: the bytes this writer has always emitted
-    # are `---\n<dump>---\n\n<body>`, and `item_text` inserts `body` verbatim.
-    body = f"\n{task.get('body', '')}"
+
+    def render(task: dict) -> tuple[dict, str]:
+        fm = {}
+        for key, value in task.items():
+            if key in ("id", "filename", "body") or value is None:
+                continue
+            if isinstance(value, datetime):
+                value = value.isoformat()
+            fm[key] = value
+        # `body` is stripped by `parse_frontmatter`, so the blank line after the
+        # closing fence is added back here: the bytes this writer has always emitted
+        # are `---\n<dump>---\n\n<body>`, and `item_text` inserts `body` verbatim.
+        return fm, f"\n{task.get('body', '')}"
     try:
         with commit_lock(filepath) as lock:
+            if before is not None:
+                task = _rebase_on_disk(filepath, task, before)
+            fm, body = render(task)
             if BW.write_item(filepath, fm, body, lock=lock):
                 return True
         # Refused by the primitive: the file's front matter stopped being
@@ -238,15 +246,30 @@ async def list_tools():
 
 
 async def call_tool(name: str, arguments: dict):
+    # The board walks and the write run in a worker thread, never on the
+    # aggregator's event loop, which answers every other tool call: a create costs
+    # a lexical dedupe pass over every item file (~1.7 s at 5,300 files), and a
+    # status write a ledger read (finding 12 of the 2026-12-23 triage review).
+    # `to_thread` copies the context, so `current_session_id` still reaches
+    # `_session_class`. Writes are serialised (`_WRITE_LOCK`), as the loop used to
+    # serialise them, so the in-process spawn-cap count cannot race.
     if name == "backlog_boards":
         return text_result(_handle_boards(arguments))
     elif name == "backlog_tasks":
-        return text_result(_handle_tasks(arguments))
+        return text_result(await asyncio.to_thread(_handle_tasks, arguments))
     elif name == "backlog_get_task":
         return text_result(_handle_get(arguments))
     elif name == "backlog_write_task":
-        return text_result(_handle_write(arguments))
+        return text_result(await asyncio.to_thread(_serialised_write, arguments))
     return text_result(json.dumps({"error": f"Unknown tool: {name}"}))
+
+
+_WRITE_LOCK = threading.Lock()
+
+
+def _serialised_write(arguments: dict) -> str:
+    with _WRITE_LOCK:
+        return _handle_write(arguments)
 
 
 def _handle_boards(args: dict) -> str:
@@ -403,6 +426,12 @@ def _handle_write(args: dict) -> str:
         # (#1167) — the 128 pre-#518 files were edited for weeks without healing.
         # `type` is still not invented: which OKF type a legacy file is stays a
         # migration decision (#585).
+        # The parse this write starts from. Everything until `save_task` runs outside
+        # the lock (a status write asks `promotion_ruling`, which reads the ledger for
+        # seconds), so the save applies only this call's DELTA to the file as it then
+        # stands (`_rebase_on_disk`), and an append another lane made meanwhile survives.
+        # Taken before the `segment` heal below, which is part of this call's delta.
+        before = copy.deepcopy(task)
         if not task.get("_yaml_broken"):
             task.setdefault("segment", "backlog")
     else:
@@ -514,9 +543,12 @@ def _handle_write(args: dict) -> str:
         promotion = _promotion(task_id, task, args, creating)
         if promotion is None:
             task["status"] = status
+    args, clamped = _priority_clamp(args, task, creating)
     for key in ("priority", "board"):
         if args.get(key):
             task[key] = args[key]
+    if clamped:
+        task = add_activity(task, clamped)
     # A created task always carries a non-empty `tags` list (#1804): an absent
     # key and `tags: []` are the same hole in `scripts/vault/segment_scan.py`'s
     # new tags half, and 12 files on the board are that hole already. The caller's
@@ -570,7 +602,7 @@ def _handle_write(args: dict) -> str:
             saved = False
         if not saved:
             return json.dumps({"success": False, "error": SAVE_FAILED})
-    elif not save_task(task):
+    elif not save_task(task, before=before):
         return json.dumps({"success": False, "error": SAVE_FAILED})
     if promotion is not None:
         _apply_promotion(task_id, promotion, activity or "")
@@ -586,6 +618,8 @@ def _handle_write(args: dict) -> str:
             out["overrode_closed"] = overrode
             out["message"] = (f"Task created; force: true overrode closed #{overrode['id']} "
                               f"({overrode['verdict']})")
+        if clamped:
+            out["priority_clamped"] = clamped
         if coerced:
             # The word is not accepted silently: the caller that guessed is told
             # what was written and why, in the same result, so it does not spend a
@@ -599,6 +633,8 @@ def _handle_write(args: dict) -> str:
                            "message": "Task updated; status NOT moved to up_next — "
                                       + promotion["message"]})
     out = {"success": True, "task_id": task_id, "created": False, "message": "Task updated"}
+    if clamped:
+        out["priority_clamped"] = clamped
     if coerced:
         out["status"] = task.get("status")
         out["status_coerced"] = coerced
@@ -1003,3 +1039,93 @@ def _swallowed(what: str, exc: BaseException, value, *, journal: bool = False):
         except Exception:  # noqa: BLE001 — the warning above is the record of last resort
             pass
     return value
+
+
+# ── `priority` is the human's field (finding 7 of the 2026-12-23 triage review) ──
+#
+# The pools sort on `priority` ahead of everything else, and a `high` item skips the
+# sweep, the depth gate and the implement order. The field is documented as the
+# human's, but nothing stopped an unattended session writing it: in the 30 d to
+# 2026-12-24, 74 of 616 `spawned-by-*` items were created `high` and 113 `medium`
+# (10 and 27 of triage's own 62). An unattended writer (`background`, `subagent`,
+# `bench`, the spawn cap's classes) now creates at `DEFAULT_PRIORITY` and cannot
+# change an existing item's priority; the write goes through with the field
+# dropped and says so (`priority_clamped`, and an activity line). A `blocker` is
+# exempt, as it is from the merge and the spawn cap. Kill switch
+# `backlog.priority_clamp_unattended` (default true).
+
+_UNATTENDED_CLASSES = ("background", "subagent", "bench")
+
+
+def _priority_clamp_enabled() -> bool:
+    try:
+        from app.config import CONFIG
+        return bool(((CONFIG or {}).get("backlog") or {}).get("priority_clamp_unattended", True))
+    except Exception:  # noqa: BLE001 — an unreadable config keeps the rule
+        return True
+
+
+def _priority_clamp(args: dict, task: dict, creating: bool) -> tuple[dict, str]:
+    """`(args, note)`: args with an unattended writer's `priority` dropped, and the
+    line saying so ("" when nothing was dropped). Fail-open to the write as asked."""
+    try:
+        asked = str(args.get("priority") or "")
+        if not asked or not _priority_clamp_enabled():
+            return args, ""
+        tags = normalize_tags(args.get("tags")) if args.get("tags") is not None \
+            else list(task.get("tags") or [])
+        if "blocker" in tags:
+            return args, ""
+        cls, _sid = _session_class()
+        if cls not in _UNATTENDED_CLASSES:
+            return args, ""
+        current = DEFAULT_PRIORITY if creating else str(task.get("priority") or DEFAULT_PRIORITY)
+        if asked == current:
+            return args, ""
+        note = (f"priority {asked} not written: `priority` is the human's field and this "
+                f"was an unattended ({cls}) write; it stays {current}")
+        return {k: v for k, v in args.items() if k != "priority"}, note
+    except Exception as exc:  # noqa: BLE001
+        return _swallowed("priority clamp", exc, (args, ""))
+
+
+# ── A write applies its delta, not its stale parse (finding 11, 2026-12-23 review) ──
+
+def _rebase_on_disk(filepath, task: dict, before: dict) -> dict:
+    """`task` re-based on the file as it stands now: what this call changed since
+    `before` (its own parse) overlays the on-disk record, and the rest is disk's.
+
+    `write_item` used to be handed the caller's whole stale dict and merged back only
+    `activity_log`, so a body append or a key another lane wrote between `load_task`
+    and `save_task` was lost. Keys: a changed value is this call's, a key it removed
+    stays removed, every other key is disk's. Body: unchanged by this call -> disk's;
+    extended by this call (an append) -> disk's plus the same suffix; otherwise
+    (replace, prepend, a new title) -> this call's, as before. Must run inside the
+    item's `commit_lock`. An unreadable file returns `task` unchanged, and
+    `write_item` then refuses it as it always did."""
+    try:
+        disk_fm, disk_body = parse_frontmatter(filepath.read_text())
+    except Exception:  # noqa: BLE001 — the primitive's own read decides
+        return task
+    if disk_fm.get("_yaml_broken"):
+        return task
+    out = dict(disk_fm)
+    for key, value in task.items():
+        if key == "body":
+            continue
+        if key not in before or before[key] != value:
+            out[key] = value
+    for key in before:
+        if key not in task and key != "body":
+            out.pop(key, None)
+    for key in ("id", "filename"):
+        if key in task:
+            out[key] = task[key]
+    mine, theirs = str(task.get("body") or ""), str(before.get("body") or "")
+    if mine == theirs:
+        out["body"] = disk_body
+    elif mine.startswith(theirs) and theirs:
+        out["body"] = disk_body + mine[len(theirs):]
+    else:
+        out["body"] = mine
+    return out

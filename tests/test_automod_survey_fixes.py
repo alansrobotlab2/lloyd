@@ -270,8 +270,12 @@ def test_a_retriage_rolled_into_an_archive_still_counts_against_the_cap(tmp_path
 def test_a_sweep_batch_abandoned_before_the_rotation_stays_out_of_the_pool(isolated, tmp_path):
     write_item(isolated, 5)
     write_item(isolated, 6)
+    # Inside the abandonment window (`SWEEP_ABANDON_EXPIRY_S`): the rotation must not
+    # shorten it. Past the window the batch is offered again, archived or not
+    # (tests/test_automod_ar_pools.py).
+    import time
     _archive(tmp_path, [{"event": "backlog_sweep", "batch_id": "sw-old", "item_ids": [5],
-                         "verdict": "abandoned", "judged": {}}])
+                         "verdict": "abandoned", "judged": {}, "ts": time.time() - 3600}])
     assert B.sweep_abandoned_ids(S.LEDGER_PATH) == {5}
     assert [i.id for i in B.sweep_pool(S.LEDGER_PATH)] == [6]
 

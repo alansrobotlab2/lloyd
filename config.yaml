@@ -2009,6 +2009,13 @@ backlog:
     # watcher (2 s debounce plus embed time) has seen the first copy.
     recent_lexical_min: 0.6
     recent_window_seconds: 600
+  # `priority` is the human's field: an unattended backlog_write_task
+  # (background, subagent or bench session) creates at the default priority
+  # and cannot change an existing item's, a `blocker` exempt
+  # (agent_mcp/backlog.py::_priority_clamp). 2026-12-24: 74 of 616
+  # spawned-by-* items in 30 d were created `high` by unattended sessions.
+  # false: any session may set it again.
+  priority_clamp_unattended: true
 
 server:
   host: 0.0.0.0
@@ -2661,6 +2668,14 @@ workers:
       sweep: true
       sweep_batch: 8
       sweep_max_turns: 60
+      # A sweep session waits until `sweep_min_batch` items are unread, or the
+      # oldest has waited `sweep_max_wait_seconds`; a `high` item goes at once
+      # (backlog.sweep_batch_due). 2026-12-24: 388 of 496 batches in 30 d were
+      # one item, a pre-triage session ~12 min before that item's own single
+      # triage, and quarantine lifted too fast for clustering to see anything.
+      # sweep_min_batch: 1 is the old behaviour.
+      sweep_min_batch: 4
+      sweep_max_wait_seconds: 10800
       # Off 2026-09-15 for the sweep (56 umbrellas of 8-12 clauses sat in
       # up_next landing 1 in 5; `round unfold-oversized` sent their members
       # back to be ranked). On again 2026-09-16: measured after the sweep,
@@ -2703,9 +2718,11 @@ workers:
       # hand-driven triages took 45, 65 and 76 iterations and 8-30 minutes.
       max_duration_seconds: 3600
       max_turns: 90
-      # The item body is truncated from the END, which is where appended triage
-      # sections live, so the original content survives. 6000 cut more than
-      # half of the oldest item on the board.
+      # The item body is capped at this many characters. 6000 cut more than
+      # half of the oldest item on the board. Since 2026-12-24 the cap keeps
+      # the head (the original claim) AND the newest tail, where appended
+      # triage sections and Findings live (backlog.body_view): a plain
+      # end-cut dropped exactly those once a body outgrew it.
       body_chars: 30000
       # New items one single triage may file, and only when the item it read
       # is closing; a kept item gets its findings appended instead. 3 -> 1 on
@@ -2724,6 +2741,23 @@ workers:
       # a full pool pauses single triage outright (the 2026-09-13 gate, which
       # stopped the retirements too) and everything held is released.
       hold_confirmations: true
+      # A re-triaged item's <origin> carries "why the last round failed"
+      # (backlog.last_round_failure_summary: failing rung, new failures,
+      # unmet clauses, abort reason, external or not) and the prompt asks for
+      # a changed contract, not the refused one again (2026-12-24: re-triaged
+      # rounds landed 50% against 63% first time; 89 of 103 second contracts
+      # had the same or more clauses). false: the line is omitted.
+      retriage_failure_summary: true
+      # Before a confirmation is recorded, its contract is checked
+      # (autotriage.contract_defects): a clause naming no test file the grader
+      # can tie a `met` to, a change the turn sized `large`, or a re-triage that
+      # re-issued the refused contract. Any of them hands the verdict back once,
+      # in the same session (CONTRACT_REPAIR_MAX_TURNS 15, bounded by the turn's
+      # remaining clock); a failed hand-back records the original verdict. The
+      # ledger row says which check fired (`contract_defects`). 2026-12-24: 45 of
+      # 565 code/frontend confirmations in 30 d had an ungradeable clause; large
+      # items promoted 37% against 68% for small. false: no hand-back.
+      contract_repair: true
     # Picks up items triage has CONFIRMED (with an acceptance check) and runs
     # one automod round on each through the normal gate. This is the only
     # automated path from a backlog item to landed code, and it is gated

@@ -465,7 +465,7 @@ def test_the_cap_rides_in_the_payload(isolated, monkeypatch):
 def _confirmed(spawned="none"):
     return ("...analysis...\n\nVERDICT: confirmed\nSURFACE: code\nCHECK: grep -n foo\n"
             "EVIDENCE: still there.\nACCEPTANCE: foo is gone\n"
-            "ACCEPTANCE_CLAUSES:\n1. foo is gone\nHUMAN_CLAUSES: none\n"
+            "ACCEPTANCE_CLAUSES:\n1. foo is gone — tests/test_foo.py\nHUMAN_CLAUSES: none\n"
             f"SPAWNED: {spawned}\n")
 
 

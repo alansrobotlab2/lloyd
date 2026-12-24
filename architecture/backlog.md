@@ -1208,6 +1208,207 @@ Before that, the backlog was a Rails 8 app (Clawdeck) at
 nor `~/.openclaw/` exists on this machine any more; the record of both survives
 in #220 and in the vault's 2026-03 daily notes.
 
+## Triage follow-up (2026-12-24)
+
+The 2026-12-23 review of `autotriage` and this module, and what was changed
+for each finding. Numbers are the review's (30 d to 2026-12-24) unless marked
+as measured here.
+
+### The board's ledger reads cost what they did once
+
+`implement_outcomes` was ~4.5 s warm on the live ledger (3,312 items, ~51k
+gate rows) and is asked 1-3 times per autotriage/autocode poll, by
+`select_confirmed`, `implement_pool_full`, `desired_statuses` and `board_health`.
+The rows underneath were memoised (`_events_cache`); the derivations on top
+were not: `_last_gate_per_round` concatenated and sorted every gate and
+`land_failed` row on each of its ~122 calls inside one table, and
+`review_events_for_item` re-scanned every implement and review row once per
+item. Both now go through `_ledger_memo` (foot of `backlog.py`), keyed on the
+same `_rows_fingerprint` `_ledger_events` uses, so an append is seen on the
+next ask and a fingerprint that moves during a build is not stored. Measured
+here on a read-only copy of the live ledger and its rotations: warm 4.5 s ->
+0.45 s, first ask after an append 6.4-7.1 s -> 1.1-1.5 s, and an identical
+table. A plain fix, no switch.
+
+### Re-triage is told why the round failed
+
+A spent item came back to triage carrying the review rows and the last gate
+event (`_refusal_for_retriage`) and nothing else: 54 of 135 spent marks
+carried only the old clause list, though the ledger held the round's not-met
+clause outcomes, failing rung or abort reason. The second triage re-confirmed
+103 of 134, with the same or more clauses in 89, and rounds after a re-triage
+promoted 50% against 63% first time.
+
+`backlog.last_round_failure_summary(item_id)` reads that account off the
+ledger (live plus rotations): the last round's failing rung and its detail
+(`land` for a failed landing), the named new test failures, the last review's
+findings and non-`met` clauses (falling back to the turn's own
+`clause_outcomes`), the `round_aborted` reason, the stop reason and iteration
+count, and whether what stopped it was external (an `external_blocker` gate or
+landing failure, with `blocker_kind`, or an infra row). `failure_summary_text`
+renders it, and `autotriage._origin_block` puts it on a re-triaged item's
+`<origin>` as "why the last round failed". The prompt's re-triaged-item rule
+now asks for a changed contract (narrowed, split, or the item retired as not
+worth another attempt), a smaller one after a budget death, and lets the old
+contract stand only when the failure was external. Replayed over the 106
+round-bearing marks of the last 30 d: every one gets a non-empty line (abort
+reason 106, failing rung 83, new failures 46, unmet clauses 38), including all
+23 whose mark carried nothing. Switch
+`workers.sources.autotriage.retriage_failure_summary` (default true; false
+drops the line). The implement-prompt side is autocode's.
+
+### No draft sits in no pool
+
+On 2026-12-23 five of the six untriaged drafts were in no pool at all.
+Four (#5050, #5243, #5278, #5167, 6-14 days old) were self-filed and `high`:
+`sweep_pool` skipped every `high` item on the premise that single triage takes
+it next, but `triage_pool` quarantines a self-filed item whatever its priority,
+and the sweep's ranking is the release. `sweep_pool` now skips a `high` item
+only when single triage can take it (not quarantined); a quarantined one is
+swept, which releases it, and single triage takes it as urgent next poll.
+The fifth (#5061) sat in a sweep batch abandoned for good after two attempts
+27 s apart with `stop_reason: None`. Abandonment now lasts
+`SWEEP_ABANDON_EXPIRY_S` (3 days, `sweep.py`), and the sweep and group routes
+make the single route's distinction (`autotriage.unparsed_outcome`): a budget
+stop is `incomplete` (abandoned on the second), any other stop without a block
+is `no_measurement` (abandoned past `MAX_NO_MEASUREMENT_ATTEMPTS` retries), and
+a stream closure is a `no_measurement` marked `infra`, tolerated up to
+`INFRA_UNPARSED_CAP` (4). Counts restart after the unit's latest `abandoned`
+row. Measured on the live board with a ledger snapshot: in no pool 5 -> 0,
+all five now in the sweep pool. `reopen_item` reads the rotations
+(`merged=True`), so an item `implement_outcomes` reads as spent from an
+archived row (#4808) can be reopened. Plain fixes, no switch.
+`select_cluster` retries a cluster whose last group row is `no_measurement`,
+as it always did one whose last row is `incomplete`.
+
+### A contract is checked before it enters `up_next`
+
+Clause count stopped predicting whether a round lands (1-5 clauses promoted
+53-63%, and 65% of contracts sat at the five-clause point); the size of the
+change does (small 68%, medium 56%, large 37%), and triage had no capacity
+figure — `gate_duration_stats` fed only autocode's pacing. And nothing checked
+a clause for something a grader could check: the grader downgraded `met` to
+`partial` 130 times for want of a test node.
+
+Triage now gets the figure and states a size. `<origin>` carries a capacity
+line measured where it is read (autocode's turn budget, and the median and p90
+full-gate time over the newest full gates), the prompt says that scope, not the
+clause cap, is what to size against (with the size-by-promotion figures above),
+asks for a `medium` or `large` item to be confirmed as its first `small` slice
+with the rest under `## Findings`, and the verdict block gains `SIZE:` (read by
+`_stated_size`; the structured schema is unchanged).
+
+Before a confirmation is recorded, `autotriage.contract_defects` checks it:
+`untestable` (`backlog.untestable_clauses`: a code/frontend/mixed clause with no
+trailing pointer, no test file named anywhere and no node id; the red-tree
+no-escape clause is exempt), `large` (the turn's SIZE, else the sweep's), and
+`reissued` (a re-triage whose clauses are the refused ones again,
+`backlog.reissued_contract`, unless the last round's failure was external). Any
+of them hands the verdict back once, as a follow-up turn in the triage's own
+session (`_repair_contract`: `CONTRACT_REPAIR_MAX_TURNS` 15, bounded by what is
+left of the source's turn clock, skipped under `CONTRACT_REPAIR_MIN_SECONDS`).
+The repaired verdict replaces the original (it may also retire the item); a
+failed or unusable hand-back records the original as it stands, so a verdict is
+never lost. The `backlog_triage` row carries `size_stated`, and when a check
+fired `contract_defects`, `contract_repaired`, `contract_repair_error` and
+`contract_defects_after`. Measured over the 30 d to 2026-12-24: 45 of 565
+code/frontend confirmations had an untestable clause (58 clauses, several of
+them fragments a parse split off), and 16 of 851 confirmations were on items
+the sweep sized `large`, so about one confirmation in ten is expected to get a
+hand-back. Switch `workers.sources.autotriage.contract_repair` (default true;
+false records every verdict as it stands).
+
+### `priority` stays the human's field
+
+`priority` orders every pool ahead of the sweep's rank, and a `high` item
+skips the sweep, the depth gate and the implement order; it is documented as
+the one field a person sets. Nothing enforced that: in the 30 d to 2026-12-24,
+74 of 616 `spawned-by-*` items were created `high` and 113 `medium` by
+unattended sessions (10 and 27 of triage's own 62). `backlog_write_task` now
+drops `priority` from a write by a `background`, `subagent` or `bench`
+session (`agent_mcp/backlog.py::_priority_clamp`, the spawn cap's classes):
+a create is written at `DEFAULT_PRIORITY`, an update leaves the item's
+priority as it was, and the result carries `priority_clamped` with an
+activity line saying so. A `blocker` is exempt, as it is from the merge and
+the cap. Switch `backlog.priority_clamp_unattended` (default true).
+
+### A capped body keeps its newest sections
+
+Item bodies are append-only — triage sections, `## Findings` and merged
+findings land at the foot (963 finding bullets in the 7 d to 2026-12-24) — and
+the triage prompts showed `body[:body_chars]`, the oldest text. Of 18 open
+`up_next`/`in_progress` items, 9 bodies exceeded 12,000 characters and 5 had
+their newest triage section past that cut. `backlog.body_view(body, limit)`
+keeps the head (`BODY_VIEW_HEAD_SHARE`, 40%) and the newest tail, cut at line
+breaks, with a marker saying how much was left out; the single, group and
+sweep prompts use it. A plain fix, no switch. The implement prompt's own cut
+(`body[:12_000]` in `workers/sources/autocode.py`) is autocode's to move onto
+the same helper.
+
+### A locked write applies its delta
+
+`record_verdict` read its item, spent seconds outside the lock (the
+`hand_run` receipt alone is a subprocess of ~10 s), then wrote its stale parse
+back; the MCP update path did the same around `promotion_ruling`, which reads
+the ledger. `write_item` merges only `activity_log` from disk, so a body append
+or a key another lane wrote in that window was lost (no incident observed;
+the mechanism was confirmed). Both now re-base inside the lock:
+`backlog.rebase_frontmatter` and `agent_mcp/backlog.py::_rebase_on_disk` apply
+only the keys this call changed (or removed) to the record as it stands, keep
+the on-disk body, and re-apply an append as a suffix on it (a replace still
+wins). A plain fix, no switch.
+
+### The MCP write runs off the aggregator's loop
+
+`backlog_write_task` ran on the aggregator's event loop, which answers every
+other tool call; a create costs a lexical dedupe pass over every item file
+(~1.7 s at 5,300 files) and a status write a ledger read. The write and the
+`backlog_tasks` walk now run under `asyncio.to_thread` (the context, and so
+`current_session_id`, goes with them), and writes are serialised on
+`_WRITE_LOCK` as the loop used to serialise them, so the in-process spawn-cap
+count cannot race. The board walk itself was measured and left alone: warm,
+`all_items` re-parses nothing (the stat-keyed `_items_cache` holds) and costs
+0.15-0.25 s for 5,353 files, almost all of it the stat and glob; skipping
+the copy of closed items in `open_items` was tried and saved nothing
+measurable, so it was not kept.
+
+### Write-time dedupe: why it merged 1 of 481 creates
+
+Read off `dedupe.jsonl` for the 30 d to 2026-12-24: of 317 `spawn_write`
+creates, 47 had an open neighbour at reranker >= 0.78 that the Jaccard >= 0.4
+leg vetoed. The reranker score saturates (41 of the 82 non-zero top-open
+scores are exactly 1.0), so rule A rests on the Jaccard alone. 21 of the 47
+are a blocker (or a split) scored against the very item it names — `Blocks
+#5280: …` against #5280 — which must not merge and are why the veto exists.
+Of the other 26, read by eye, about half are the same finding re-filed (#115's
+witness record, #5374's owed pytest check, a recurring OKF count) and half
+are related but distinct work. At that precision no threshold change was
+made: a wrong merge appends a finding to the wrong item, silently. The next
+step is to read the djev `dedupe` shadow rows (`_djev_shadow_dedupe`, which
+already records djev's same-finding answer for these writes) on exactly that
+band and let djev decide there only if it separates the two halves.
+
+### The sweep waits for a batch
+
+The sweep was built to read a 560-item board once, eight at a time. With the
+board read it took whatever had arrived: 388 of 496 batches in the 30 d to
+2026-12-24 were a single item — a whole pre-triage session about 12 minutes
+before that item's own single triage — and it released quarantine so fast
+(median 10 minutes after filing) that the 2-hourly clustering pass found
+nothing to cluster. `sweep.sweep_batch_due` now hands out a batch only when
+`sweep_min_batch` (4) items are unread, any of them is `high`, or the oldest
+has waited `sweep_max_wait_seconds` (10,800) since it was created; otherwise
+the run falls through to group and single triage. Replayed over the 645
+items swept in those 30 d (arrival times only, a batch taking ~5 minutes):
+about 600 batches with 566 single-item ones under the old rule, 192 with 15
+under the new one, mean size 1.07 -> 3.36. The longer quarantine (up to 3 h)
+is also the window clustering needs. Switches
+`workers.sources.autotriage.sweep_min_batch` / `sweep_max_wait_seconds`;
+`sweep_min_batch: 1` is the old behaviour. Folding worth/size into the single
+verdict instead (the review's other option) was not done: the single verdict
+now states `SIZE`, but the sweep's retirements and duplicate closes are still
+the board's cheapest outflow.
+
 ## Related docs
 
 - [[index]] — architecture index
