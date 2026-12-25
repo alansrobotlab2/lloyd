@@ -31,6 +31,16 @@ be written against the new tree already. That is what makes the tool idempotent 
 a rewritten citation no longer matches `base` — and safe when `base` is an
 ancestor reached through several merged branches: the source map is the net tree
 diff, whatever path history took.
+
+Two exceptions, both found on the first evening the `static` rung enforced this
+(2026-12-24, round SM_20261225_012135). A citation an EARLIER COMMIT of the same
+change already moved is put where the code is now: a round re-anchors, is refused,
+moves its code again, and the numbers the first run wrote are then wrong by the
+difference while reading as "written by this change". It is recognised exactly —
+the line differs from base only in its citation numbers, and the number is what the
+map at one of the change's own commits gives — so a number typed by hand is still
+left as written. And a FROZEN citation (`FROZEN_CITATIONS`) never moves: its number
+is the record, not an address, and one the change re-pointed is put back.
 """
 
 from __future__ import annotations
@@ -52,6 +62,33 @@ from pathlib import Path
 #: each other (`protected_paths.py`'s mover block cites `backlog.py`), and a rail
 #: pins some of those — which `in_scope` decides is the only part that moves.
 CITING_GLOBS = ("architecture/*.md", "CLAUDE.md", "tests/*.py", "tests/*.md", "*.py")
+
+#: Citations whose NUMBER is the content rather than an address, as
+#: `(citing file pattern, cited file, line)`: a dated entry that records a line as it
+#: was that day, or a rail that names a retired number so it cannot come back. Moving
+#: one with the code manufactures a history that never happened, and the rails that
+#: pin it are rewritten in lockstep, so no test fails — only a reviewer notices. The
+#: `static` rung asked a round for exactly that (the first row below, 2026-12-24)
+#: while the `review` rung refused it, and the round could satisfy neither. A frozen
+#: citation is never rewritten and never reported stale; one a change re-pointed is
+#: restored. Add a row when a test pins a literal as "what was true then". The rows
+#: are themselves read as citations of this file (`is_frozen` covers that), so
+#: `--scope all` cannot re-point the registry.
+FROZEN_CITATIONS: tuple[tuple[str, str, int], ...] = (
+    # The 2026-09-12 §Review log entry records the WRONG line the doc cited that day
+    # (`test_the_dated_review_log_entry_keeps_what_was_true_that_day`), and the rail
+    # bans the same literal from current prose.
+    ("architecture/autonomy-jobs.md", "app/autonomy.py", 710),
+    ("tests/test_autonomy_jobs_doc_claims.py", "app/autonomy.py", 710),
+    # "...the frozenset it meant was at [that line] then": the same node's own history.
+    ("tests/test_autonomy_jobs_doc_claims.py", "app/autonomy.py", 2104),
+    # B8's controls column must not cite `redact` at its old line again.
+    ("tests/test_architecture_coverage_doc_claims.py", "app/harness/outbound_content.py", 526),
+)
+
+#: How many of the change's own commits are read for the numbers an earlier run of
+#: this tool wrote (newest first).
+HISTORY_COMMITS = 40
 
 #: A line this short (stripped) is never matched by text inside a hunk: `)`,
 #: `"""` and blank lines recur too often for an exact match to mean "same line".
@@ -344,6 +381,10 @@ class Rewrite:
     citation: Citation
     new_a: int
     new_b: int | None
+    #: "" for a citation still at its base number; "renumbered" for one an earlier
+    #: commit of this change moved, whose line has moved again since; "frozen" for a
+    #: frozen citation the change re-pointed, being put back.
+    why: str = ""
 
     def new_text(self, head_text: str) -> str:
         c = self.citation
@@ -358,6 +399,17 @@ class Rewrite:
 class Problem:
     citation: Citation
     detail: Unmapped
+
+
+#: This module, as a citing file: `FROZEN_CITATIONS`' rows parse as tuple citations.
+REGISTRY_FILE = "scripts/automod/reanchor.py"
+
+
+def is_frozen(c: Citation) -> bool:
+    """Is this citation's number a record that must not follow the code?"""
+    return any(c.target == target and c.a == line
+               and (c.citing == REGISTRY_FILE or fnmatch.fnmatchcase(c.citing, pat))
+               for pat, target, line in FROZEN_CITATIONS)
 
 
 class Resolver:
@@ -528,6 +580,8 @@ class Report:
     left_out_of_scope: int = 0
     scope: str = "rails"
     files_written: list[str] = dataclasses.field(default_factory=list)
+    #: Frozen citations of a changed file, left exactly as written.
+    frozen: int = 0
 
     @property
     def blocking(self) -> list[Problem]:
@@ -542,7 +596,7 @@ class Report:
             "base": self.base, "head": self.head or "working-tree",
             "changed_files": self.changed,
             "rewrites": [{**cdict(r.citation), "old": [r.citation.a, r.citation.b],
-                          "new": [r.new_a, r.new_b]} for r in self.rewrites],
+                          "new": [r.new_a, r.new_b], "why": r.why} for r in self.rewrites],
             "unmapped": [{**cdict(p.citation), "reason": p.detail.reason,
                           "old_text": p.detail.old_text, "new_text": p.detail.new_text,
                           "advisory": p.detail.advisory}
@@ -550,7 +604,7 @@ class Report:
             "skipped_authored": self.skipped_authored,
             "renamed_or_deleted": self.renamed_or_deleted,
             "scope": self.scope, "left_out_of_scope": self.left_out_of_scope,
-            "files_written": self.files_written,
+            "files_written": self.files_written, "frozen": self.frozen,
         }
 
 
@@ -631,6 +685,8 @@ def _context(root: Path, base: str, head: str | None) -> _Context:
 
 def _map_citation(ctx: _Context, c: Citation) -> Rewrite | Problem | None:
     """The rewrite one citation needs, the reason it cannot have one, or None (unmoved)."""
+    if is_frozen(c):
+        return None
     if c.target in ctx.gone:
         return Problem(c, Unmapped("the cited file was renamed or deleted by the change"))
     lm = ctx.maps[c.target]
@@ -642,6 +698,102 @@ def _map_citation(ctx: _Context, c: Citation) -> Rewrite | Problem | None:
     if na == c.a and nb == c.b:
         return None
     return Rewrite(c, na, nb)
+
+
+def _mapped_at(ctx: _Context, c: Citation) -> tuple[int, int | None] | None:
+    """Where `ctx`'s diff leaves a base citation's numbers; None when it cannot say."""
+    if c.target not in ctx.maps and c.target not in ctx.gone:
+        return c.a, c.b
+    res = _map_citation(ctx, c)
+    if isinstance(res, Problem):
+        return None
+    return (res.new_a, res.new_b) if isinstance(res, Rewrite) else (c.a, c.b)
+
+
+def _earlier_contexts(root: Path, ctx: _Context) -> list[_Context]:
+    """The same line maps at each commit of this change before its head, newest first."""
+    out = _git(root, "rev-list", "--first-parent", f"--max-count={HISTORY_COMMITS}",
+               f"{ctx.base_sha}..{ctx.head_sha or 'HEAD'}", check=False)
+    found: list[_Context] = []
+    for rev in out.split():
+        if rev == ctx.head_sha:
+            continue
+        try:
+            found.append(_context(root, ctx.base_sha, rev))
+        except ReanchorError:
+            continue
+    return found
+
+
+def _numbers_blanked(line: str, line_start: int, cites: list[Citation]) -> str | None:
+    """The line with its citations' numbers blanked, or None if one runs past the line."""
+    spans = [sp for c in cites for sp in (c.a_span, c.b_span) if sp]
+    if any(s < line_start or e > line_start + len(line) for s, e in spans):
+        return None
+    for s, e in sorted(spans, reverse=True):
+        line = line[:s - line_start] + "\0" + line[e - line_start:]
+    return line
+
+
+def _renumbered(ctx: _Context, citing: str, base_text: str, head_text: str,
+                hunks: list[Hunk], earlier) -> tuple[list[Rewrite], list[Problem]]:
+    """Citations whose NUMBER this change edited, on a line it otherwise left alone.
+
+    `run` treats a citation on an edited line as written against the new tree, which
+    is right for a sentence the change wrote and wrong for a number this tool wrote
+    one commit ago: move the code again and that number is stale by the difference,
+    with nothing left to say it was ever mechanical. So the base line is the record.
+    A head line that equals its base line once the citation numbers are blanked is the
+    same sentence, and its citation should sit where the diff leaves the BASE number:
+    put back when it is frozen, re-pointed when the number it carries is what the map
+    gave at one of the change's own earlier commits (`earlier`, read only when
+    needed), and otherwise taken to be typed by hand and left, with a note.
+    """
+    base_cites, _ = find_citations(citing, base_text, ctx.resolver, ctx.wanted)
+    head_cites, _ = find_citations(citing, head_text, ctx.resolver, ctx.wanted)
+    if not base_cites or not head_cites:
+        return [], []
+    b_by: dict[int, list[Citation]] = {}
+    h_by: dict[int, list[Citation]] = {}
+    for c in base_cites:
+        b_by.setdefault(c.lineno, []).append(c)
+    for c in head_cites:
+        h_by.setdefault(c.lineno, []).append(c)
+    b_offs, h_offs = _line_offsets(base_text), _line_offsets(head_text)
+    b_lines, h_lines = base_text.split("\n"), head_text.split("\n")
+    fixes: list[Rewrite] = []
+    notes: list[Problem] = []
+    for h in hunks:
+        if not h.b or not h.d:
+            continue
+        olds = [_numbers_blanked(b_lines[i - 1], b_offs[i - 1], b_by.get(i, []))
+                for i in range(h.a, h.a + h.b)]
+        news = [_numbers_blanked(h_lines[j - 1], h_offs[j - 1], h_by.get(j, []))
+                for j in range(h.c, h.c + h.d)]
+        sm = difflib.SequenceMatcher(None, olds, news, autojunk=False)
+        for blk in sm.get_matching_blocks():
+            for k in range(blk.size):
+                i, j = h.a + blk.a + k, h.c + blk.b + k
+                was, now = b_by.get(i, []), h_by.get(j, [])
+                if (olds[blk.a + k] is None or not was or len(was) != len(now)
+                        or any(b.target != n.target for b, n in zip(was, now))):
+                    continue
+                for cb, ch in zip(was, now):
+                    if (ch.a, ch.b) == (cb.a, cb.b):
+                        continue
+                    want = _mapped_at(ctx, cb)
+                    if want is None or (ch.a, ch.b) == want:
+                        continue
+                    if is_frozen(cb):
+                        fixes.append(Rewrite(ch, want[0], want[1], why="frozen"))
+                    elif any(_mapped_at(e, cb) == (ch.a, ch.b) for e in earlier()):
+                        fixes.append(Rewrite(ch, want[0], want[1], why="renumbered"))
+                    else:
+                        notes.append(Problem(ch, Unmapped(
+                            f"this change re-pointed it from {cb.a}, which the diff "
+                            f"leaves at {want[0]}; taken as typed by hand and left",
+                            advisory=True)))
+    return fixes, notes
 
 
 def _rewrite_text(text: str, rewrites: list[Rewrite]) -> str:
@@ -666,6 +818,14 @@ def run(root: Path, base: str, head: str | None = None, apply: bool = False,
     found: dict[str, tuple[str, list[Rewrite], list[Problem]]] = {}
     problems: list[Problem] = []
     authored = 0
+    frozen = 0
+    repairs: dict[str, list[Rewrite]] = {}
+    history: list[list[_Context]] = []
+
+    def earlier() -> list[_Context]:
+        if not history:
+            history.append(_earlier_contexts(root, ctx))
+        return history[0]
     citing_files = _citing_files(root, ctx.head_sha)
     texts = _read_texts(root, ctx.head_sha, citing_files)
     for citing in citing_files:
@@ -686,12 +846,21 @@ def run(root: Path, base: str, head: str | None = None, apply: bool = False,
             if not regions.contains(c.start, c.end):
                 authored += 1
                 continue
+            if is_frozen(c):
+                frozen += 1
+                continue
             res = _map_citation(ctx, c)
             if isinstance(res, Rewrite):
                 mine.append(res)
             elif isinstance(res, Problem):
                 mine_probs.append(res)
         found[citing] = (text, mine, mine_probs)
+        if hunks:
+            fixes, notes = _renumbered(ctx, citing, base_text or "", text, hunks, earlier)
+            problems.extend(notes)
+            if fixes:
+                repairs[citing] = fixes
+                authored -= len(fixes)
 
     doc_keys = {(c.target, c.a) for f, (_t, rws, prs) in found.items() if in_scope(f)
                 for c in [r.citation for r in rws] + [p.citation for p in prs]}
@@ -710,6 +879,8 @@ def run(root: Path, base: str, head: str | None = None, apply: bool = False,
                     p.detail.advisory = True
                     keep_probs.append(p)
         problems.extend(keep_probs)
+        # A number this change itself broke is repaired in every file, whatever the scope.
+        keep = keep + repairs.get(citing, [])
         if keep:
             per_file[citing] = (text, keep)
             rewrites.extend(keep)
@@ -719,7 +890,7 @@ def run(root: Path, base: str, head: str | None = None, apply: bool = False,
             problems.extend(_bare_integer_pins(citing, text, mine))
     report = Report(ctx.base_sha, ctx.head_sha, sorted(set(ctx.modified) | set(ctx.gone)),
                     rewrites, problems, authored, sorted(ctx.gone), left_out_of_scope=left,
-                    scope=scope)
+                    scope=scope, frozen=frozen)
     if apply:
         for citing, (text, mine) in per_file.items():
             path = root / citing
@@ -838,7 +1009,10 @@ def format_report(rep: Report, applied: bool) -> str:
         c = r.citation
         new = f"{r.new_a}" + (f"-{r.new_b}" if r.new_b is not None else "")
         old = f"{c.a}" + (f"-{c.b}" if c.b is not None else "")
-        lines.append(f"  {verb} {c.citing}:{c.lineno}: {c.target}:{old} -> :{new} ({c.form})")
+        why = {"renumbered": "; an earlier commit of this change wrote that number and "
+                             "the line has moved since",
+               "frozen": "; frozen: the number is the record, so it goes back"}.get(r.why, "")
+        lines.append(f"  {verb} {c.citing}:{c.lineno}: {c.target}:{old} -> :{new} ({c.form}{why})")
     for p in rep.problems:
         c = p.citation
         tag = "note" if p.detail.advisory else "UNMAPPED"
@@ -853,7 +1027,8 @@ def format_report(rep: Report, applied: bool) -> str:
                  f"{len(rep.problems) - len(rep.blocking)} note(s), "
                  f"{rep.skipped_authored} on lines this change wrote (left as written)"
                  + (f", {rep.left_out_of_scope} stale in ordinary tests' or modules' prose "
-                    f"(left; --scope all moves them)" if rep.left_out_of_scope else ""))
+                    f"(left; --scope all moves them)" if rep.left_out_of_scope else "")
+                 + (f", {rep.frozen} frozen (never moved; FROZEN_CITATIONS)" if rep.frozen else ""))
     return "\n".join(lines)
 
 

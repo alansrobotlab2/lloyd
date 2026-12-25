@@ -6,6 +6,7 @@ checkout's own docs or history.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 from pathlib import Path
@@ -368,3 +369,111 @@ def test_a_bare_integer_pin_beside_a_moved_citation_is_named_not_rewritten(repo:
     notes = [p for p in rep.problems if p.citation.form == "integer"]
     assert [p.citation.lineno for p in notes] == [3, 3]     # two tokens, one function only
     assert all(p.detail.advisory for p in notes)
+
+
+# --------------------------------------------------------------------------- #
+# A number an earlier commit of the same change wrote, and frozen citations
+# (round SM_20261225_012135, 2026-12-24: `static` asked for a re-point `review`
+# refused, and the round's way out left every number it had moved 14 lines off).
+# --------------------------------------------------------------------------- #
+
+def test_a_second_run_repoints_what_the_first_run_wrote_when_the_code_moves_again(repo: Path):
+    base = git(repo, "rev-parse", "HEAD")
+    f3 = line_of((repo / "pkg/mod.py").read_text(), "def f3")
+    insert_above_f3(repo, 3)
+    ra.run(repo, base, None, apply=True)
+    commit(repo, "first gate: shift + reanchor")
+    insert_above_f3(repo, 2)                        # the fix the refusal asked for
+    rep = ra.run(repo, base, None, apply=True)
+    doc = (repo / "architecture/doc.md").read_text()
+    assert f"`pkg/mod.py:{f3 + 5}`)" in doc and f"`pkg/mod.py:{f3 + 3}`)" not in doc
+    assert f"`:{f3 + 6}`" in doc                    # the continuation followed too
+    assert rep.rewrites and {r.why for r in rep.rewrites} == {"renumbered"}
+    assert not ra.run(repo, base, None, apply=True).rewrites       # and it is settled
+
+
+def test_code_put_back_takes_the_numbers_back_with_it(repo: Path, monkeypatch):
+    """The round's own sequence: re-anchor, then move the code so nothing above shifts."""
+    base = git(repo, "rev-parse", "HEAD")
+    src0 = (repo / "pkg/mod.py").read_text()
+    snap = {p: (repo / p).read_text() for p in ("architecture/doc.md", "tests/test_pins.py")}
+    insert_above_f3(repo, 3)
+    ra.run(repo, base, None, apply=True)
+    commit(repo, "first gate")
+    (repo / "pkg/mod.py").write_text(src0 + "\n# the same lines, at the end instead\n")
+    head = commit(repo, "second gate: code moved, citations not")
+    ok, detail, data = _gate(monkeypatch, "enforce")._stale_citations_verdict(repo, base, head)
+    assert ok is False and "earlier commit of this round" in detail
+    assert data["stale_citations"]["renumbered"] == data["stale_citations"]["stale"] > 0
+    ra.run(repo, base, None, apply=True)
+    assert {p: (repo / p).read_text() for p in snap} == snap
+    head = commit(repo, "reanchor again")
+    ok, _detail, _data = _gate(monkeypatch, "enforce")._stale_citations_verdict(repo, base, head)
+    assert ok is True
+
+
+def test_a_number_no_commit_of_the_change_explains_is_left_as_typed(repo: Path):
+    base = git(repo, "rev-parse", "HEAD")
+    f3 = line_of((repo / "pkg/mod.py").read_text(), "def f3")
+    insert_above_f3(repo, 3)
+    doc = repo / "architecture/doc.md"
+    doc.write_text(doc.read_text().replace(f"`pkg/mod.py:{f3}`)", f"`pkg/mod.py:{f3 + 9}`)"))
+    commit(repo, "shift, and one citation re-pointed by hand")
+    rep = ra.run(repo, base, None, apply=True)
+    assert f"`pkg/mod.py:{f3 + 9}`)" in doc.read_text()
+    notes = [p for p in rep.problems if "typed by hand" in p.detail.reason]
+    assert notes and all(p.detail.advisory for p in notes) and not rep.blocking
+
+
+def test_a_frozen_citation_never_moves_and_is_never_asked_for(repo: Path, monkeypatch):
+    base = git(repo, "rev-parse", "HEAD")
+    src0 = (repo / "pkg/mod.py").read_text()
+    f3, f4 = line_of(src0, "def f3"), line_of(src0, "def f4")
+    monkeypatch.setattr(ra, "FROZEN_CITATIONS", (("architecture/doc.md", "pkg/mod.py", f3),))
+    insert_above_f3(repo, 3)
+    rep = ra.run(repo, base, None, apply=True)
+    doc = (repo / "architecture/doc.md").read_text()
+    assert f"`pkg/mod.py:{f3}`)" in doc and f"`pkg/mod.py:{f3}-{f4}`" in doc
+    assert f"`:{f3 + 4}`" in doc                    # its unfrozen neighbour still moved
+    assert rep.frozen == 2 and "2 frozen" in ra.format_report(rep, True)
+    head = commit(repo, "shift + reanchor")
+    ok, _detail, data = _gate(monkeypatch, "enforce")._stale_citations_verdict(repo, base, head)
+    assert ok is True and data["stale_citations"]["frozen_left"] == 2
+
+
+def test_a_frozen_citation_the_change_repointed_is_put_back(repo: Path, monkeypatch):
+    base = git(repo, "rev-parse", "HEAD")
+    f3 = line_of((repo / "pkg/mod.py").read_text(), "def f3")
+    monkeypatch.setattr(ra, "FROZEN_CITATIONS", (("architecture/doc.md", "pkg/mod.py", f3),))
+    insert_above_f3(repo, 3)
+    ra.run(repo, base, None, apply=True)
+    doc = repo / "architecture/doc.md"
+    doc.write_text(doc.read_text().replace(f"`pkg/mod.py:{f3}`)", f"`pkg/mod.py:{f3 + 3}`)"))
+    head = commit(repo, "the dated number swept along with the rest")
+    ok, detail, data = _gate(monkeypatch, "enforce")._stale_citations_verdict(repo, base, head)
+    assert ok is False and "frozen citations" in detail
+    assert data["stale_citations"]["frozen_repointed"] == 1
+    rep = ra.run(repo, base, None, apply=True)
+    assert [r.why for r in rep.rewrites] == ["frozen"]
+    assert f"`pkg/mod.py:{f3}`)" in doc.read_text()
+
+
+def test_every_shipped_frozen_row_still_names_a_citation_its_file_carries():
+    """A row whose literal left its citing file freezes nothing and should go with it."""
+    root = Path(__file__).resolve().parent.parent
+    for pattern, target, line in ra.FROZEN_CITATIONS:
+        assert (root / target).is_file(), f"{target} is gone; drop its FROZEN_CITATIONS rows"
+        citing = sorted(p for p in root.glob(pattern) if p.is_file())
+        assert citing, f"no file matches {pattern!r}"
+        name = target.rsplit("/", 1)[-1]
+        for p in citing:
+            assert f"{name}:{line}" in p.read_text(encoding="utf-8", errors="replace"), (
+                f"{p.relative_to(root)} no longer cites {name}:{line}; the row is dead")
+
+
+def test_the_registrys_own_rows_are_frozen_as_citations_of_the_tool():
+    """`("<path>", <N>)` is a citation form, so `--scope all` would re-point the rows."""
+    for _pattern, target, line in ra.FROZEN_CITATIONS:
+        row = ra.Citation(ra.REGISTRY_FILE, 1, 0, 0, target, line, None, (0, 0), None, "", "tuple")
+        assert ra.is_frozen(row)
+        assert not ra.is_frozen(dataclasses.replace(row, citing="tests/test_unrelated.py"))

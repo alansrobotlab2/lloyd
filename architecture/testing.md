@@ -1153,7 +1153,8 @@ a bare file name bound by a full path in the same paragraph (else reported), mar
 text is unchanged since `--base` is rewritten, so a number the change itself wrote is
 left as written, `--apply` is idempotent, and a base reached through several merged
 branches maps correctly (the map is the net tree diff). `--base` defaults to `git
-merge-base HEAD main`; without `--head` the head is the working tree.
+merge-base HEAD main`; without `--head` the head is the working tree. The two exceptions
+to "left as written" are below ("Frozen citations, and a second run").
 
 **Scope.** The default `rails` moves the docs, `CLAUDE.md`, the citation-rail test files
 (the four name patterns counted above) and any citation an ordinary test shares with a
@@ -1180,6 +1181,33 @@ It reads the committed head and never changes the round's commit, reads no clock
 refuses on a citation it cannot map (only the suite can say whether the rail still reads
 it), and passes as `unevaluated` when it cannot run. `"advisory"` records only; undo is
 `"off"`. It sits in `static`, not `tests`, so the `tests` rung still grades every rail.
+
+**Frozen citations, and a second run (2026-12-24, the first evening of enforcement).**
+Round `SM_20261225_012135` (#5416) added 14 lines near the top of `app/autonomy.py` and
+ran the tool, which moved the line number the 2026-09-12 §Review log entry of
+`architecture/autonomy-jobs.md` gives for that file — in the doc and in the rail that
+pins it, in lockstep, so no test failed. That number records a citation that was wrong
+on its date (`test_the_dated_review_log_entry_keeps_what_was_true_that_day`), and the
+`review` rung refused the round for rewriting a dated entry. The author put it back, and
+`static` then refused 15 citations "still pointing at lines this diff moved": the same
+ones. Its way out was to move the new code below every cited line, which left the 38
+numbers the first run had written 14 lines off. Each sat on a line the change had
+edited, so the tool read it as authored and `static` passed.
+
+Two rules close both. `reanchor.FROZEN_CITATIONS` holds `(citing file, cited file,
+line)` rows whose number is the content rather than an address: a frozen citation is
+never rewritten and never reported, one a change re-pointed is put back, and a row is
+added when a rail pins a literal as what was true on a date (a row whose literal left
+its file fails `test_every_shipped_frozen_row_still_names_a_citation_its_file_carries`).
+And a citation on a line that differs from base only in its citation numbers goes where
+the diff leaves the BASE number, when the number it carries is what the map gave at one
+of the change's own earlier commits (`reanchor._renumbered`: first-parent, the newest
+`HISTORY_COMMITS`); a number no commit explains is taken as typed by hand and left, with
+a note. The refusal names both kinds, and the remedy is the same command. Replayed
+read-only on that round's three commits: at the first the fixed tool asks for the 15
+frozen numbers back where the landed tool asked for nothing; at the second it asks for
+nothing where the landed tool asked for 15; at the third it restores 38 where the landed
+tool found none.
 
 ## 2026-12-24: the slow nodes and the parallel-only failures, second pass
 

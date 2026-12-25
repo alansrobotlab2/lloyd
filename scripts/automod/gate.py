@@ -8236,6 +8236,15 @@ def _stale_citations_verdict(worktree: Path, base: str, head: str | None):
     named in the detail but never refuses: only the suite can say whether the rail still
     reads it. A check that cannot run is recorded and passes — it is an accelerator in
     front of the `tests` rung, which still grades every rail.
+
+    Two kinds of citation the first evening of enforcement got wrong (2026-12-24) are
+    the tool's to tell apart, and the detail names them because the remedy is the same
+    command: a number an earlier commit of this round re-anchored, stale again since
+    the code moved, and a frozen citation (`reanchor.FROZEN_CITATIONS`: a dated record,
+    such as the line the autonomy-jobs §Review log gives for `app/autonomy.py`) the
+    round re-pointed. A frozen citation the round left alone is never asked for — that
+    request is what set this rung against the `review` rung in round
+    SM_20261225_012135.
     """
     mode = str(_gate_cfg("stale_citations", STALE_CITATIONS_DEFAULT) or "off").lower()
     if mode not in ("enforce", "advisory"):
@@ -8251,16 +8260,26 @@ def _stale_citations_verdict(worktree: Path, base: str, head: str | None):
                 for r in rep.rewrites]
     unmapped = [f"{p.citation.citing}:{p.citation.lineno} `{p.citation.text}` "
                 f"({p.detail.reason})" for p in rep.blocking]
+    again = sum(1 for r in rep.rewrites if getattr(r, "why", "") == "renumbered")
+    restored = sum(1 for r in rep.rewrites if getattr(r, "why", "") == "frozen")
     data = {"stale_citations": {"status": "evaluated", "mode": mode,
                                 "stale": len(rewrites), "unmapped": len(unmapped),
+                                "renumbered": again, "frozen_repointed": restored,
+                                "frozen_left": int(getattr(rep, "frozen", 0) or 0),
                                 "examples": rewrites[:10],
                                 "unmapped_examples": unmapped[:10]}}
     command = f"python3 -m scripts.automod.reanchor --base {rep.base[:12]} --apply"
     hand = (f"; {len(unmapped)} more cite a line this diff rewrote and need a hand "
             f"re-point (first: {unmapped[0]})") if unmapped else ""
+    kinds = "; ".join(k for k in (
+        f"{again} were re-anchored by an earlier commit of this round and the code has "
+        f"moved since" if again else "",
+        f"{restored} are frozen citations (a dated record, reanchor.FROZEN_CITATIONS) "
+        f"this diff re-pointed, which go back" if restored else "") if k)
+    kinds = f" ({kinds}; the same command fixes them)" if kinds else ""
     if rewrites and mode == "enforce":
         return False, (f"{len(rewrites)} line citation(s) still point at lines this diff "
-                       f"moved (first: {'; '.join(rewrites[:3])}). Run `{command}` in "
+                       f"moved (first: {'; '.join(rewrites[:3])}){kinds}. Run `{command}` in "
                        f"the worktree, commit, and gate again{hand}"), data
     if rewrites:
         return True, f"advisory: {len(rewrites)} stale line citation(s) — `{command}`{hand}", data
