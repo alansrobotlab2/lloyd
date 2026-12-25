@@ -142,6 +142,13 @@ class AutomodState:
         self.eval_last = self.dir / "eval_last.json"
         # A rollback someone inside the blast radius asked for.
         self.rollback_request = self.dir / "rollback_request.json"
+        # Written by _rollback_once when a reverted commit touched
+        # agent-services/guardian/ (#5421). The guardian runs from a pinned
+        # snapshot that is only re-staged by the unit's ExecStartPre
+        # (guardian-stage.sh); this flag tells that script the snapshot is
+        # stale and must be re-staged on the next unit start. The guardian
+        # cannot restart itself mid-rollback, so the flag is the handoff.
+        self.restage_requested = self.dir / "restage_requested"
 
     # ── rollback target ────────────────────────────────────────────────
     def rollback_target(self, current: dict | None = None) -> tuple[str | None, str]:

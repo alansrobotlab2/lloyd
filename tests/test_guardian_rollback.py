@@ -2352,3 +2352,304 @@ def test_exactly_one_stamp_site_changed_and_the_journal_line_and_names_are_untou
     assert "%z" not in journal[0], (
         "the journal print gained a zone; journald stamps its own and this item "
         "does not touch it")
+
+
+# ---------------------------------------------------------------------------
+# #5421: pause lease settle bound and rollback symmetry
+#
+# Clause 1: a held pause lease must not park a promotion forever. When tick()
+# takes the paused branch with current observing and now > errors_until_ts +
+# SETTLE_DEFER_MAX_S (1800s), it calls maybe_settle with during_pause=True,
+# which records settled_during_pause: true on the settle.
+#
+# Clauses 2-4: after _rollback_once reverts a commit whose paths include
+# agent-services/supervisor/, supervisorctl reread and update run through the
+# guardian's own supervisor transport; when paths include
+# agent-services/guardian/, a restage_requested flag is written; and
+# touched_guardian on the record is read by the re-stage logic.
+# ---------------------------------------------------------------------------
+
+
+class _RecordingSupWithConfig(_RecordingSup):
+    """supervisord as a recorder, extended for #5421: reread/update recorded."""
+
+    def __init__(self):
+        super().__init__()
+        self.config_calls: list[str] = []
+
+    def reread(self):
+        self.config_calls.append("reread")
+        return True, "reread ok"
+
+    def update(self):
+        self.config_calls.append("update")
+        return True, "update ok"
+
+
+def _fake_guardian_with_config(tmp_path, repo_path, monkeypatch):
+    """_fake_guardian with a _RecordingSupWithConfig, for #5421 tests.
+
+    Also stubs the tick() collection side (logs/vault/data/memory) the way
+    the existing tick tests do, so tick() reaches the branch under test
+    without needing log files, a vault, or a data root.
+    """
+    g = _fake_guardian(tmp_path, repo_path, monkeypatch)
+    g.sup = _RecordingSupWithConfig()
+    # The tick's collection side, stubbed like the existing tick tests:
+    # none of it is about routing or settling.
+    g.collect = lambda: {"supervisord": "running", "procs": {}, "probes": {},
+                         "now": time.time()}
+    g.drain_logs = lambda: None
+    g.check_vault = lambda: None
+    g.check_data = lambda: None
+    g.check_memory = lambda: None
+    return g
+
+
+def _promotion_repo_with_paths(tmp_path, touched):
+    """A promotion repo where the blamed commit touches `touched` paths.
+
+    `touched` is a list of repo-relative paths the promotion commit changes,
+    e.g. ["agent-services/supervisor/conf.d/lloyd-backend.conf"] or
+    ["agent-services/guardian/guardian.py"].
+    """
+    r = tmp_path / "lloyd"
+    (r / "app").mkdir(parents=True)
+    git(r.parent, "init", "-q", "-b", "main", str(r))
+    git(r, "config", "user.email", "t@example.com")
+    git(r, "config", "user.name", "t")
+    (r / ".gitignore").write_text("*.db\n.env\n.venvs/\n", encoding="utf-8")
+    (r / "app" / "base.py").write_text("BASE = 1\n", encoding="utf-8")
+    git(r, "add", "-A")
+    git(r, "commit", "-q", "-m", "base")
+    base = git(r, "rev-parse", "HEAD").stdout.strip()
+    for rel in touched:
+        p = r / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"# touched: {rel}\n", encoding="utf-8")
+    git(r, "add", "-A")
+    git(r, "commit", "-q", "-m", "promotion touching " + ",".join(touched))
+    promoted = git(r, "rev-parse", "HEAD").stdout.strip()
+    return {"path": r, "base": base, "promoted": promoted, "touched": touched}
+
+
+def test_paused_branch_settles_after_defer_max_with_marker(tmp_path, monkeypatch):
+    """Clause 1 of #5421: a window >1800s past its end settles while paused.
+
+    The paused branch of tick() used to return "paused" before maybe_settle,
+    freezing current.json at `observing` and blocking every flush. Now, when
+    the window ended more than SETTLE_DEFER_MAX_S ago, it settles with
+    settled_during_pause: true on both last_settled.json and the ledger row.
+    """
+    import guardian
+
+    repo = _promotion_repo_with_paths(tmp_path, ["app/mod.py"])
+    g = _fake_guardian_with_config(tmp_path, repo["path"], monkeypatch)
+    _settle(g.state, repo["base"])
+
+    # current.json: observing, window ended 2000s ago (> SETTLE_DEFER_MAX_S=1800)
+    old = time.time() - 2000
+    gstate.write_json_atomic(g.state.current_path, {
+        "schema": 1, "state": "observing",
+        "commit": repo["promoted"], "parent": repo["base"],
+        "rollback_target": repo["base"],
+        "round_id": "SM_TEST", "changed_paths": ["app/mod.py"],
+        "errors_until_ts": old,
+    })
+    # A pause lease is held (expiry in the future)
+    g.state.pause.parent.mkdir(parents=True, exist_ok=True)
+    g.state.pause.write_text(str(time.time() + 600), encoding="utf-8")
+
+    # The collection side is stubbed by _fake_guardian_with_config; the
+    # probes.probe stub is needed because maybe_settle calls it.
+    monkeypatch.setattr(guardian.probes, "probe",
+                        lambda url, timeout: {"status": 200, "body": {}})
+
+    result = g.tick()
+    assert result == "paused", f"expected paused, got {result}"
+
+    # The settle happened: current.json is cleared, LKG advanced
+    assert g.state.current() is None, "current.json should be cleared by the settle"
+    lkg = g.state.lkg()
+    assert lkg and lkg.get("commit") == repo["promoted"], \
+        f"LKG should name the settled commit, got {lkg}"
+
+    # The marker is on last_settled.json
+    settled = gstate.read_json(g.state.last_settled)
+    assert settled and settled.get("settled_during_pause") is True, \
+        f"last_settled.json should carry settled_during_pause, got {settled}"
+
+    # And on the ledger settled row
+    rows = [r for r in gstate.read_events(g.state.ledger)
+            if r.get("event") == "settled"]
+    assert rows and rows[-1].get("settled_during_pause") is True, \
+        f"ledger settled row should carry the marker, got {rows[-1] if rows else None}"
+
+
+def test_paused_branch_does_not_settle_inside_defer_window(tmp_path, monkeypatch):
+    """Clause 1 negative: a window still inside SETTLE_DEFER_MAX_S stays paused.
+
+    A lease held 100s past the window end (well under the 1800s bound) must
+    NOT trigger a settle — the pause is doing its job.
+    """
+    repo = _promotion_repo_with_paths(tmp_path, ["app/mod.py"])
+    g = _fake_guardian_with_config(tmp_path, repo["path"], monkeypatch)
+    _settle(g.state, repo["base"])
+
+    # Window ended only 100s ago (< SETTLE_DEFER_MAX_S)
+    old = time.time() - 100
+    gstate.write_json_atomic(g.state.current_path, {
+        "schema": 1, "state": "observing",
+        "commit": repo["promoted"], "parent": repo["base"],
+        "rollback_target": repo["base"],
+        "round_id": "SM_TEST", "changed_paths": ["app/mod.py"],
+        "errors_until_ts": old,
+    })
+    g.state.pause.parent.mkdir(parents=True, exist_ok=True)
+    g.state.pause.write_text(str(time.time() + 600), encoding="utf-8")
+
+    result = g.tick()
+    assert result == "paused"
+    assert g.state.current() is not None, \
+        "current.json should survive while inside the defer window"
+    lkg = g.state.lkg()
+    assert not lkg or lkg.get("commit") != repo["promoted"], \
+        "LKG should not advance inside the defer window"
+
+
+def test_rollback_rereads_supervisor_when_conf_touched(tmp_path, monkeypatch):
+    """Clause 2 of #5421: reverting a commit that touched supervisor confs
+    runs reread and update through the guardian's supervisor transport.
+    """
+    repo = _promotion_repo_with_paths(
+        tmp_path, ["agent-services/supervisor/conf.d/lloyd-backend.conf"])
+    g = _fake_guardian_with_config(tmp_path, repo["path"], monkeypatch)
+    _settle(g.state, repo["base"])
+
+    gstate.write_json_atomic(g.state.current_path, {
+        "schema": 1, "state": "observing",
+        "commit": repo["promoted"], "parent": repo["base"],
+        "rollback_target": repo["base"],
+        "round_id": "SM_TEST",
+        "changed_paths": ["agent-services/supervisor/conf.d/lloyd-backend.conf"],
+        "errors_until_ts": time.time() + 900,
+    })
+
+    assert g.do_rollback("test", "supervisor conf regression") is True
+
+    assert "reread" in g.sup.config_calls, \
+        f"reread was not called, config_calls={g.sup.config_calls}"
+    assert "update" in g.sup.config_calls, \
+        f"update was not called, config_calls={g.sup.config_calls}"
+
+    # The ledger row records the symmetry actions
+    rows = [r for r in gstate.read_events(g.state.ledger)
+            if r.get("event") == "rollback_succeeded"]
+    assert rows, "no rollback_succeeded row"
+    row = rows[-1]
+    assert row.get("touched_supervisor") is True, \
+        f"row should record touched_supervisor, got {row}"
+    notes = row.get("rollback_notes") or []
+    assert any("reread" in n for n in notes), f"notes should mention reread: {notes}"
+    assert any("update" in n for n in notes), f"notes should mention update: {notes}"
+
+
+def test_rollback_writes_restage_flag_when_guardian_touched(tmp_path, monkeypatch):
+    """Clause 3 of #5421: reverting a commit that touched guardian code writes
+    a restage_requested flag for the unit's next ExecStartPre.
+    """
+    repo = _promotion_repo_with_paths(
+        tmp_path, ["agent-services/guardian/guardian.py"])
+    g = _fake_guardian_with_config(tmp_path, repo["path"], monkeypatch)
+    _settle(g.state, repo["base"])
+
+    gstate.write_json_atomic(g.state.current_path, {
+        "schema": 1, "state": "observing",
+        "commit": repo["promoted"], "parent": repo["base"],
+        "rollback_target": repo["base"],
+        "round_id": "SM_TEST",
+        "changed_paths": ["agent-services/guardian/guardian.py"],
+        "errors_until_ts": time.time() + 900,
+    })
+
+    assert g.do_rollback("test", "guardian code regression") is True
+
+    flag = g.state.restage_requested
+    assert flag.exists(), \
+        f"restage_requested flag should exist at {flag}"
+    content = flag.read_text(encoding="utf-8")
+    assert "trigger=test" in content, f"flag should name the trigger: {content}"
+
+    # The ledger row records touched_guardian (clause 4)
+    rows = [r for r in gstate.read_events(g.state.ledger)
+            if r.get("event") == "rollback_succeeded"]
+    assert rows, "no rollback_succeeded row"
+    row = rows[-1]
+    assert row.get("touched_guardian") is True, \
+        f"row should record touched_guardian, got {row}"
+    notes = row.get("rollback_notes") or []
+    assert any("restage_requested" in n for n in notes), \
+        f"notes should mention restage_requested: {notes}"
+
+
+def test_rollback_reads_touched_guardian_from_record(tmp_path, monkeypatch):
+    """Clause 4 of #5421: touched_guardian on current.json is read by the
+    re-stage logic, not just written by the promoter.
+
+    Even when the blamed commit's own paths name no guardian file, a record
+    that says touched_guardian: true still gets the restage flag — the
+    promoter knew something the git history might not.
+    """
+    repo = _promotion_repo_with_paths(tmp_path, ["app/mod.py"])
+    g = _fake_guardian_with_config(tmp_path, repo["path"], monkeypatch)
+    _settle(g.state, repo["base"])
+
+    gstate.write_json_atomic(g.state.current_path, {
+        "schema": 1, "state": "observing",
+        "commit": repo["promoted"], "parent": repo["base"],
+        "rollback_target": repo["base"],
+        "round_id": "SM_TEST",
+        "changed_paths": ["app/mod.py"],
+        "touched_guardian": True,  # the promoter's claim, now honoured
+        "errors_until_ts": time.time() + 900,
+    })
+
+    assert g.do_rollback("test", "record claims guardian touched") is True
+
+    assert g.state.restage_requested.exists(), \
+        "restage flag should be written when the record says touched_guardian"
+
+    rows = [r for r in gstate.read_events(g.state.ledger)
+            if r.get("event") == "rollback_succeeded"]
+    assert rows[-1].get("touched_guardian") is True
+
+
+def test_rollback_no_reread_when_only_app_touched(tmp_path, monkeypatch):
+    """Negative for clause 2: a revert touching only app/ code does NOT run
+    supervisor reread/update — those are for conf changes only.
+    """
+    repo = _promotion_repo_with_paths(tmp_path, ["app/mod.py"])
+    g = _fake_guardian_with_config(tmp_path, repo["path"], monkeypatch)
+    _settle(g.state, repo["base"])
+
+    gstate.write_json_atomic(g.state.current_path, {
+        "schema": 1, "state": "observing",
+        "commit": repo["promoted"], "parent": repo["base"],
+        "rollback_target": repo["base"],
+        "round_id": "SM_TEST",
+        "changed_paths": ["app/mod.py"],
+        "errors_until_ts": time.time() + 900,
+    })
+
+    assert g.do_rollback("test", "app code regression") is True
+
+    assert g.sup.config_calls == [], \
+        f"no supervisor config calls expected, got {g.sup.config_calls}"
+    assert not g.state.restage_requested.exists(), \
+        "no restage flag expected for an app-only revert"
+
+    rows = [r for r in gstate.read_events(g.state.ledger)
+            if r.get("event") == "rollback_succeeded"]
+    row = rows[-1]
+    assert row.get("touched_supervisor") is False
+    assert row.get("touched_guardian") is False

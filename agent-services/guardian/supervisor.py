@@ -115,3 +115,26 @@ class SupervisorClient:
             return False, f"fault {f.faultCode}: {f.faultString}"
         except Exception as exc:
             return False, f"error: {exc}"
+
+    def reread(self) -> tuple[bool, str]:
+        """Re-read supervisor config files from disk (#5421).
+
+        After a rollback reverts a commit that touched
+        `agent-services/supervisor/conf.d/`, the running supervisord still
+        has the OLD definitions in memory. `reread` makes it notice the
+        reverted files; `update` then applies them. Both live on the
+        XML-RPC `supervisor` namespace, same transport as start/stop.
+        """
+        try:
+            self._proxy().supervisor.reloadConfig()
+            return True, "reread ok"
+        except Exception as exc:
+            return False, f"error: {exc}"
+
+    def update(self) -> tuple[bool, str]:
+        """Apply changed supervisor config (#5421). Pairs with `reread`."""
+        try:
+            self._proxy().supervisor.update()
+            return True, "update ok"
+        except Exception as exc:
+            return False, f"error: {exc}"

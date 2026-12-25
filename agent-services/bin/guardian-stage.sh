@@ -34,6 +34,17 @@ trap 'rm -rf "$STAGE"' EXIT
 
 log() { echo "guardian-stage: $*" >&2; }
 
+# #5421: a rollback that reverted a guardian-touching commit writes this flag
+# (agent-services/guardian/gstate.py: `restage_requested`). The guardian cannot
+# restart itself mid-rollback — it is the process doing the reverting — so the
+# flag is the handoff to this ExecStartPre. When present, say so in the journal
+# so the next reader knows the snapshot was re-staged because of a revert, not
+# an ordinary boot. The flag is removed only AFTER a successful stage below.
+RESTAGE_FLAG="$HOME/.local/state/lloyd-automod/restage_requested"
+if [ -f "$RESTAGE_FLAG" ]; then
+    log "restage_requested flag present: $(cat "$RESTAGE_FLAG")"
+fi
+
 if [ ! -d "$SRC" ]; then
     log "source dir missing ($SRC) — keeping existing snapshot"
     exit 0
@@ -78,4 +89,8 @@ rm -f "$DST"/*.py "$DST"/*.pyc 2>/dev/null || true
 rm -rf "$DST/__pycache__" 2>/dev/null || true
 cp "$STAGE"/*.py "$DST"/
 log "staged $(ls -1 "$DST"/*.py | wc -l) modules into $DST"
+# The restage_requested flag has done its job: the snapshot was re-staged.
+# Remove it only AFTER the copy succeeded, so a failing stage leaves the flag
+# in place and the next ExecStartPre tries again.
+rm -f "$RESTAGE_FLAG" 2>/dev/null || true
 exit 0

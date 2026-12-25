@@ -2866,7 +2866,7 @@ def test_the_subliminal_page_enumerates_the_badge_tuple_the_code_carries():
 #: is not an anchor: in a file of two thousand lines it points anywhere, so a citation whose
 #: number lands on `def main()` in a module whose decider is elsewhere passed,
 #: and passed in the two threat-model control cells that started #2583
-#: (`guardian.py:2147` for a crash-loop verdict that `evaluate_liveness`
+#: (`guardian.py:2209` for a crash-loop verdict that `evaluate_liveness`
 #: decided at `:689`; both are `def` HEADS, and #2846 has since moved them to
 #: 2179 and 702, which is why the node below pins the two definitions rather
 #: than #2583's literals — and #3019 moved the two heads again (to 2317 and 713),
@@ -4374,7 +4374,7 @@ def test_the_span_rule_stops_short_of_a_wrong_anchor_that_lands_on_a_definition(
     """The boundary of this rule, pinned rather than left to be rediscovered.
 
     #2583's two founding instances are NOT anchors this rule can catch, and a
-    green corpus must not be read as if it were: `guardian.py:2147` was the head
+    green corpus must not be read as if it were: `guardian.py:2209` was the head
     of `def main()` and `:689` the head of `evaluate_liveness`, so each number
     sat inside a definition and the span rule was silent on it. #2846 then added
     lines above both, which is exactly the drift the assertions below exist to
@@ -4699,8 +4699,12 @@ def test_the_span_rule_stops_short_of_a_wrong_anchor_that_lands_on_a_definition(
     # 4164 -> 4167 is #5353: the over-claiming comment in `guardian.py`'s cleared branch
     # (`:2177`) was rewritten arm-aware, +3 net lines above `def main`. `evaluate_liveness`
     # at :1044 is unchanged; the T-26 cell cites that head and does not move.
-    assert heads[guardian]["main"] == 4167, (
-        f"`main` moved off :4167 ({heads[guardian]['main']}) — if it is gone "
+    # 4167 -> 4256 is #5421: the paused-branch settle bound (+17 lines in `tick`,
+    # below `evaluate_liveness`) and the rollback-symmetry block (+~72 lines in
+    # `_rollback_once`, below `evaluate_liveness`) both sit above `def main`, so
+    # only `main` moves, by +89. `evaluate_liveness` at :1044 is unchanged.
+    assert heads[guardian]["main"] == 4256, (
+        f"`main` moved off :4256 ({heads[guardian]['main']}) — if it is gone "
         "altogether, this boundary may no longer be the one worth pinning")
     assert heads[guardian]["evaluate_liveness"] == 1044, (
         f"`evaluate_liveness` moved off :1044 "

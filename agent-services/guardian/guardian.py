@@ -1517,6 +1517,28 @@ class Guardian:
         # top of it, and every batch commit is reverted in place instead.
         surgical = self._route_is_surgical(target, blamed, batch, head_before)
 
+        # #5421: read the blamed commit(s)' paths BEFORE the tree moves. After
+        # a reset route the blamed commit is gone from HEAD, and after a revert
+        # the paths are still readable from the object store — but reading now,
+        # while every commit is still an ancestor, is the only point where both
+        # routes agree. `touched_guardian` on current.json is the promoter's
+        # own claim about the same question; we re-derive it from the commits
+        # themselves so the rollback record does not trust a write-only field.
+        reverted_paths: list[str] = list(changed)
+        for sha in (batch or [blamed] if blamed else []):
+            if sha:
+                reverted_paths.extend(rb.changed_paths_of(self.repo, sha))
+        touched_supervisor = any(
+            p.startswith("agent-services/supervisor/") for p in reverted_paths)
+        touched_guardian = any(
+            p.startswith("agent-services/guardian/") for p in reverted_paths)
+        # The record's own claim, read and honoured: clause 4 of #5421 — the
+        # field stops being write-only when the re-stage logic reads it. A
+        # record that says `touched_guardian: true` but whose commits name no
+        # guardian path still gets the flag, because the promoter knew something
+        # the git history might not (e.g. a conf.d edit staged separately).
+        touched_guardian = touched_guardian or bool(current.get("touched_guardian"))
+
         # 3. Stop the writers first — see the module docstring.
         for program in reversed(policy.RESTART_ORDER):
             ok, msg = self.sup.stop(program, wait=True)
@@ -1558,6 +1580,39 @@ class Guardian:
         if current.get("venv_swapped") and observed == blamed:
             failed = rb.swap_venv_back(self.repo)
             log(f"venv reverted, failed clone kept at {failed}")
+
+        # #5421: rollback symmetry with the promoter's inline rollback. The
+        # promoter runs `supervisorctl reread`/`update` after a landing that
+        # touched supervisor confs, and restarts the guardian unit after one
+        # that touched guardian code. The guardian's own rollback route did
+        # neither, so a reverted conf stayed live in supervisord's memory and
+        # a reverted guardian change kept running from the pinned snapshot.
+        # Both fixes live here, after the tree has moved:
+        #
+        #   * supervisor confs: reread + update through our OWN XML-RPC
+        #     transport (supervisor.py), never a shell-out — the guardian must
+        #     not share a failure domain with the code it guards.
+        #   * guardian code: write a `restage_requested` flag. The guardian
+        #     cannot restart itself mid-rollback (it is the process doing the
+        #     reverting), so the flag is the handoff to the unit's next
+        #     ExecStartPre, which guardian-stage.sh honours.
+        rollback_notes: list[str] = []
+        if touched_supervisor:
+            for verb, fn in (("reread", self.sup.reread), ("update", self.sup.update)):
+                ok, msg = fn()
+                rollback_notes.append(f"supervisorctl {verb}: "
+                                      f"{'ok' if ok else msg}")
+                log(f"rollback: supervisor {verb} -> {msg}")
+        if touched_guardian:
+            try:
+                self.state.restage_requested.write_text(
+                    f"{gstate.now_iso()} trigger={trigger} blamed={blamed or ''}\n",
+                    encoding="utf-8")
+                rollback_notes.append("restage_requested flag written")
+                log(f"rollback: restage_requested flag written for {blamed or '?'}")
+            except OSError as exc:
+                rollback_notes.append(f"restage_requested flag FAILED: {exc}")
+                log(f"rollback: could not write restage_requested: {exc}")
 
         # 9-10. Restart and confirm the RUNNING code actually changed.
         for program in policy.RESTART_ORDER:
@@ -1625,6 +1680,13 @@ class Guardian:
             # Only on a batch, so a single-commit row is the row it always was.
             # `state.reverted_commits` counts every sha named here.
             **({"commits": batch, "batch": len(batch)} if batch else {}),
+            # #5421: the symmetry actions taken, so a reader of the ledger can
+            # tell a rollback that re-applied reverted definitions from one
+            # that left them stale. `touched_guardian` is recorded here too —
+            # it was write-only on current.json until this round read it.
+            "touched_guardian": touched_guardian,
+            "touched_supervisor": touched_supervisor,
+            **({"rollback_notes": rollback_notes} if rollback_notes else {}),
         })
         self.quiet_until = time.time() + policy.POST_ROLLBACK_QUIET_SECONDS
         for program in self.programs:
@@ -3341,8 +3403,16 @@ class Guardian:
                        "rolled back for this; it settles on the first check with no "
                        "streak open.", commit=commit)
 
-    def maybe_settle(self, current: dict) -> None:
-        """Advance LKG once a promotion survives its full observation window."""
+    def maybe_settle(self, current: dict, *, during_pause: bool = False) -> None:
+        """Advance LKG once a promotion survives its full observation window.
+
+        `during_pause` marks a settle that happened while a maintenance lease
+        was held (#5421): the window had already run unpaused up to the lease,
+        and settling is not an action on the services, so the lease does not
+        block it past `policy.SETTLE_DEFER_MAX_S`. The marker lands on the
+        `last_settled.json` record and the ledger `settled` row so a reader
+        can tell a lease-deferred settle from an ordinary one.
+        """
         errors_until = float(current.get("errors_until_ts") or 0)
         if not errors_until or time.time() < errors_until:
             return
@@ -3401,6 +3471,7 @@ class Guardian:
             "landed_ts": current.get("landed_ts"),
             "settled_ts": time.time(),
             "settled_at": gstate.now_iso(),
+            **({"settled_during_pause": True} if during_pause else {}),
         })
         self.state.clear_current()
         prev = Path(self.repo) / ".venvs" / "lloyd.prev"
@@ -3415,9 +3486,12 @@ class Guardian:
             for c in batch:
                 gstate.append_event(self.state.ledger, {
                     "event": "settled", "commit": c, "batch": len(batch),
-                    "batch_head": commit})
+                    "batch_head": commit,
+                    **({"settled_during_pause": True} if during_pause else {})})
         else:
-            gstate.append_event(self.state.ledger, {"event": "settled", "commit": commit})
+            gstate.append_event(self.state.ledger, {
+                "event": "settled", "commit": commit,
+                **({"settled_during_pause": True} if during_pause else {})})
         log(f"settled: last known good is now {commit[:8]}"
             + (f" ({len(batch)} landings)" if batch else ""))
 
@@ -3603,6 +3677,21 @@ class Guardian:
             # made. The cursor has already advanced past them.
             self._tick_events = []
             self._tick_overflow = False
+            # #5421: a held lease must not park a promotion forever. When the
+            # observation window ended more than SETTLE_DEFER_MAX_S ago, the
+            # lease has outlived its purpose — settle anyway, with the marker
+            # that says so. The window ran unpaused up to the lease, and
+            # settling is not an action on the services (it moves LKG and
+            # clears current.json), so the pause does not block it past this
+            # bound. Without this, current.json stays at `observing` and
+            # `flush_due` plus every landing wait behind it.
+            current = self.state.current()
+            if current and current.get("state") == "observing":
+                errors_until = float(current.get("errors_until_ts") or 0)
+                if errors_until and time.time() > errors_until + policy.SETTLE_DEFER_MAX_S:
+                    log(f"[paused {paused:.0f}s] window ended >"
+                        f"{policy.SETTLE_DEFER_MAX_S:.0f}s ago; settling during pause")
+                    self.maybe_settle(current, during_pause=True)
             return "paused"
 
         # A rollback somebody else needs performed. The backend and the

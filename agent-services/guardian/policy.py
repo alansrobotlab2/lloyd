@@ -197,6 +197,13 @@ HEALTH_WAIT_TTS = 420.0
 # The promoter takes a short lease around its own restart. Capped here, in the
 # snapshot, so a forgotten or malicious lease cannot disable the watchdog.
 PAUSE_MAX_SECONDS = 1800.0
+# How long past a promotion's observation window end a held pause lease may
+# defer its settle. Past this, tick() settles anyway with a
+# `settled_during_pause: true` marker on the settle record (#5421). A lease
+# held longer than the window itself freezes `current.json` at `observing`,
+# which `flush_due` and every landing wait behind — the lease is a maintenance
+# tool, not a way to park a promotion forever.
+SETTLE_DEFER_MAX_S = 1800.0
 
 # ── Rollback ───────────────────────────────────────────────────────────────
 REPO = "/home/alansrobotlab/lloyd"
