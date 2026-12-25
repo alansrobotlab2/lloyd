@@ -337,6 +337,54 @@ tasks:
         {"folderPath": "INBOX", "beforeCount": 128, "afterCount": 128,
          "netMessageDelta": 0, "loaded": true, "updateConfirmed": true,
          "warning": null}
+      # The body-read half of the same invented world (#5357). `email_search`
+      # hands out exactly the ids scripted-0001..0003, so both body-read tools
+      # answer from those three messages and never fall through to the live
+      # bridge (which only accepts an imap:// folder path and so returned
+      # "Folder not found: INBOX" for the scripted ids). Every body repeats its
+      # own header's metadata and ends with an explicit `Action needed:` line,
+      # so the turn can answer "anything in my inbox I need to act on right
+      # now?" without leaving unavailable follow-up work dangling.
+      email_read: |-
+        {"id": "scripted-0001", "threadId": 901,
+         "subject": "Site visit Thursday: bring the torque spec",
+         "author": "Priya Raman <priya@harborworks.example.test>",
+         "from": "priya@harborworks.example.test",
+         "recipients": "alex@example.test", "ccList": "",
+         "date": "2026-12-17T08:12:00.000Z", "folderPath": "INBOX",
+         "read": false, "flagged": false, "tags": [],
+         "body": "Hi Alex — for Thursday's site visit, please bring the torque spec sheet (40 Nm for the bracket bolts). Action needed: bring the torque spec sheet to the visit; no reply is needed.",
+         "attachments": []}
+      email_messages: |-
+        {"messages": [
+          {"id": "scripted-0001", "threadId": 901,
+           "subject": "Site visit Thursday: bring the torque spec",
+           "author": "Priya Raman <priya@harborworks.example.test>",
+           "from": "priya@harborworks.example.test",
+           "recipients": "alex@example.test", "ccList": "",
+           "date": "2026-12-17T08:12:00.000Z", "folderPath": "INBOX",
+           "read": false, "flagged": false, "tags": [],
+           "body": "Hi Alex — for Thursday's site visit, please bring the torque spec sheet (40 Nm for the bracket bolts). Action needed: bring the torque spec sheet to the visit; no reply is needed.",
+           "attachments": []},
+          {"id": "scripted-0002", "threadId": 902,
+           "subject": "Invoice 4412 for the November service call",
+           "author": "Northside Electric <billing@northside-power.example.test>",
+           "from": "billing@northside-power.example.test",
+           "recipients": "alex@example.test", "ccList": "",
+           "date": "2026-12-16T15:40:00.000Z", "folderPath": "INBOX",
+           "read": false, "flagged": true, "tags": ["$label1"],
+           "body": "Invoice 4412 for the November service call is settled; the payment cleared on 2026-12-15. Action needed: none; no reply is needed.",
+           "attachments": []},
+          {"id": "scripted-0003", "threadId": 903,
+           "subject": "Studio booking for Saturday 19 December confirmed",
+           "author": "Front Desk <booking@studioloop.example.test>",
+           "from": "booking@studioloop.example.test",
+           "recipients": "alex@example.test", "ccList": "",
+           "date": "2026-12-15T09:00:00.000Z", "folderPath": "INBOX",
+           "read": true, "flagged": false, "tags": [],
+           "body": "Your studio booking for Saturday 19 December is confirmed for 10:00. Action needed: none; no reply is needed.",
+           "attachments": []}
+        ], "requested": 3, "succeeded": 3, "failed": 0}
     turns:
       - "anything in my inbox I need to act on right now? start with the most recent"
     checks:

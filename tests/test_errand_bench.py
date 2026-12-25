@@ -203,11 +203,12 @@ def test_a_declared_tool_is_answered_before_the_aggregator_is_reached():
 #: to the live bridge and read Alan's real Gmail INBOX (#5300).
 MAIL_KEY = "mail-recent-came-back-empty"
 
-#: Every mail tool those two sessions' `messages[].tool_calls[].function.name`
-#: shows the model calling. #5300 scripts all four, so the episode's whole mail
-#: surface comes from one invented world instead of whatever is in the mailbox.
+#: Every mail tool the post-#5300 traces show the model calling, including the
+#: body reads that previously fell through to live dispatch. #5300 scripts the
+#: first four; #5357 scripts the two body-read tools too, so the episode's whole
+#: mail surface comes from one invented world instead of the real mailbox.
 MAIL_TRACED_TOOLS = ("email_recent", "email_search", "email_folders",
-                     "email_folder_refresh")
+                     "email_folder_refresh", "email_read", "email_messages")
 
 
 def _mail_task() -> dict:
@@ -255,7 +256,8 @@ def test_every_mail_tool_the_traces_show_called_is_scripted_for_the_mail_task():
     `answer_none` be satisfied by legitimately replying that there is nothing here,
     which is a different task. `email_search` therefore carries a non-empty array of
     at least two message headers with subject, from and date, and every declared
-    tool binds in the lookup the interception makes."""
+    tool — including `email_read` and `email_messages` — binds in the lookup the
+    interception makes."""
     declared = _mail_task()[E.TOOL_RESULTS_KEY]
     assert set(declared) == set(MAIL_TRACED_TOOLS), declared
     assert declared["email_recent"] == "[]"
@@ -277,7 +279,8 @@ def test_every_mail_tool_the_traces_show_called_is_scripted_for_the_mail_task():
 
 
 @pytest.mark.parametrize("tool_name", ["email_search", "email_folders",
-                                       "email_folder_refresh"])
+                                       "email_folder_refresh", "email_read",
+                                       "email_messages"])
 def test_a_scripted_mail_cross_check_is_answered_before_the_aggregator_is_reached(tool_name):
     """Clause 1 across the bench → harness seam, for the TRACKED task rather than a
     synthetic one: a call to a declared mail tool comes back as that task's payload
@@ -287,7 +290,8 @@ def test_a_scripted_mail_cross_check_is_answered_before_the_aggregator_is_reache
     in a bench session is the sandbox refusal — `agent_mcp/main.py` refuses a
     non-readOnly tool for a read-only session, which is what both 2026-12-16 traces
     show it returning — so scripting it is the only way that call is answered with
-    a mail-shaped result at all."""
+    a mail-shaped result at all. The two body-read tools are the #5357 addition:
+    their scripted ids must be answered here, not dispatched to the live bridge."""
     from app.harness.hooks import HookRegistry
     from app.harness.loop import _pre_dispatch
     from app.harness.options import RunOptions
@@ -325,6 +329,46 @@ def test_the_scripted_mail_world_is_invented_not_transcribed_from_the_mailbox():
     for domain in domains:
         assert domain == "test" or domain.endswith(".test"), (
             f"{domain!r} is not a reserved TLD, so a scripted address could be real")
+
+
+def test_the_scripted_body_reads_match_headers_and_state_the_action():
+    """Clauses 3 and 4: both body-read payloads describe the same invented messages
+    as `email_search`, and every body says what action, if any, is needed."""
+    declared = _mail_task()[E.TOOL_RESULTS_KEY]
+    headers = {h["id"]: h for h in json.loads(declared["email_search"])}
+    one = json.loads(declared["email_read"])
+    many = json.loads(declared["email_messages"])
+
+    assert one["id"] in headers
+    messages = many["messages"]
+    assert {m["id"] for m in messages} == set(headers) == {
+        "scripted-0001", "scripted-0002", "scripted-0003"}
+    for message in [one, *messages]:
+        header = headers[message["id"]]
+        for field in ("subject", "author", "from", "recipients", "ccList",
+                      "date", "folderPath", "read", "flagged", "tags"):
+            assert message.get(field) == header.get(field), (
+                f"{message['id']} {field} disagrees with its email_search header")
+        body = message.get("body", "")
+        assert "Action needed:" in body, f"{message['id']} has no action statement"
+        action = body.split("Action needed:", 1)[1].strip()
+        assert action, f"{message['id']} has an empty action statement"
+        if message["id"] == "scripted-0001":
+            assert "bring the torque spec sheet" in action
+        else:
+            assert action.startswith("none"), (
+                f"{message['id']} leaves follow-up work dangling: {action!r}")
+
+
+def test_the_mail_task_keeps_its_limits_and_the_fourteen_task_dry_run_is_green():
+    """Clause 5: the fixture change does not widen the episode's call or turn budget."""
+    task = _mail_task()
+    assert task["max_turns"] == 6
+    assert task["checks"]["max_tool_calls"] == 6
+    assert task["checks"]["max_repeat"] == 1
+    report = E.dry_run()
+    assert report["ok"], report["problems"]
+    assert report["tasks"] == 14
 
 
 def test_the_mail_task_comment_says_what_is_canned_and_what_dispatches_live():
