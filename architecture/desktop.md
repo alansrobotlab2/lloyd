@@ -273,11 +273,13 @@ This is what made any of the above visible to a model, and it also fixed
    one small image and reports `image_status` (`ok` / `REFUSED` / `unknown` /
    `unreachable`, `unchecked` for every other slot) on `GET
    /api/models/identity`, logging ERROR on a refusal (app/model_identity.py).
-   That is the working image-input guard on the current primary. The older
-   Qwen-only `flash-next-bootfacts.sh` check does not apply: it greps `A/B
-   config:` / `non-default args` / `GPU KV cache size` markers that the
-   NemoChonk boot log does not contain, and exits `INCOMPLETE` (filed as
-   backlog #5404). A `MultimodalRejectedError` still strips images, retries,
+   That is the working image-input guard on the current primary.
+   `flash-next-bootfacts.sh` now slices the log per engine boot: on a NemoChonk
+   boot (no `A/B config:` marker of its own, no `limit_mm_per_prompt` in its own
+   args) it scopes off the Qwen-only image and lm_head asserts and names
+   `image_status` as the live guard, instead of borrowing an earlier Qwen boot's
+   args; its KV dtype/pool asserts still read only the reported boot's slice
+   (#5404). A `MultimodalRejectedError` still strips images, retries,
    and latches tool-image attachment off for the rest of the turn
    (app/harness/loop.py:845-876). When vision is false, captures reach the
    model as the element list only, which already works for GTK apps.

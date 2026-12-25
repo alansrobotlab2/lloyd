@@ -2135,3 +2135,131 @@ def test_a_boot_without_the_knob_is_not_asked_about_its_head(tmp_path):
     r = _bootfacts(tmp_path, FP8 + _HEAD_ROW_BF16)
     assert r.returncode == 0, r.stdout
     assert "lm_head" not in r.stdout.split("regression asserts")[1]
+
+
+# ── #5404: one boot, one set of asserts ───────────────────────────────
+#
+# The 2026-12-21 cutover made the primary NemoChonk Nano, whose launcher
+# (start-nemochonk.sh) prints no "A/B config:" marker and whose args carry no
+# limit_mm_per_prompt even though the engine serves images. A log holding a
+# Qwen boot followed by NemoChonk boots used to read the Qwen boot's
+# limit_mm_per_prompt and lm_head rows and pass on another engine's values.
+# These tests pin that every assert is derived from the last boot's own slice
+# and that the Qwen-only image/lm_head asserts are scoped off on a NemoChonk
+# boot, which names the identity sweep's image_status as the live guard.
+
+# A NemoChonk boot as the engine logs it: args name the model, carry no
+# limit_mm_per_prompt, and the KV pool is the NemoChonk one (3,758,610 tokens,
+# kv_cache_dtype=fp8_ds_mla on the Mistral vLLM fork). Log-source line numbers
+# are omitted from these fixtures on purpose: the skill-lint citation rail
+# requires every path:NNN pointer a diff authors to resolve to a file in this
+# tree, and vLLM's internal module paths do not.
+NEMO_ARGS = (
+    "(APIServer pid=1797) INFO 12-22 10:17:24 [startup] non-default "
+    "args: {'model_tag': '/m/sojufx-NemoChonk-Nano-95B-A7B-Preview-NVFP4', "
+    "'tool_call_parser': 'mistral', 'port': 8098, "
+    "'served_model_name': ['NemoChonk-Nano-95B-A7B-nvfp4', 'primary', "
+    "'nemochonk'], 'speculative_config': {'method': 'mtp', "
+    "'num_speculative_tokens': 2}}\n"
+)
+NEMO_INIT = (
+    "(EngineCore pid=5445) INFO 12-22 10:17:38 [core] Initializing a V1 "
+    "LLM engine (v0.35.0rc1.dev1031+g5443de9e9) with config: model='/m', "
+    "kv_cache_dtype=fp8_ds_mla, max_seq_len=262144\n"
+)
+NEMO_POOL = (
+    "(EngineCore pid=5445) INFO 12-22 10:18:36 [kv_cache_utils] GPU KV "
+    "cache size: 3,758,610 tokens, Maximum concurrency for 262,144 tokens per "
+    "request: 14.34x\n"
+)
+NEMO_BOOT = NEMO_ARGS + NEMO_INIT + NEMO_POOL
+# The Qwen boot that precedes it in a rotated log: its A/B config carries
+# lm_only=0 and lm_head_fp8=1 and its args carry limit_mm_per_prompt image=20.
+QWEN_BOOT = (
+    "A/B config: venv=/v kv_dtype=fp8 lm_only=0 lm_head_fp8=1\n"
+    "(APIServer pid=1) INFO 12-21 15:41:42 [startup] non-default args: "
+    "{'model': '/q', 'limit_mm_per_prompt': {'image': 20, 'video': 0, 'audio': 0}}\n"
+    "(EngineCore pid=2) INFO 12-21 15:42:03 [core] Initializing a V1 LLM "
+    "engine with config: model='/q', kv_cache_dtype=fp8\n"
+    "(EngineCore pid=2) INFO 12-21 15:45:56 [kv_cache_utils] GPU KV "
+    "cache size: 840,330 tokens\n"
+)
+
+
+def test_a_nemochonk_boot_after_a_qwen_boot_does_not_borrow_the_qwen_image_assert(tmp_path):
+    """Clause 1: the NemoChonk boot's args lack limit_mm_per_prompt and it has
+    no A/B config: line of its own; the script must not print 'ok image input'
+    from the earlier Qwen boot's args — it scopes the assert off and names the
+    identity sweep's image_status as the live guard."""
+    r = _bootfacts(tmp_path, QWEN_BOOT + NEMO_BOOT)
+    assert r.returncode == 0, r.stdout
+    assert "ok    image input" not in r.stdout
+    assert "note  NemoChonk boot:" in r.stdout
+    assert "image_status" in r.stdout
+    # The KV asserts still come from the NemoChonk boot, not the Qwen one:
+    # fp8_ds_mla (not the Qwen boot's fp8) and the 3,758,610-token pool.
+    assert "ok    kv_cache_dtype=fp8_ds_mla" in r.stdout
+    assert "ok    GPU KV cache size 3758610 tokens" in r.stdout
+
+
+def test_a_mixed_log_never_mixes_asserts_across_engine_boots(tmp_path):
+    """Clause 2: every regression assert (kv_cache_dtype, GPU KV pool, image
+    input, lm_head kernel) must be derived from the same boot as the reported
+    GPU KV cache size line. A log with a Qwen boot and a NemoChonk boot must
+    not mix values across them — the old code anchored on the last A/B config:
+    line in the whole file and read the Qwen boot's args for a later NemoChonk
+    boot."""
+    r = _bootfacts(tmp_path, QWEN_BOOT + NEMO_BOOT)
+    assert r.returncode == 0, r.stdout
+    assert "boot from log line" in r.stdout
+    # The Qwen boot's fp8 dtype and its image=20 must not appear as this
+    # boot's answers; the NemoChonk boot's own values do.
+    assert "image=20" not in r.stdout
+    assert "kv_cache_dtype=fp8_ds_mla" in r.stdout
+    assert "3758610" in r.stdout
+    # A Qwen boot followed by a boot whose args line was rotated away (no
+    # A/B config: of its own, no NemoChonk name either) must not inherit the
+    # Qwen boot's image assert either: no A/B config: marker means the Qwen
+    # asserts cannot be verified for that boot.
+    bare = (
+        "(EngineCore pid=9) INFO 12-22 10:17:38 [core] Initializing a V1 "
+        "LLM engine with config: model='/m', kv_cache_dtype=fp8_ds_mla\n"
+        "(EngineCore pid=9) INFO 12-22 10:18:36 [kv_cache_utils] GPU KV "
+        "cache size: 3,758,610 tokens\n"
+    )
+    r2 = _bootfacts(tmp_path, QWEN_BOOT + bare)
+    assert r2.returncode == 0, r2.stdout
+    assert "ok    image input" not in r2.stdout
+    assert "kv_cache_dtype=fp8_ds_mla" in r2.stdout
+
+
+def test_a_nemochonk_boot_scopes_off_the_qwen_only_asserts_and_names_the_identity_guard(tmp_path):
+    """Clause 3: on a NemoChonk boot the script explicitly skips its Qwen-only
+    image and lm_head asserts and names GET /api/models/identity image_status
+    as the live image-input guard (start-nemochonk.sh emits no A/B config:
+    marker of its own)."""
+    r = _bootfacts(tmp_path, NEMO_BOOT)
+    assert r.returncode == 0, r.stdout
+    assert "note  NemoChonk boot:" in r.stdout
+    assert "GET /api/models/identity image_status" in r.stdout
+    assert "identity sweep" in r.stdout
+    assert "ok    image input" not in r.stdout
+    # no lm_head ok/FAIL assert line (the note line itself mentions lm_head)
+    assert "ok    lm_head" not in r.stdout
+    assert "FAIL  LM_HEAD_FP8" not in r.stdout
+
+
+def test_desktop_doc_section_6_names_the_identity_sweep_as_the_live_image_guard(tmp_path):
+    """Clause 4: architecture/desktop.md §6 no longer promises the
+    LANGUAGE_MODEL_ONLY/MM_IMAGES_PER_PROMPT boot-fact guard for the live
+    primary and names the identity sweep's image_status as the current
+    image-input guard."""
+    doc = (ROOT / "architecture" / "desktop.md").read_text()
+    section6 = doc.split("## 6. Turning it on")[1].split("## 7.")[0]
+    assert "image_status" in section6
+    assert "identity sweep" in section6 or "identity" in section6
+    # The Qwen-only boot-fact promise must not be stated for the live primary:
+    # §6 may mention flash-next-bootfacts.sh only to say it does not apply.
+    for line in section6.splitlines():
+        if "LANGUAGE_MODEL_ONLY" in line or "MM_IMAGES_PER_PROMPT" in line:
+            assert "flash-next-bootfacts" in line or "does not apply" in section6, line
