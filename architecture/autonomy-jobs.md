@@ -396,7 +396,7 @@ real, and `scripts/state.json` is #68's own dedup scratch, pruned to 24 h each
 cycle and read back by nothing but its next run, so it is not durable state and
 earns no second row. It was also the only task file that
 named the **secondary** engine, the slot retired 2026-09-20: that line read
-`model: secondary` until #2632 set it to `primary` on 2026-10-13 — the value the
+`model: secondary` until #2632 set it to `primary` on 2026-10-12 — the value the
 job already ran at, because `resolve_model_alias` rewrites it (§#68). The park is
 Alan's ruling of 2026-09-17, not that line.
 
@@ -404,7 +404,7 @@ Alan's ruling of 2026-09-17, not that line.
 |----|------|---|
 | #68 | every 15 min | Calendar + unread mail, filtered and classified, injected as ambient context |
 | #30 | daily | GitHub releases/issues and YouTube RSS → keyword pre-filter → scorer → high-scoring items to the vault |
-| #53 | daily | Changelogs and release notes for the stack; compare each source's latest version against last-checked; only process actual changes, then write `knowledge/stack-updates/YYYY-MM-DD-<source>.md` |
+| #53 | daily | Changelogs and release notes for the stack; since #5029 (2026-12-09) runs in monitor mode (`monitor_script` + `monitor_timeout_seconds: 90`): read-only probe before any session, an unchanged hash means no session ran that day; when sources moved, writes `knowledge/stack-updates/YYYY-MM-DD-<source>.md` |
 
 **The three paper digests held rows here until 2026-10-12.** #87 #88 #89 were
 `research-agent` jobs that each read one named arXiv paper — 2609.26758,
@@ -422,7 +422,7 @@ membership.
 made to triage mail and calendar into whatever chat session Alan is actually
 sitting in. **The job is parked**: `status: draft` since Alan's ruling of
 2026-09-17, last run 2026-09-16. Its `model:` line named the slot `551e9044`
-disabled on 2026-09-20 until #2632 set it to `primary` on 2026-10-13 — the value
+disabled on 2026-09-20 until #2632 set it to `primary` on 2026-10-12 — the value
 `resolve_model_alias` was already routing every run to, which is the confusion
 backlog **#1555** recorded: a task claiming a retired slot's engine and receiving
 the *primary*, invisible to both slot guards, because `slot_arm_block` and the
@@ -431,10 +431,10 @@ succeeds, which `tests/test_autonomy_slot_arm_guard.py` pins for id 68, and
 nothing ever asked the `model:` value about the flag. That blind spot is what
 #2632 closed: `scripts/autonomy/validate_tasks.py` now reports a `model:` naming
 a switched-off slot in the same one-line shape it uses for `requires_slot:`, and
-under `--strict` that warning fails the run. Measured 2026-10-17, no task file
+under `--strict` that warning fails the run. Measured 2026-12-25, no task file
 names the retired slot: `grep -h '^model:' ~/obsidian/autonomy/*.md` answers
-`primary` at least 43 times or beyond — a typed **minimum**, measured the same day
-and not a ceiling: exactly one `model:` line per task file that declares an engine,
+`primary` 61 times — the floor the test pins is 43 (measured 2026-10-17), a typed
+**minimum**, not a ceiling: exactly one `model:` line per task file that declares an engine,
 all of them `primary`, and the fleet only grows (#101 `gate-to-land-lag-daily-record`
 joined 2026-10-16), so a floor cannot lag it the way the exact count did three days
 running. It stays pinned: `tests/test_validate_tasks_linter.py` parses the minimum out
