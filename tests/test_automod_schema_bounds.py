@@ -46,6 +46,7 @@ CAPED_LEAVES = {
     "clauses[].note": "CLAUSE_NOTE_MAX",
     "test_honesty[].file": "HONESTY_FILE_MAX",
     "test_honesty[].problem": "HONESTY_PROBLEM_MAX",
+    "test_honesty[].proof.ref": "PROOF_REF_MAX",
     "seams_unverified[].seam": "SEAM_MAX",
     "amendments_note": "AMENDMENTS_NOTE_MAX",
     "summary": "SUMMARY_MAX",

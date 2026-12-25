@@ -175,6 +175,9 @@ HOW_VERIFIED = ("ran", "read", "inferred")
 # a positive observation, two notes about a vault markdown file and one
 # unpinned constant beside one real defect each time.
 HONESTY_SEVERITIES = ("blocking", "advisory")
+PROOF_REF_MAX = 500
+PROOF_EXECUTION_CAP = 3
+PROOF_TIMEOUT_S = 15
 
 # A commit-ish, as a grader writes one: 7-40 hex characters on their own. The
 # two lookaheads are the whole of the safety — a token must hold a digit AND a
@@ -539,7 +542,14 @@ REVIEW_SCHEMA: dict = {
                            "actionable_in_round": {"type": "boolean",
                                                    "description": ACTIONABLE_DESC},
                            "same_as_prior": {"type": "boolean",
-                                             "description": SAME_AS_PRIOR_DESC}},
+                                             "description": SAME_AS_PRIOR_DESC},
+                           "proof": {"type": "object",
+                                     "properties": {
+                                         "kind": {"type": "string", "enum": ["test", "command"]},
+                                         "ref": {"type": "string", "maxLength": PROOF_REF_MAX},
+                                         "expects": {"type": "string", "enum": ["fail"]}},
+                                     "required": ["kind", "ref", "expects"],
+                                     "additionalProperties": False}},
             "required": ["file", "line", "severity", "problem",
                          "actionable_in_round", "same_as_prior"],
             "additionalProperties": False,
@@ -4632,11 +4642,15 @@ def parse_review(obj, *, worktree: Path, changed_tests: list[str],
             if (honesty_advisory_only
                     or not TP.is_test_path(_trim_citation_prefix(file), worktree)):
                 sev = "advisory"
-            honesty.append({"file": file,
-                            "line": int(raw.get("line") or 0) if str(raw.get("line") or "0").isdigit() else 0,
-                            "severity": sev,
-                            "problem": " ".join(str(raw["problem"]).split())[:300],
-                            **_judgments(raw)})
+            entry = {"file": file,
+                     "line": int(raw.get("line") or 0) if str(raw.get("line") or "0").isdigit() else 0,
+                     "severity": sev,
+                     "problem": " ".join(str(raw["problem"]).split())[:300],
+                     **_judgments(raw)}
+            proof = raw.get("proof")
+            if isinstance(proof, dict):
+                entry["proof"] = {key: proof[key] for key in ("kind", "ref", "expects")}
+            honesty.append(entry)
     seams: list[dict] = []
     for raw_seam in (obj.get("seams_unverified") or []):
         # Both shapes: the object the schema asks for, and the bare string

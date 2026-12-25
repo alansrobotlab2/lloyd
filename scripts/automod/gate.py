@@ -4328,6 +4328,83 @@ class Gate:
         # by a later round would silently change what this parser reads.
         return [f"--junitxml={path}", "-o", "junit_family=xunit1"]
 
+    def _run_finding_proofs(self, findings: list[dict], grade_root: Path | None = None) -> list[dict]:
+        """Run at most three finding proofs in the graded tree (#5112).
+
+        `grade_root` is the tree the grader parsed against — the detached
+        snapshot when one was taken, else `self.worktree`. Proofs MUST run in
+        that same tree: a proof that passes in `self.worktree` but fails in
+        `grade_root` (or vice versa) proves nothing about the graded diff,
+        and a finding demoted on a proof run in the wrong tree is a false
+        refusal. This is proof execution only. It never reads or mutates the
+        tests rung.
+        """
+        import shlex
+        import subprocess
+        from scripts.automod import review as RV
+
+        root = grade_root if grade_root is not None else self.worktree
+        outcomes: list[dict] = []
+        execution_count = 0
+        for finding in findings:
+            outcome = {"finding": finding, "executed": False,
+                       "cwd": str(root), "grade_root": str(root),
+                       "worktree": str(self.worktree)}
+            proof = finding.get("proof")
+            reason = ""
+            if not isinstance(proof, dict):
+                reason = "proof missing"
+            elif execution_count >= RV.PROOF_EXECUTION_CAP:
+                reason = "proof execution cap exceeded (3 findings)"
+            else:
+                execution_count += 1
+                kind = proof.get("kind")
+                ref = str(proof.get("ref") or "")
+                if kind not in {"test", "command"} or not ref or proof.get("expects") != "fail":
+                    reason = "proof metadata invalid"
+                else:
+                    if kind == "test":
+                        command = [str(self.python), "-m", "pytest", "-q", ref]
+                    else:
+                        command = shlex.split(ref)
+                        if not command:
+                            reason = "command proof is empty"
+                    if not reason:
+                        env = self._child_env(isolate_home=True)
+                        env["PYTHONPATH"] = str(root)
+                        try:
+                            completed = subprocess.run(
+                                command, cwd=root, env=env,
+                                capture_output=True, text=True, timeout=RV.PROOF_TIMEOUT_S)
+                            outcome.update(executed=True, returncode=completed.returncode,
+                                           status="failed_as_expected" if completed.returncode else "passed_unexpectedly",
+                                           stdout=completed.stdout[-2000:], stderr=completed.stderr[-2000:])
+                            if completed.returncode == 0:
+                                reason = "proof passed; expected failure"
+                        except subprocess.TimeoutExpired:
+                            outcome.update(executed=True, status="timed_out")
+                            reason = "proof timed out"
+                        except OSError as exc:
+                            outcome.update(executed=True, status="unexecutable",
+                                           error=str(exc)[:500])
+                            reason = f"proof could not execute: {exc}"
+            if finding.get("severity") == "blocking" and reason:
+                finding["severity"] = "advisory"
+                finding["proof_demotion_reason"] = reason
+            outcome["status"] = outcome.get("status") or "unexecuted"
+            outcome["demotion_reason"] = reason
+            outcomes.append(outcome)
+        return outcomes
+
+    def _pytest_command(self, targets: list[str], *, serial: bool) -> list[str]:
+        """The exact interpreter/PYTHONPATH invocation shared by suite and proofs."""
+        import os
+        if serial:
+            return [str(self.python), "-m", "pytest", "-p", "no:xdist", *targets]
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(self.worktree) + os.pathsep + env.get("PYTHONPATH", "")
+        return [str(self.python), "-m", "pytest", *targets]
+
     def _run_suite(self, only: list[str] | None):
         """Run pytest for the `tests` rung: `(completed, text, counts)`.
 
@@ -5945,6 +6022,14 @@ class Gate:
                                      # reused rung has no reports here and is not judged.
                                      node_results=RV.junit_node_results(
                                          list(getattr(self, "junit_reports", []) or [])))
+            if parsed and parsed.get("test_honesty"):
+                proof_outcomes = self._run_finding_proofs(parsed["test_honesty"],
+                                                          grade_root=grade_root)
+                parsed["proof_outcomes"] = proof_outcomes
+                parsed["proof_demotions"] = [
+                    {"file": outcome["finding"].get("file"),
+                     "reason": outcome["demotion_reason"]}
+                    for outcome in proof_outcomes if outcome["demotion_reason"]]
         finally:
             self._drop_snapshot(snapshot)
         tree_note = (f" (citations validated against {head[:8] or 'the working tree'} "
@@ -6140,7 +6225,11 @@ class Gate:
             return False, f"review: premise unsound{tree_note} — {findings}", {
                 "review_premise_unsound": True, "review_summary": findings[:800],
                 "clauses": parsed["clauses"],
-                "review_session": res.get("session_id"), **confirm_fields, **validated}
+                "review_session": res.get("session_id"),
+                **({"proof_outcomes": parsed["proof_outcomes"],
+                    "proof_demotions": parsed["proof_demotions"]}
+                   if parsed.get("proof_outcomes") else {}),
+                **confirm_fields, **validated}
         if kind == "retry" and not overturned:
             contract_refusal = any(c.get("verdict") == "unsatisfiable" for c in parsed["clauses"])
             if contract_refusal:
@@ -6157,12 +6246,21 @@ class Gate:
             # produces with the policy off, byte for byte: a second reader that
             # upheld the finding adds a recorded vote, never a softer refusal
             # and never a second attempt.
+            proof_detail = ""
+            if parsed.get("proof_demotions"):
+                proof_detail = (f" — proof demotions: "
+                                f"{len(parsed['proof_demotions'])} finding(s) demoted to advisory "
+                                f"(missing, unexecutable, timed-out, over-cap, or non-reproducing proof)")
             return False, (f"review sent it back ({shown}; {nxt}){tree_note}: {findings}"
-                           f"{honesty_suffix}"), {
+                           f"{honesty_suffix}{proof_detail}"), {
                 "review_retry": True, "review_findings": findings[:1500],
                 "review_attempt": attempt, "review_session": res.get("session_id"),
                 "clauses": parsed["clauses"],
-                "honesty_note": honesty_note, **confirm_fields, **validated}
+                "honesty_note": honesty_note,
+                **({"proof_outcomes": parsed["proof_outcomes"],
+                    "proof_demotions": parsed["proof_demotions"]}
+                   if parsed.get("proof_outcomes") else {}),
+                **confirm_fields, **validated}
         # On a PASS, record the grader's `post_landing` clauses onto the item.
         # Written here rather than by the implementer because it is a fact the
         # grader established about a change that is about to land, not a claim
@@ -6209,8 +6307,13 @@ class Gate:
         # graded carried-over or mark-recovered clauses has to read differently in
         # the ledger from one that graded the item's live text, because the
         # post-landing check #4483 owes is exactly that difference.
+        proof_detail = ""
+        if parsed.get("proof_demotions"):
+            proof_detail = (f" — proof demotions: "
+                            f"{len(parsed['proof_demotions'])} finding(s) demoted to advisory "
+                            f"(missing, unexecutable, timed-out, over-cap, or non-reproducing proof)")
         return True, (f"review: {RV.summarize_clauses(parsed)} of {len(contract['clauses'])} "
-                      f"clause(s); {parsed['summary'][:160]}{honesty_suffix}{overturn_note}"), \
+                      f"clause(s); {parsed['summary'][:160]}{honesty_suffix}{overturn_note}{proof_detail}"), \
             self._contract_provenance({
                           "review_session": res.get("session_id"),
                           "clauses": parsed["clauses"], "review_attempt": attempt,
@@ -6220,6 +6323,9 @@ class Gate:
                           "advisory_findings": advisory_findings,
                           "honesty_note": honesty_note,
                           "amendments_ratified": [a.get("clause") for a in amendments],
+                          **({"proof_outcomes": parsed["proof_outcomes"],
+                              "proof_demotions": parsed["proof_demotions"]}
+                             if parsed.get("proof_outcomes") else {}),
                           **confirm_fields, **validated}, contract)
 
     def _review_confirm(self, contract: dict, decision: dict, *,

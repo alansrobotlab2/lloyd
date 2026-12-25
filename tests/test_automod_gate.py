@@ -3072,7 +3072,9 @@ _UNMET_HONESTY = {"premise": "sound", "summary": "GATE_SUMMARY_SENTINEL",
                   "test_honesty": [{"file": "tests/test_x.py", "line": 4,
                                     "pattern": "`or True`", "severity": "blocking",
                                     "actionable_in_round": True,
-                                    "problem": "the assertion can never fail"}],
+                                    "problem": "the assertion can never fail",
+                                    "proof": {"kind": "command", "ref": "false",
+                                              "expects": "fail"}}],
                   "seams_unverified": []}
 
 

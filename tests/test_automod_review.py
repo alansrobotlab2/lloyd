@@ -148,6 +148,14 @@ def test_the_review_schema_is_built_from_the_tuples_and_is_strict():
     assert clause["properties"]["how_verified"]["enum"] == list(RV.HOW_VERIFIED)
     assert s["additionalProperties"] is False and set(s["required"]) == set(s["properties"])
     assert clause["additionalProperties"] is False and set(clause["required"]) == set(clause["properties"])
+    honesty = s["properties"]["test_honesty"]["items"]
+    proof = honesty["properties"]["proof"]
+    assert "proof" not in honesty["required"]
+    assert proof["additionalProperties"] is False
+    assert set(proof["required"]) == {"kind", "ref", "expects"}
+    assert proof["properties"]["kind"]["enum"] == ["test", "command"]
+    assert proof["properties"]["expects"]["enum"] == ["fail"]
+    assert proof["properties"]["ref"]["maxLength"] > 0
     # #2240 REVERSED the policy this node used to pin. The line here read
     # `assert "maxLength" not in json.dumps(s)` — an uncapped grammar on purpose,
     # because "the decoder would stop mid-sentence at it" — and that is what made a
@@ -168,7 +176,7 @@ def test_the_review_schema_is_built_from_the_tuples_and_is_strict():
     from tests.test_automod_schema_bounds import string_leaves
     open_strings = {path: node for path, node in string_leaves(s).items()
                     if not node.get("enum")}
-    assert len(open_strings) == 8, (
+    assert len(open_strings) == 9, (
         f"a grader-writable string appeared or vanished: {sorted(open_strings)}")
     for path, node in open_strings.items():
         assert isinstance(node.get("maxLength"), int) and node["maxLength"] > 0, (
@@ -2469,15 +2477,19 @@ def test_the_reread_still_loses_nothing_in_the_ledger(monkeypatch, tmp_path):
 # it). `decide_by_grader` had already called those same entries advisory.
 
 def _honesty(severity="advisory", *, actionable=True,
-             problem="the assert message restates the literal it compares"):
+             problem="the assert message restates the literal it compares",
+             proof=None):
     """One grader test-honesty finding, filed against a test file this diff changed.
 
     The path matters as much as the severity: `parse_review` demotes any finding
     about a non-test path to `advisory` whatever the grader wrote, so naming
     `tests/test_x.py` is what makes a `severity: "blocking"` entry a test of the
     severity and not an accidental test of the file."""
-    return {"file": "tests/test_x.py", "line": 2, "problem": problem,
-            "severity": severity, "actionable_in_round": actionable}
+    entry = {"file": "tests/test_x.py", "line": 2, "problem": problem,
+             "severity": severity, "actionable_in_round": actionable}
+    if proof is not None:
+        entry["proof"] = proof
+    return entry
 
 
 def _phantom_plus_met_obj(*honesty):
@@ -2601,7 +2613,8 @@ def test_the_advisory_note_buys_the_reask_and_the_blocking_note_costs_an_attempt
     assert any(reason in u for u in events[0].get("unreliable", [])), events[0]
 
     _arm(monkeypatch, tmp_path, grade=_grader(_phantom_plus_met_obj(
-        _honesty("blocking"))), contract=_TWO_CONTRACT)
+        _honesty("blocking", proof={"kind": "command", "ref": "false",
+                                    "expects": "fail"}))), contract=_TWO_CONTRACT)
     ok, detail, data = _Gate(7, ["app/x.py", "tests/test_x.py"], tmp_path).rung_review()
     assert ok is False, detail
     assert data.get("external_blocker") is not True, (

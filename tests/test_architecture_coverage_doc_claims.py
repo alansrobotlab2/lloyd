@@ -5704,7 +5704,7 @@ THREAT_AUTOMOD_ANCHORS = (
     # 5225 and left THIS line on 5202, which is what the next round's suite caught.
     ("scripts/automod/spec.py:770", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5803", "rung_review"),    # the second reader: `rung_review`
+    ("scripts/automod/gate.py:5880", "rung_review"),    # the second reader: `rung_review`
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.
@@ -19924,7 +19924,7 @@ _NUMERIC_TEST_CITE = re.compile(r"test_[a-z_0-9]*\.py:[0-9]")
 #: `architecture/ambient-context-injection.md` are the same reading). A `test_…`
 #: shape does not end the ambiguity, it only moves it: this tree writes `test_`-shaped
 #: strings that are not nodes at all — `test_node_id` and `test_honesty` are
-#: review-payload keys (`scripts/automod/review.py:515`, `:528`) and
+#: review-payload keys (`scripts/automod/review.py:518`, `:531`) and
 #: `test_selection_shadow` is a ledger event name
 #: (`scripts/automod/affected_tests.py:57` `EVENT = "test_selection_shadow"`) — and no
 #: `def` of any of them exists in tracked Python. Module-versus-node and
@@ -20041,7 +20041,7 @@ def test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_i
     pairs, every one of them a cite #4737 re-pointed. What bounds that scope is that a
     doc's `test_…` name is prose, not a lookup: `architecture/**` writes `test_`-shaped
     strings that are not nodes at all — `test_honesty` and `test_node_id` are
-    review-payload keys (`scripts/automod/review.py:528`, `:515`), `test_selection_shadow`
+    review-payload keys (`scripts/automod/review.py:531`, `:518`), `test_selection_shadow`
     a ledger event name (`scripts/automod/affected_tests.py:57`) — and no `def` of any of
     them exists in tracked Python, so a rule that widened to every backticked name beside
     a test path would grade a payload key as a definition. `RETRY_SECONDS` is the same
