@@ -8204,22 +8204,41 @@ def _fast_tier(gate) -> dict:
         return {"ran": False, "skipped": "landing re-gate"}
     started = time.time()
     sel = _affected_tests.select(Path(gate.worktree), changed)
-    if sel.get("full_run"):
-        return {"ran": False, "skipped": f"forced full run: {sel.get('reason')}"[:300],
-                "seconds": round(time.time() - started, 1)}
+    # #5435: compute the rails BEFORE either skip path. A forced full run used
+    # to return here before the rails were even listed, so the tier's only
+    # shipped rail (tests/test_skill_lint_size.py) never ran on ~17% of rounds
+    # (the selection shadow rows counted 30 of 178 forced full runs
+    # 2026-12-17..24). The max_files skip fired after the rails were merged
+    # into `files` but skipped the whole run with them. Now each skip path
+    # falls through to a rails-only run when at least one rail file is present,
+    # under the same failure-belief rules as the full tier; with no rail file
+    # present the skip is exactly as it was.
     rails = [r for r in fast_tier_rails(cfg) if (Path(gate.worktree) / r).is_file()]
-    files = sorted(set(sel.get("direct") or []) | set(rails))
     max_files = int(cfg.get("max_files") or FAST_TIER_DEFAULTS["max_files"])
-    if not files:
-        return {"ran": False, "skipped": "empty selection"}
-    if len(files) > max_files:
-        return {"ran": False, "skipped": f"{len(files)} files > max_files {max_files}",
-                "seconds": round(time.time() - started, 1)}
+    narrowed = ""
+    if sel.get("full_run"):
+        if not rails:
+            return {"ran": False, "skipped": f"forced full run: {sel.get('reason')}"[:300],
+                    "seconds": round(time.time() - started, 1)}
+        files = sorted(rails)
+        narrowed = f"rails only (forced full run: {sel.get('reason')})"[:300]
+    else:
+        files = sorted(set(sel.get("direct") or []) | set(rails))
+        if not files:
+            return {"ran": False, "skipped": "empty selection"}
+        if len(files) > max_files:
+            if not rails:
+                return {"ran": False, "skipped": f"{len(files)} files > max_files {max_files}",
+                        "seconds": round(time.time() - started, 1)}
+            files = sorted(rails)
+            narrowed = f"rails only ({len(files)} files > max_files {max_files})"[:300]
     workers, _why = gate._test_workers()
     workers = max(1, min(int(cfg.get("workers") or 1), workers, len(files)))
     timeout = float(cfg.get("timeout_s") or FAST_TIER_DEFAULTS["timeout_s"])
     summary = {"ran": True, "files": len(files), "rails": len(rails),
                "direct": len(sel.get("direct") or []), "workers": workers}
+    if narrowed:
+        summary["narrowed"] = narrowed
     base_cmd = [str(gate.python), "-m", "pytest", "-q", "-p", "no:cacheprovider",
                 "-m", TESTS_MARK_EXPR]
     env = gate._child_env(isolate_home=True)
@@ -8267,7 +8286,8 @@ def _fast_tier(gate) -> dict:
     if (not ok and new and not (data or {}).get("unattributed_failures")
             and not (data or {}).get("reconfirm_skipped")):
         summary.update(outcome="failed fast", new=new[:EVENT_ID_CAP_FAST])
-        lead = (f"fast tier ({len(files)} affected test file(s), {summary['seconds']:.0f}s, "
+        tier_label = "rails only" if narrowed else "fast tier"
+        lead = (f"{tier_label} ({len(files)} affected test file(s), {summary['seconds']:.0f}s, "
                 f"before the full suite): ")
         return {**summary, "verdict": (False, _clip_detail(lead + str(detail)),
                                        {**(data or {}), "fast_tier_verdict": True})}

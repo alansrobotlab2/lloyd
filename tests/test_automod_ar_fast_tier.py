@@ -19,7 +19,7 @@ from scripts.automod import gate as G
 RED = "tests/test_mod.py::test_broken_by_the_diff"
 
 
-def _tier_gate(tmp_path, monkeypatch, *, cfg=None, changed=("app/mod.py",)):
+def _tier_gate(tmp_path, monkeypatch, *, cfg=None, changed=("app/mod.py",), rail=True):
     monkeypatch.setattr(G.S, "append_event", lambda *a, **k: None)
     monkeypatch.setattr(G.S, "RED_SET_PATH", tmp_path / "red_set.json")
     tier_cfg = {"enabled": True, "workers": 4, "max_files": 160, "timeout_s": 900,
@@ -34,7 +34,8 @@ def _tier_gate(tmp_path, monkeypatch, *, cfg=None, changed=("app/mod.py",)):
     (wt / "tests").mkdir()
     (wt / "app" / "mod.py").write_text("X = 1\n")
     (wt / "tests" / "test_mod.py").write_text("from app import mod\n")
-    (wt / "tests" / "test_rail.py").write_text("\n")
+    if rail:
+        (wt / "tests" / "test_rail.py").write_text("\n")
     (wt / "tests" / "test_other.py").write_text("\n")
     g = G.Gate("SM_T", wt, "b" * 40, live_root=tmp_path)
     g.python = Path(sys.executable)
@@ -127,9 +128,17 @@ def test_a_tier_timeout_proceeds(tmp_path, monkeypatch):
 def test_the_tier_is_skipped_when_it_cannot_save_time(tmp_path, monkeypatch):
     g, calls, _s = _tier_gate(tmp_path, monkeypatch, cfg={"enabled": False})
     assert G._fast_tier(g) == {"ran": False, "skipped": "off"}
-    g, calls, _s = _tier_gate(tmp_path / "f", monkeypatch, changed=("config.yaml",))
+    # #5435: with no rail file present, the forced-full-run and max_files
+    # skips are exactly as they were — no rails to run alone.
+    g, calls, _s = _tier_gate(tmp_path / "f", monkeypatch, changed=("config.yaml",),
+                              rail=False)
     assert G._fast_tier(g)["skipped"].startswith("forced full run")
-    g, calls, _s = _tier_gate(tmp_path / "m", monkeypatch, cfg={"max_files": 1})
+    # Two test files as the direct selection, no rail: 2 > max_files 1, so the
+    # skip fires unchanged.
+    g, calls, _s = _tier_gate(tmp_path / "m", monkeypatch,
+                              cfg={"max_files": 1},
+                              changed=("tests/test_mod.py", "tests/test_other.py"),
+                              rail=False)
     assert "max_files" in G._fast_tier(g)["skipped"]
     g, calls, _s = _tier_gate(tmp_path / "d", monkeypatch)
     g._tests_delta_only = lambda: ["tests/test_mod.py"]
@@ -140,6 +149,90 @@ def test_the_tier_is_skipped_when_it_cannot_save_time(tmp_path, monkeypatch):
     monkeypatch.setattr(G.S, "landing_lock", lambda *a: {"owner": "land-SM_T", "pid": 1})
     assert G._fast_tier(g)["skipped"] == "landing re-gate"
     assert calls == []
+
+
+def test_forced_full_run_with_a_rail_present_runs_rails_only_narrowed(tmp_path, monkeypatch):
+    """Clause 1 of #5435: a forced full run with a rail file present runs the
+    rails alone and records narrowed naming the forced-full-run reason."""
+    g, calls, script = _tier_gate(tmp_path, monkeypatch, changed=("config.yaml",))
+    script.append((0, "1 passed in 1s\n"))
+    tier = G._fast_tier(g)
+    assert tier["ran"] is True
+    assert tier["outcome"] == "green"
+    assert tier["files"] == 1 and tier["rails"] == 1, \
+        f"rails-only run should have exactly the rail file(s), got {tier}"
+    assert tier.get("narrowed"), f"expected narrowed, got {tier}"
+    assert "forced full run" in tier["narrowed"], \
+        f"narrowed should name the forced-full-run reason, got {tier['narrowed']}"
+    # The run was over the rail file only, not the full suite
+    assert [a for a in calls[0] if a.startswith("tests/")] == ["tests/test_rail.py"]
+
+
+def test_max_files_overflow_with_a_rail_present_runs_rails_only_narrowed(tmp_path, monkeypatch):
+    """Clause 3 of #5435: a selection larger than max_files with a rail file
+    present runs the rails alone and records narrowed naming the max_files
+    reason."""
+    g, calls, script = _tier_gate(tmp_path, monkeypatch, cfg={"max_files": 1})
+    script.append((0, "1 passed in 1s\n"))
+    tier = G._fast_tier(g)
+    assert tier["ran"] is True
+    assert tier["outcome"] == "green"
+    assert tier["files"] == 1 and tier["rails"] == 1, \
+        f"rails-only run should have exactly the rail file(s), got {tier}"
+    assert tier.get("narrowed"), f"expected narrowed, got {tier}"
+    assert "max_files" in tier["narrowed"], \
+        f"narrowed should name the max_files reason, got {tier['narrowed']}"
+    assert [a for a in calls[0] if a.startswith("tests/")] == ["tests/test_rail.py"]
+
+
+def test_a_conclusive_new_failure_in_a_rails_only_run_fails_fast(tmp_path, monkeypatch):
+    """Clause 4 of #5435: a conclusive new failure in a rails-only run returns
+    a verdict that fails the rung before gate-tests.lock is taken, same as the
+    full tier's failed-fast path."""
+    g, calls, script = _tier_gate(tmp_path, monkeypatch, changed=("config.yaml",))
+    script += [(1, f"FAILED {RED} - assert 1 == 2\n1 failed, 0 passed in 1s\n"),
+               (1, f"FAILED {RED} - assert 1 == 2\n1 failed in 1s\n")]
+    monkeypatch.setattr(G, "_failures_at_base", lambda *a, **k: (
+        set(), "probed 1 node(s) at base bbbbbbbb: 0 already failing"))
+    monkeypatch.setattr(G, "_reconfirm_candidate_failures",
+                        lambda *a, **k: ([], "0 of 1 passed a repeat run; 1 failed all 3"))
+    tier = G._fast_tier(g)
+    assert "verdict" in tier, f"expected a fail-fast verdict, got {tier}"
+    ok, detail, data = tier["verdict"]
+    assert ok is False
+    assert data.get("fast_tier_verdict") is True
+    assert data["new_failures"] == [RED]
+    assert tier.get("narrowed"), "a narrowed rails-only run should still record narrowed"
+    assert tier["outcome"] == "failed fast"
+
+
+def test_a_green_rails_only_run_proceeds_without_a_verdict(tmp_path, monkeypatch):
+    """Clause 5 of #5435: a green rails-only run proceeds (no verdict), same
+    as the full tier's green path."""
+    g, calls, script = _tier_gate(tmp_path, monkeypatch, changed=("config.yaml",))
+    script.append((0, "1 passed in 1s\n"))
+    tier = G._fast_tier(g)
+    assert tier["ran"] is True and tier["outcome"] == "green"
+    assert "verdict" not in tier, f"a green run must not carry a verdict, got {tier}"
+
+
+def test_an_inconclusive_rails_only_run_proceeds_without_a_verdict(tmp_path, monkeypatch):
+    """Clause 5 of #5435 (inconclusive arm): a rails-only run whose failures
+    are pre-existing or flaky proceeds without a verdict."""
+    g, calls, script = _tier_gate(tmp_path, monkeypatch, changed=("config.yaml",))
+    script += [(1, f"FAILED {RED} - assert 1 == 2\n1 failed, 0 passed in 1s\n"),
+               (1, f"FAILED {RED} - assert 1 == 2\n1 failed in 1s\n")]
+    # The failure is already known at the base (pre-existing), so it is not new.
+    # _tests_failed is a Gate method, so patch it on the instance.
+    monkeypatch.setattr(G, "_fresh_red_set_nodes", lambda gate, **k: {RED})
+    monkeypatch.setattr(g, "_tests_failed", lambda *a, **k: (
+        True, "pre-existing", {"new_failures": []}))
+    tier = G._fast_tier(g)
+    assert tier["ran"] is True
+    assert "verdict" not in tier, \
+        f"an inconclusive (pre-existing-only) run must not carry a verdict, got {tier}"
+    assert tier["outcome"] in ("pre-existing or flaky only", "not conclusive"), \
+        f"unexpected outcome: {tier.get('outcome')}"
 
 
 def test_the_shipped_config_names_the_cheap_rail_and_not_the_six_minute_one():
