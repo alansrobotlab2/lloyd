@@ -433,7 +433,7 @@ nothing ever asked the `model:` value about the flag. That blind spot is what
 a switched-off slot in the same one-line shape it uses for `requires_slot:`, and
 under `--strict` that warning fails the run. Measured 2026-12-25, no task file
 names the retired slot: `grep -h '^model:' ~/obsidian/autonomy/*.md` answers
-`primary` 61 times — the floor the test pins is 43 (measured 2026-10-17), a typed
+`primary` at least 43 times or beyond — the floor the test pins is 43 (measured 2026-10-17), a typed
 **minimum**, not a ceiling: exactly one `model:` line per task file that declares an engine,
 all of them `primary`, and the fleet only grows (#101 `gate-to-land-lag-daily-record`
 joined 2026-10-16), so a floor cannot lag it the way the exact count did three days

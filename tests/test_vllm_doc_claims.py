@@ -1570,18 +1570,18 @@ NO_BOOT_POOL = {"2026-10-15": 844969, "2026-10-23": 844969, "2026-10-25": 844969
                 # by it, and the file's rule is that the denominator is NAMED or the node fails.
                 # `NO_BOOT_POOL_ROTATION_12_18` carries the walk, and §10's 2026-12-18 bullet states
                 # NO pool, free-block or churn figure. The one boot line the retained set held for
-                # the engine that served the day was `agent-llm-primary.log.4`'s 2026-12-14 09:12:16
+                # the engine that served the day was `agent-llm-primary.log.6`'s 2026-12-14 09:12:16
                 # local (840,330 tokens, pid 6469), 69 h 48 m before the lookback opens — out of
                 # range, which was what made the empty `pool_tokens` a reading rather than a gap in
                 # the tape. A reader who takes the number below for a token count is the failure this
                 # comment exists to prevent.
-                # Re-measured 2026-12-22 for #5368: the retained rotation names have moved since the
-                # day was registered. `agent-llm-primary.log.2` is now 10,485,761 bytes and still
-                # spans 2026-12-17 02:01:35 through 2026-12-18 18:13:03 with no pool line, so it is
-                # the covering rotation whose measured byte count prices this day. `agent-llm-primary.log.1`
-                # is now 10,485,868 bytes, begins at 2026-12-18 18:13:13 and contains pool lines; it
-                # is the window-tail file, not the covering rotation. The quoted boot line is now in
-                # `agent-llm-primary.log.4`, not `.3`.
+                # Re-measured 2026-12-25 for #5457: the retained rotation names have moved again.
+                # `agent-llm-primary.log.4` is now 10,485,761 bytes and still spans 2026-12-17
+                # 02:01:35 through 2026-12-18 18:13:03 with no pool line, so it is the covering
+                # rotation whose measured byte count prices this day. `agent-llm-primary.log.3`
+                # is now 10,485,868 bytes, begins at 2026-12-18 18:13:13 and contains pool lines;
+                # it is the window-tail file, not the covering rotation. The quoted boot line is now
+                # in `agent-llm-primary.log.6`, not `.5`.
                 "2026-12-18": 10_485_761}
 
 #: The sentinel a no-boot day is named with when its covering rotation cannot price it at all:
@@ -1725,28 +1725,28 @@ NO_BOOT_POOL_ROTATION_12_17 = {
 
 #: 2026-12-18 (#5323) — the same walk for the third no-boot day priced off a rotation. The shape
 #: differs from the two above in one way that matters: this window does NOT run into the live log.
-#: Re-measured 2026-12-23: the covering rotation is `agent-llm-primary.log.3`: it took over at
+#: Re-measured 2026-12-25: the covering rotation is `agent-llm-primary.log.4`: it took over at
 #: 2026-12-17 02:01:35 local and stopped at 2026-12-18 18:13:03 local, and the day's own samples
 #: run 2026-12-17 15:01:28 → 2026-12-18 16:00:02 local, so lookback and window are all inside one
-#: frozen file. `agent-llm-primary.log.2` begins at the day's 18:13:13 tail and is the window-tail
-#: file, not the denominator. The predecessor is `.4`, and the quoted boot line is in `.5`. That is
+#: frozen file. `agent-llm-primary.log.3` begins at the day's 18:13:13 tail and is the window-tail
+#: file, not the denominator. The predecessor is `.5`, and the quoted boot line is in `.6`. That is
 #: why its byte count can be a denominator at all on a day registered two days after it closed —
 #: #5307's objection was a live file's size, and this one has both an mtime and a last byte.
 NO_BOOT_POOL_ROTATION_12_18 = {
     "day": "2026-12-18",
-    "covering_file": "agent-llm-primary.log.3",
+    "covering_file": "agent-llm-primary.log.4",
     "bytes": 10_485_761,
     "covering_first_byte_local": "2026-12-17 02:01:35",
     "last_byte_local": "2026-12-18 18:13:03",
-    "predecessor": "agent-llm-primary.log.4",
+    "predecessor": "agent-llm-primary.log.5",
     "predecessor_last_byte_local": "2026-12-17 02:01:25",
     # The file that took over at the rotation, named so a reader can find the status line AFTER
     # this day's covering file ends. The day's own tail is NOT in it: the covering file outlasts the
     # window by 2 h 13 m, which is the difference from 2026-12-16 and 2026-12-17.
-    "window_tail_file": "agent-llm-primary.log.2",
+    "window_tail_file": "agent-llm-primary.log.3",
     "window_tail_first_line_local": "2026-12-18 18:13:13",
     "boot_line_local": "2026-12-14 09:12:16",
-    "boot_line_file": "agent-llm-primary.log.5",
+    "boot_line_file": "agent-llm-primary.log.6",
     "lookback_opens_local": "2026-12-17 15:00:00",
     "first_sample_local": "2026-12-17 15:01:28",
     "last_sample_local": "2026-12-18 16:00:02",
@@ -15744,6 +15744,12 @@ def test_the_2026_12_18_rotation_denominator_lets_the_sweep_walk_the_day():
         f"{TWENTY_SEVENTH_DAY} ships an empty pool and is unpriced, so `_with_pool` raises on it and "
         "the family-wide sweeps cannot reach the day — which reads as the day not existing")
     prov = NO_BOOT_POOL_ROTATION_12_18
+    # Pin the rotation mapping itself, outside the exists()-guarded tape checks: a missing retained
+    # log cannot hide a wrong covering, predecessor, window-tail or boot-line filename.
+    assert (prov["covering_file"], prov["predecessor"], prov["window_tail_file"],
+            prov["boot_line_file"]) == (
+        "agent-llm-primary.log.4", "agent-llm-primary.log.5", "agent-llm-primary.log.3",
+        "agent-llm-primary.log.6"), "the retained 2026-12-18 rotation provenance moved"
     raw = json.loads(TWENTY_SEVENTH_EXTRACT.read_text(encoding="utf-8"))
     assert raw["pool_tokens"] == [], (
         "the extract carries a measured pool now, so a rotation byte count is not this day's shape "
