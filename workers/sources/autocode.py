@@ -1283,6 +1283,23 @@ def _gate_if_ungated(rid: str, finished: dict, events: list[dict]) -> dict | Non
         report = json.loads((S.ROUNDS_DIR / rid / "gate.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         report = None
+    # Re-anchor stale path:NNN citations in the working tree before the
+    # leftovers are committed. The gate's static rung refuses a diff that
+    # left a citation on a line this diff moved, and a reaper-gated round
+    # has no implement turn to run the repair command the refusal names.
+    # head=None reads the working tree, so uncommitted edits are covered;
+    # the tool is idempotent, so an already-clean tree is a no-op. A failure
+    # is logged and never allowed to block the gate.
+    try:
+        from scripts.automod import reanchor as RA
+        rep = RA.run(wt, base, None, apply=True)
+        if rep.files_written:
+            logger.info("round %s: reaper re-anchored citations in %s before committing leftovers",
+                        rid, ", ".join(rep.files_written))
+    except Exception as exc:  # noqa: BLE001 — a repair failure is not a gate blocker
+        logger.warning("round %s: reaper reanchor before commit failed (%s: %s); "
+                       "the gate will judge the leftovers as they are",
+                       rid, type(exc).__name__, exc)
     committed, detail = W.commit_pending(
         wt, f"automod {rid}: work the implement turn left uncommitted\n\n"
             f"Committed by the reaper so the gate can judge it (the turn ended "

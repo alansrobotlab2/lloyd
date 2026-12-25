@@ -260,6 +260,89 @@ def test_run_gate_does_not_land_what_it_should_not(env, monkeypatch, why):
     assert landed == [] and not _events("land_rescued")
 
 
+# ── the reaper re-anchors stale citations before it commits ─────────────────
+
+def test_reanchor_apply_runs_on_the_worktree_before_the_leftovers_are_committed(
+        env, monkeypatch):
+    """Clause 1: `_gate_if_ungated` runs the reanchor tool with apply=True on
+    the round's worktree before `W.commit_pending` (head=None, so uncommitted
+    leftovers are covered too)."""
+    from scripts.automod import reanchor as RA
+    (env["repo"] / "mod.py").write_text("X = 3\n")
+    _finished(NOT_MET)
+    calls = []
+    real_run = RA.run
+
+    def recording_run(root, base, head=None, apply=False, scope="rails"):
+        calls.append(("reanchor", str(root), base, head, apply))
+        return real_run(root, base, head, apply=apply, scope=scope)
+
+    monkeypatch.setattr(RA, "run", recording_run)
+    real_commit = W.commit_pending
+
+    def recording_commit(wt, message):
+        calls.append(("commit",))
+        return real_commit(wt, message)
+
+    monkeypatch.setattr(W, "commit_pending", recording_commit)
+    I.reap_abandoned_rounds()
+    assert [c[0] for c in calls] == ["reanchor", "commit"], calls
+    _, root, base, head, apply = calls[0]
+    assert root == str(env["repo"]) and base == env["base"]
+    assert head is None, "head=None reads the working tree, leftovers included"
+    assert apply is True
+    assert env["spawned"], "the gate still starts"
+
+
+def test_a_reanchor_failure_is_logged_and_never_blocks_the_gate(env, monkeypatch, caplog):
+    """Clause 1: an exception from the reanchor call is caught and logged
+    without returning early or blocking `R.gate_detached`."""
+    from scripts.automod import reanchor as RA
+    (env["repo"] / "mod.py").write_text("X = 3\n")
+    _finished(NOT_MET)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("reanchor exploded")
+
+    monkeypatch.setattr(RA, "run", boom)
+    with caplog.at_level("WARNING", logger="lloyd-workers.automod"):
+        I.reap_abandoned_rounds()
+    assert env["aborted"] == []
+    assert env["spawned"], "a reanchor failure must not block R.gate_detached"
+    assert _git(env["repo"], "status", "--porcelain") == "", "leftovers still committed"
+    assert any("reanchor exploded" in r.getMessage() for r in caplog.records), \
+        "the failure is logged, not swallowed"
+
+
+def test_the_reaper_repoints_a_citation_its_own_commit_moved(env):
+    """Clause 2: a real git worktree whose diff inserts lines above a cited
+    `path:NNN` — the citation is re-pointed in the commit the reaper gates,
+    so the static rung's stale-citation refusal never fires on it."""
+    repo = env["repo"]
+    # A citing file that exists at the round's base and is untouched by the
+    # leftover diff (the tool only rewrites citations unchanged since base).
+    (repo / "architecture").mkdir()
+    (repo / "architecture" / "doc.md").write_text(
+        "# Doc\n\nSee mod.py:1 for `X = 1`.\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "add citing doc")
+    base = _git(repo, "rev-parse", "HEAD")
+    # Point the round's run spec at this base, so the doc's text is unchanged
+    # since base while `mod.py` still moves under the leftover edit.
+    (S.ROUNDS_DIR / RID / "run_spec.yaml").write_text(yaml.safe_dump(
+        {"code": {"base_commit": base, "branch": f"automod/{RID}"}, "item": {"id": 1234}}))
+    # The leftover edit inserts two lines above the cited line, moving
+    # `X = 1` from mod.py:1 to mod.py:3 — uncommitted, as a stalled turn leaves it.
+    (repo / "mod.py").write_text("# inserted\n# inserted\nX = 1\n")
+    _finished(NOT_MET)
+    I.reap_abandoned_rounds()
+    assert env["aborted"] == [] and env["spawned"]
+    doc = _git(repo, "show", "HEAD:architecture/doc.md")
+    assert "mod.py:3" in doc and "mod.py:1" not in doc, (
+        "the citation must be re-pointed in the commit the reaper gates")
+    assert _git(repo, "show", "HEAD:mod.py") == "# inserted\n# inserted\nX = 1"
+
+
 # ── and the item closes on the review, not on the pre-gate outcome ──────────
 
 def _landed_and_settled(outcome, *, ungated=True, verdicts=("met", "met")):
