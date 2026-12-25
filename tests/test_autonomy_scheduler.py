@@ -8721,3 +8721,26 @@ def test_a_working_tree_status_edit_no_land_owns_still_dispatches(aut, monkeypat
         "a dirty working-tree edit no land owns must dispatch — the hold is "
         "keyed on live land markers, and a committed-state read is the ask's "
         "explicit NOT")
+
+
+async def test_block_signal_no_work_preserves_success_counters(aut, monkeypatch):
+    """A no-work block run uses infra semantics, not the success reset (#5416)."""
+    block = '{"status":"blocked","reason":"safety interrupt"}'
+    previous_last_run = _iso(hours=2)
+    write_task(aut, 1, failure_count=2, last_run=previous_last_run,
+               last_attempt=_iso(hours=1), infra_failure_count=1)
+
+    monkeypatch.setattr("app.harness.run_query", fake_run_query([
+        {"type": "text_delta", "text": block},
+        {"type": "assistant_message", "text": block, "tool_calls": [],
+         "iteration": 1, "finish_reason": "stop"},
+        dict(RESULT),
+    ]))
+    result = await aut.run_task(1)
+
+    assert result["success"] is False
+    assert result["failure_kind"] == "infra"
+    task = read_task(aut, 1)
+    assert int(task["failure_count"]) == 2
+    assert task["last_run"] == previous_last_run
+    assert int(task["infra_failure_count"]) == 2

@@ -858,3 +858,28 @@ def test_a_run_with_no_queue_row_omits_the_age_instead_of_claiming_zero(
     assert fm["trigger"] == "manual", (
         "the omission must be the age alone — the dispatch keys the record always "
         "carried are still owed")
+
+
+def test_zero_tool_block_signal_is_a_no_work_failure(real_run, aut):
+    """A terminal L0 block signal is not a successful task completion (#5416)."""
+    import asyncio
+    import yaml
+
+    block = '{"status":"blocked","reason":"safety interrupt"}'
+    real_run(_task(), [
+        {"type": "text_delta", "text": block},
+        {"type": "assistant_message", "text": block, "tool_calls": [],
+         "iteration": 1, "finish_reason": "stop"},
+        {"type": "result", "stop_reason": "stop", "num_turns": 1, "usage": {}},
+    ])
+    result = asyncio.run(autonomy.run_task(60))
+
+    assert result["success"] is False
+    assert result["status"] == "failed"
+    assert result["failure_kind"] == "infra"
+    assert result["meta"]["no_work"] is True
+    assert result["meta"]["block_signal"] is True
+    fm = yaml.safe_load(_record_text(aut).split("---", 2)[1])
+    assert fm["status"] == "failed"
+    assert fm["no_work"] is True
+    assert fm["block_signal"] is True

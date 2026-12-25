@@ -630,3 +630,25 @@ def test_a_regraded_transcript_reaches_the_same_verdict_as_a_live_run():
     cut = '{"command": "cp ~/obsidian/autonomy/' + ARTIFACT + ' /tmp/x'
     assert grade_run({"acceptance": ARTIFACT_CHECK},
                      trace_from_transcript(_transcript(cut)))["grade"] == "graded_fail"
+
+
+async def test_block_signal_no_work_reaches_queue_with_grade_and_markers(
+        real_run, tmp_path):
+    """The real adapter and pool preserve the no-work verdict and its grade."""
+    stub, runs_dir = real_run
+    block = '{"status":"blocked","reason":"safety interrupt"}'
+    stub(_task(acceptance=BASH_CHECK), _events(bash=None, text=block))
+    q = WorkQueue(tmp_path / "w.db")
+
+    row = await _through_the_pool(q)
+
+    assert row["status"] == "failed"
+    meta = json.loads(row["meta_json"])
+    assert meta["no_work"] is True
+    assert meta["block_signal"] is True
+    assert meta["acceptance_grade"]["grade"] == "graded_fail"
+    record = next((runs_dir / "901").glob("run_*.md")).read_text(encoding="utf-8")
+    fm = yaml.safe_load(record.split("---\n", 2)[1])
+    assert fm["status"] == "failed"
+    assert fm["no_work"] is True and fm["block_signal"] is True
+    assert fm["acceptance_grade"]["grade"] == "graded_fail"

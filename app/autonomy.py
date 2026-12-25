@@ -6472,6 +6472,36 @@ async def run_task(task_id, *, max_duration: int | None = None) -> dict:
         # to the one the adjacent run graded `graded_pass` score 1.0 on — charged a
         # false completion instead of a failure.
         #
+        # A pure L0 block signal with no tool call did no task work. Reuse the
+        # infra path so the success-only counter reset cannot charge a completion.
+        block_payload = None
+        if not saw_tool_call:
+            try:
+                block_payload = json.loads(final_response.strip())
+            except (TypeError, ValueError):
+                pass
+        if (isinstance(block_payload, dict)
+                and set(block_payload) == {"status", "reason"}
+                and block_payload["status"] == "blocked"
+                and isinstance(block_payload["reason"], str)
+                and block_payload["reason"].strip()):
+            return await _record_failure(
+                task, task_id, run_id, started_at, now,
+                summary=(f"terminal L0 block signal with 0 tool calls after "
+                         f"{duration:.0f}s (stop_reason={stop_reason}, "
+                         f"turns={num_turns}, tool_errors={len(tool_errors)})"),
+                body=(f"## Prompt\n\n{prompt[:500]}...\n\n## Response\n\n"
+                      f"{final_response}\n\n"
+                      f"## Why this is recorded as a failure\n\n"
+                      f"The run's entire response was the L0 block-signal JSON and it "
+                      f"dispatched no tool call. It did no task work, so it is recorded "
+                      f"as a no-work infra failure rather than a successful completion; "
+                      f"the acceptance grade is retained in the record metadata."),
+                kind="infra",
+                extra={**meta, "saw_tool_call": False, "no_work": True,
+                       "block_signal": True},
+            )
+
         # `kind="infra"`, for the reason the empty branch gives: the model signed
         # off, which is not the task failing, so `failure_count` and the retry
         # budget are untouched and #1085's bounded rest is what applies.
