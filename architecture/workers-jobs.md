@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, workers]
 type: reference
 status: implemented
-date: 2026-11-25
+date: 2026-12-25
 ---
 
 # The worker jobs
@@ -39,7 +39,7 @@ the order the pool considers them.
 
 Nineteen sources are registered.
 
-All nineteen have a block under `workers.sources`, and as of 2026-12-06 one is
+All nineteen have a block under `workers.sources`, and as of 2026-12-25 one is
 registered-but-off: `failure-ledger`, whose delete-or-keep review closed unmet (#4931,
 `workers.sources.failure-ledger.enabled: false`, and see §6's last entry). Before it,
 none had been registered-but-off since 2026-11-23, when `fitness` was the last to ship
@@ -52,9 +52,11 @@ existed `WorkerPool._scheduler_pass` read an empty dict for the source
 `enqueue_if_due`, which is why its **on** column was the only **no** in the table and
 why its cadence was a module constant rather than a configured interval (see §6's
 last entry). Priority is `DEFAULT_PRIORITY` unless config overrides it —
-`youtube-digest` is the only real override (45, not the default 60); `arch-review` and
-`board-steward` state 62 and 68 in config, though those equal their defaults — and
-**lower runs sooner**.
+`youtube-digest` is the only real override (45, not the default 60); `errand` (25),
+`arch-review` (62) and `board-steward` (68) state their defaults in config — and
+**lower runs sooner**. (Re-read 2026-12-25: the earlier "`youtube-digest` is the only
+real override" clause predated `errand` shipping on 2026-12-09 with `priority: 25`
+in config.)
 
 *That first sentence is one clause ending in a full stop, on purpose:*
 `tests/test_automod_doc_claims.py::test_workers_jobs_counts_and_rosters_every_registered_source`
@@ -92,8 +94,9 @@ one-minute median KV usage is over `workers.kv_gate.max_kv_usage` (0.60). Eleven
 sources declare the attribute — `True` on the six long-session turns
 (`autocode`, `autotriage`, `arch-review`, `deep-research`, `owed-check`, `watch`) and on
 `fitness`, which holds no session but runs up to an hour of engine benches,
-`False` explicitly on `backlog-cluster`, `board-steward`, `failure-ledger`
-and `frontend-probe-canary`.
+`False` explicitly on `backlog-cluster`, `board-steward`, `failure-ledger`,
+`frontend-probe-canary` **and `errand`** (`LONG_LIVED = False`: a person is
+waiting, re-read 2026-12-25).
 
 **IV** is `workers.sources.<name>.inner_voice`, and `—` is not "off": it is
 meaningful only on a source that runs through `run_prompt_in_session`, because
@@ -183,10 +186,10 @@ removes.
   store failing to hold a row, and two functions decide that between them:
   `enqueue_if_due()` declines the offer silently unless `_runner_needed()` is true
   — `pending_promotions()` non-empty **and** no `runner_alive()`
-  (`workers/sources/automod_regression.py:459`) — because offering unconditionally
+  (`workers/sources/automod_regression.py:472`) — because offering unconditionally
   would write ninety-six "nothing to measure" rows a day over the handful worth
   reading; and `start_runner()`, the job body, re-checks and returns
-  `_skipped("no promotion is waiting to be measured")` (def `:1269`, skip `:1277`). So
+  `_skipped("no promotion is waiting to be measured")` (def `:1282`, skip `:1290`). So
   **a zero means no promotion was pending in the window** — or one was and a runner
   was already on it, which is the same `_runner_needed()` answer — and it is a
   declined offer, so unlike a `queued → skipped` transition elsewhere in this table
@@ -257,9 +260,10 @@ removes.
 ## 3. Dispatch — one door onto the autonomy fleet
 
 One source, and it is not really a job. It is the seam the entire autonomy
-fleet comes through: 53 numbered task files in the vault (`ls
+fleet comes through: 61 numbered task files in the vault (`ls
 ~/obsidian/autonomy | grep -cE '^[0-9]+-'`, and `/api/autonomy/tasks` returns the
-same 53, both read 2026-11-25), each with its own schedule,
+same 61, both read 2026-12-25; it was 53 on 2026-11-25 and 45 before that),
+each with its own schedule,
 priority, skill and dependencies, all reaching the pool as
 `scheduled-task:<id>`. Everything the pool knows about the nightly KG chain or
 the morning triage, it knows through this one module — which makes it the widest
@@ -379,11 +383,11 @@ disarm all of them. One level up, two supported routes still stop the seat itsel
 and each stops the reporting of the problem along with the work:
 
 - **`workers.enabled: false` at boot.** `start_worker_pool()`
-  (`app/routers/workers.py:1151`) returns before `WorkerPool` is constructed, so
+  (`app/routers/workers.py:1186`) returns before `WorkerPool` is constructed, so
   `_scheduler_loop` (`workers/pool.py:2306`) never runs at all.
 - **`POST /api/workers/enable {"enabled": false}`.** `app/routers/workers.py:663`
-  awaits `pool.stop()`, which clears `_running` and cancels `_scheduler_task`
-  (`workers/pool.py:1239`).
+  (route) awaits `pool.stop()` at `app/routers/workers.py:698`, which clears
+  `_running` and cancels `_scheduler_task` (`workers/pool.py:1239`).
 
 What either one silences is everything that rides that loop, not just dispatch: the
 parse announcement and both stall alarms above, `workers/service_probe.py`'s port
@@ -408,7 +412,7 @@ and that dict does not. It deliberately does **not** report a pause
 nothing while the backend is unreachable, leaving one outage to the existing liveness
 alert. Pinned by `tests/test_guardian_pool_watch.py` (#1747).
 
-Long version: [[autonomy]] for the mechanism, [[autonomy-jobs]] for the 45
+Long version: [[autonomy]] for the mechanism, [[autonomy-jobs]] for the 61
 jobs it dispatches — the reflection chain, trace2skill, the graph chain, vault
 hygiene, inbound signal.
 
@@ -462,7 +466,7 @@ one `architecture/*.md` doc per run, and nothing else.
 What the five share is that **no member acts on its own conclusion**.
 `backlog-cluster` writes a file that triage is free to ignore; `autotriage`
 reaches a verdict and implements nothing; `autocode` lands only through the gate's
-sixteen rungs (the `ladder` literal in `Gate.run` at `scripts/automod/gate.py:3118`)
+sixteen rungs (the `ladder` literal in `Gate.run` at `scripts/automod/gate.py:3121`)
 and a second reader; `automod-regression` measures and never reverts; and
 `arch-review` may correct the doc it read and must *file* every other finding,
 including the one-line skill fix it could obviously make itself.
@@ -475,7 +479,6 @@ surface with no gate at all, and what it did with that is the last entry in
 this section — it is here as the counterexample the others are shaped against.
 It runs again (re-armed 2026-09-16, behind the bench-and-landing gate it
 lacked), but its gate-less week is why the loop above is shaped as it is.
-
 Long version: [[automod]], [[backlog]].
 
 ### `arch-review` — one doc, checked against the tree it describes
@@ -484,8 +487,9 @@ Long version: [[automod]], [[backlog]].
 picklist: every top-level `architecture/*.md` is a unit, plus one per
 functional *group* of [[autonomy-jobs]] and this doc (hand-kept in
 `workers.sources.arch-review.groups`). A unit rests 30 days after a review, so
-the first pass takes about twelve days at `daily_max: 4` (36 docs + 12 groups =
-48 units as of 2026-10-25) and steady state is a review a month per unit.
+the first pass takes about twelve days at `daily_max: 4` (37 docs + 12 groups =
+49 units as of 2026-12-25; the 2026-11-25 reading was 36 docs + 12 groups = 48)
+and steady state is a review a month per unit.
 
 **Executes** as one session (Inner Voice off) that checks every backticked path,
 count, tool name and config key against the tree — `Read`, `Grep`,
@@ -554,7 +558,11 @@ Long version: [[automod]] §clustering.
 as one session on the **primary** (`inner_voice: false`): it reads the ledger
 events since its last run and up to 80 open items, and answers with one
 structured object — a list of board moves and the item `autocode` should take
-next. It runs on the primary because on the secondary it made ordering errors
+next. Since 2026-12-24 the tick also enqueues only while the state machine has a
+move pending (`workers.sources.board-steward.only_when_pending: true`,
+`workers/sources/board_steward.py:1888`: 873 of 912 persisted ticks had no
+pending move — 18.8 of 19.8 engine-hours spent restating statuses items already
+had). It runs on the primary because on the secondary it made ordering errors
 in two of five dry-runs and its live tick died at `max_turns` on tool reads
 with no answer; a two-minute judgment every fifteen minutes is a cost the
 primary carries, and the round hold keeps it off the engine while a round runs.
@@ -726,7 +734,8 @@ item is never re-triaged, so it is the one move the loop cannot recover from.
 **Wakes** every 120 s and, when any item has a due entry on its `owed` list
 (`scripts/automod/owed.py`), enqueues up to `batch` jobs — `owed-check:item:<id>`,
 one row per item, an open item owed a decision first and then oldest owed entry first, `batch` defaulting to 3 (#1909: one
-item per tick settled fewer entries a day than the loop filed). **Executes**
+item per tick settled fewer entries a day than the loop filed; `DEFAULT_BATCH = 3`
+at `workers/sources/owed_check.py:56`, overridable per source as `batch`). **Executes**
 as one session on the **primary** per item: it measures each owed entry
 against the live system (run records, `server.err`, the ledger, the code) and
 answers per entry with one of `settled`, `recheck` (a date, clamped to 30 days;
@@ -1123,7 +1132,9 @@ than to either job:
   `CREDENTIAL_CARVE_OUT_LABELS` hands an attended turn back `the SSH private keys`
   and `the GitHub CLI credentials` (the `github-auth` skill), and
   `carve_out_roots` returns the empty set for every source in
-  `capabilities.UNTRUSTED_INGEST_SOURCES` — these two plus `session-distill` — so
+  `capabilities.UNTRUSTED_INGEST_SOURCES` — four members as of 2026-12-25:
+  `youtube-digest`, `deep-research`, `session-distill` **and `watch`**
+  (`app/harness/capabilities.py:511`) — so
   this fleet keeps #3524's full five-entry deny. The
   envelope is deliberately unchanged by it: the video turn is still 23 tools with
   `READ_FILES` in it, because the measured census says the job needs the reader
@@ -1899,8 +1910,9 @@ it cannot open. `tests/test_failure_ledger_dispatch.py` pins exactly that — th
 sample text it asserts on is in the store and nowhere in the queue payload. **That
 turn is also the one in this section with no ceiling over it**:
 `failure-ledger` has no entry in `app/harness/capabilities.py:287`
-`SOURCE_CAPABILITIES` (six keys as of 2026-11-27), whose keys are `session-distill`, `youtube-digest`,
-`deep-research`, `scheduled-task`, `autotriage` and `bench-mine`, and
+`SOURCE_CAPABILITIES` (seven keys as of 2026-12-25 — `watch` was added after the
+2026-11-27 reading), whose keys are `session-distill`, `youtube-digest`,
+`deep-research`, `scheduled-task`, `autotriage`, `bench-mine` and `watch`, and
 `envelope_for(source)` returns `None` for an undeclared name — which every
 `workers/sources/_common.py` call site reads as "no ceiling": no `tool_allowlist`
 reaches `turn_options`, and the empty `model` on `run_prompt_on_primary` leaves the
@@ -1945,7 +1957,7 @@ and not in contradiction. Counting is what the sweep does
 alone; acting needs the pool. **The denominator is `runs`, not that event count** —
 `app/failure_ledger.py:707` `reconcile()` reports `runs_total` (`:738`) as
 `SELECT status, COUNT(*) FROM runs WHERE source = ? GROUP BY status` run with
-`source='failure-ledger'` against `workers.db` (`:710-716`, its own docstring at `:699`)
+`source='failure-ledger'` against `workers.db` (`:730`, its own docstring at `:717`)
 already names it "the denominator for 'how much did the ledger actually do?'"), and
 `runs` rows are written only by `_insert_run()` (`_RUN_INSERT_SQL`) when a worker finishes
 one. So `runs_total` is the one
@@ -1992,7 +2004,7 @@ the ask pair says nothing about whether this source swept, and `last_sweep` says
 nothing about whether it dispatched. A reviewed
 day holding ≥3 events of one signature — `app/failure_ledger.py:519`
 `GROWTH_MIN_COUNT = 3` — whose trailing-7-day window is empty fires the
-silent-baseline arm in `detect_growth` (`app/failure_ledger.py:652`, in main since 2026-10-25), so
+silent-baseline arm in `detect_growth` (`app/failure_ledger.py:613`, in main since 2026-10-25), so
 the store's next quiet burst of that shape arrives at the pool on the pass the
 day after it — which is the path the burst above took, events on 2026-10-29
 reviewed and enqueued by the 2026-10-30 pass. The rate is a fact about the store and not
@@ -2150,3 +2162,19 @@ that put every disk-heavy scan on a thread, and stays.
   cap, priority and `max_inflight` in §1's table, `LONG_LIVED`'s ten declarers,
   `POOL_SILENT_STREAK`, `_THROUGHPUT_RATE_WINDOW_MINUTES`, and the 12-group /
   36-doc picklist arithmetic.
+- 2026-12-25 · **stale** · Re-read against the tree: the autonomy fleet is 61 task
+  files, not the 53 (§3) or 45 (long-version line) this doc carried — both corrected
+  and reconciled; the arch-review picklist is 49 units (37 docs + 12 groups), not 48;
+  `errand` (shipped 2026-12-09, `priority: 25`) joins `youtube-digest` as a real
+  priority override in §1; `errand`'s `LONG_LIVED = False` joins the explicit-false
+  declarers in the KV-gated paragraph; `workers.sources.board-steward.only_when_pending:
+  true` (2026-12-24) is now recorded in §4's board-steward entry; `DEFAULT_BATCH = 3`
+  is cited at `workers/sources/owed_check.py:56`; `SOURCE_CAPABILITIES` has seven keys
+  (`watch` added after the 2026-11-27 reading) and `UNTRUSTED_INGEST_SOURCES` has four
+  members; drifted `file:line` citations re-pointed — `scripts/automod/gate.py:3118→3121`,
+  `app/routers/workers.py:1151→1186` (`start_worker_pool`) with `pool.stop()` at `:698`,
+  `workers/sources/automod_regression.py:459→472` (`_runner_needed`), `:1269→1282`
+  (`start_runner`) and `:1277→1290` (skip line), `app/failure_ledger.py:652→613`
+  (`detect_growth`), and the `reconcile()` SQL span `:710-716→:730` with its docstring
+  `:699→:717`. The configured groups (`workers-jobs:Dispatch`, `Self-modification`,
+  `Intake`, `Mining`) still match the doc's own family table.
