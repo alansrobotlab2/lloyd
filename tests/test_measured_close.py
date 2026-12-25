@@ -346,9 +346,25 @@ def test_met_settles_the_entry_as_settled(board):
 
 def test_the_switch_ships_off_and_reads_both_spellings():
     cfg = yaml.safe_load((Path(__file__).resolve().parent.parent / "config.yaml").read_text())
+    # PyYAML parses the bare YAML 1.1 word `off` as boolean False (#5423 clause 5).
+    assert cfg["automod"]["landing"]["measured_close"] is False
     assert MC.enabled(cfg["automod"]["landing"]) is False
     assert MC.enabled({"measured_close": True}) and MC.enabled({"measured_close": "on"})
     assert not MC.enabled({"measured_close": "off"}) and not MC.enabled({})
+
+
+def test_the_paired_comparison_change_does_not_alter_the_wilson_ruling():
+    """#5423 adds a pure paired instrument only. A +0.05 post-landing move whose
+    Wilson interval still covers the pre-landing value remains `rejected`; the
+    paired sign test is not consulted by this ruling."""
+    facts = {"bench": "alpha", "commit": "c" * 40, "landed_ts": T0 + 10 * DAY}
+    pre = _row(0.70, 9, bench="alpha", n=267)
+    post = _row(0.75, 11, bench="alpha", n=267)
+    noise = {"alpha": {"status": "ok", "spread": 0.01}}
+    result = MC.ruling(facts, [pre, post], noise)
+    assert result["verdict"] == MC.REJECTED
+    assert result["delta"] == pytest.approx(0.05)
+    assert "the post-landing row's 95% interval covers the pre-landing value" in result["why"]
 
 
 def test_the_tick_does_nothing_when_off_or_dry_and_is_throttled_when_on(monkeypatch):
