@@ -112,6 +112,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from app.atomic_io import atomic_write_text
+from app.data_root import CLI_REFUSED
 
 #: Schema tag of the emitted row set, so a later reader of a dated file knows
 #: which scoping rule produced it.
@@ -594,6 +595,16 @@ def _k(value: "int | None") -> str:
     return "0" if not value else f"{value:,}"
 
 
+def empty_corpus(report: Mapping[str, Any]) -> bool:
+    """Whether #4950 makes the corpus unusable for a share ruling.
+
+    A present transcript with no usage join is empty for the same reason as an
+    empty window: there is no denominator from which either numerator or share
+    can be measured.
+    """
+    return not report["files_in_window"] or not report["sessions_joined"]
+
+
 def format_report(report: Mapping[str, Any]) -> str:
     """The printed table. Every rate is k/N, every class prints its n.
 
@@ -692,11 +703,14 @@ def format_report(report: Mapping[str, Any]) -> str:
                    "separate automod denominator")
     out.append("")
     out.append("decision:")
-    for ruling in report["decision"]:
-        out.append(f"  {ruling['item']} ({ruling['leg']}: {ruling['arm']}) — "
-                   f"{ruling['verdict'].upper()}: {ruling['why']}")
-    if not report["decision"]:
-        out.append("  no ruling produced — the instrument is disabled (#543)")
+    if empty_corpus(report):
+        out.append("  no ruling is possible on an empty corpus")
+    else:
+        for ruling in report["decision"]:
+            out.append(f"  {ruling['item']} ({ruling['leg']}: {ruling['arm']}) — "
+                       f"{ruling['verdict'].upper()}: {ruling['why']}")
+        if not report["decision"]:
+            out.append("  no ruling produced — the instrument is disabled (#543)")
     out.append("")
     out.append("report-only: nothing here is promoted, gated or auto-disabled. "
                "Re-opening #2275's per-tool field needs a class at engine share "
@@ -813,6 +827,11 @@ def sweep(*, sessions_dir: "Path | str | None" = None,
     root = Path(sessions_dir) if sessions_dir else Path(_paths.SESSIONS_DIR)
     store = Path(db_path) if db_path else Path(_paths.USAGE_DB)
     report = collect(sessions_dir=root, db_path=store, days=days, today=today)
+    if empty_corpus(report):
+        report["text"] = (format_report(report)
+                          + f"\nresolved paths: DATA_ROOT={_paths.DATA_ROOT}; "
+                          + f"SESSIONS_DIR={root}; USAGE_DB={store}")
+        return report
     report["text"] = format_report(report)
     if not write:
         return report
@@ -849,7 +868,7 @@ def main(argv: "list[str] | None" = None) -> int:
                    out_dir=args.out_dir, days=args.days, today=args.today,
                    write=not args.dry_run)
     print(report["text"])
-    return 0
+    return CLI_REFUSED if empty_corpus(report) else 0
 
 
 if __name__ == "__main__":

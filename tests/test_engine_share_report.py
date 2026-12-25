@@ -25,12 +25,16 @@ refusal, never a share.
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
+import sys
 from datetime import date
+from pathlib import Path
 
 import pytest
 
-from app import engine_share, usage_store
+from app import engine_share, paths, usage_store
 from app.transcript_entries import (build_assistant_text_entry, build_tool_call,
                                     build_tool_call_entry,
                                     build_tool_result_entry)
@@ -539,10 +543,9 @@ def test_the_cli_day_moves_the_window_and_names_the_row_set(corpus, capsys,
     files carry it prints the classes; pinned seven days later the same files are
     outside the window and no class is published. A flag parsed and dropped before
     `collect` would leave both arms printing `autotriage`, and a CLI with no such
-    flag would die on `unrecognized arguments` with exit 2 rather than return 0 —
-    so this node fails on either regression, and it fails for the same reason the
-    red run did: an empty window prints a confident report, `joined_to_usage=0`
-    being the only thing on the page that says so.
+    flag would die on `unrecognized arguments` with exit 2. #4950 makes the empty
+    arm a refusal rather than rc 0: its output names both stores it read, but its
+    decision block says no ruling is possible instead of pricing arms off no data.
 
     The third arm crosses the writing half of the same boundary in the compact
     spelling `YYYYMMDD` — the one a transcript file name carries — and the row set
@@ -556,19 +559,108 @@ def test_the_cli_day_moves_the_window_and_names_the_row_set(corpus, capsys,
                                        "--dry-run"]) == 0
     in_window = capsys.readouterr().out
     assert "autotriage" in in_window
+    expected = engine_share.format_report(engine_share.collect(
+        sessions_dir=corpus["sessions"], db_path=corpus["db"], today="2026-11-17"))
+    assert in_window == expected + "\n"
 
     assert engine_share.main(stores + ["--today", "2026-11-24",
-                                       "--dry-run"]) == 0
+                                       "--dry-run"]) != 0
     moved = capsys.readouterr().out
     assert "autotriage" not in moved
     assert "joined_to_usage=0" in moved
     assert "session files dated 2026-11-17 or newer" in moved
+    assert str(corpus["sessions"]) in moved
+    assert str(corpus["db"]) in moved
 
     out = tmp_path / "engine-share"
     assert engine_share.main(stores + ["--out-dir", str(out),
                                        "--today", "20261117"]) == 0
     capsys.readouterr()
     assert [p.name for p in out.iterdir()] == ["2026-11-17.json"]
+
+
+def test_empty_window_refuses_without_ruling_or_publishing(corpus, capsys, tmp_path):
+    """#4950: an empty corpus is not evidence for a share ruling.
+
+    The same dated fixtures can be moved outside the seven-day window without any
+    input changing. The CLI must name its two stores so that a scratch or moved
+    data root is distinguishable from a genuinely empty corpus, and it must not
+    publish the four arms' old CAPS/SUPPORTS conclusions. A non-dry run must also
+    leave the row-set directory untouched.
+    """
+    stores = ["--sessions-dir", str(corpus["sessions"]),
+              "--db", str(corpus["db"])]
+    rc = engine_share.main(stores + ["--today", "2026-11-24", "--dry-run"])
+    printed = capsys.readouterr().out
+
+    assert rc != 0
+    assert str(paths.DATA_ROOT) in printed
+    assert str(corpus["sessions"]) in printed
+    assert str(corpus["db"]) in printed
+    decision = printed[printed.index("\ndecision:\n"):]
+    assert "no ruling is possible on an empty corpus" in decision
+    assert "#2144" not in decision and "#4128" not in decision
+    assert "CAPS" not in decision and "SUPPORTS" not in decision
+
+    out = tmp_path / "empty-engine-share"
+    report = engine_share.sweep(sessions_dir=corpus["sessions"], db_path=corpus["db"],
+                                out_dir=out, today="2026-11-24", write=True)
+    capsys.readouterr()
+    assert engine_share.empty_corpus(report)
+    assert not out.exists()
+
+    rc = engine_share.main(stores + ["--out-dir", str(out), "--today", "2026-11-24"])
+    capsys.readouterr()
+    assert rc != 0
+    assert not out.exists()
+
+
+def test_empty_join_refuses_even_when_session_files_exist(tmp_path, monkeypatch, capsys):
+    """A transcript without a usage row leaves sessions_joined empty, not files_in_window."""
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    db = tmp_path / "usage.db"
+    monkeypatch.setattr(usage_store, "DB_PATH", db)
+    _write_session(sessions, sid="20261116_orphan_4950", day="2026-11-16",
+                   source="orphan", iterations=[(1, 1000)], turn_ms=5_000,
+                   num_turns=1, tool_ms=0, tool_calls=0)
+    conn = usage_store._conn()
+    conn.execute("DELETE FROM usage")
+    conn.commit()
+
+    rc = engine_share.main(["--sessions-dir", str(sessions), "--db", str(db),
+                            "--today", TODAY.isoformat(), "--dry-run"])
+    printed = capsys.readouterr().out
+    assert rc != 0
+    assert "files_in_window=1" in printed
+    assert "joined_to_usage=0" in printed
+    assert str(sessions) in printed and str(db) in printed
+    decision = printed[printed.index("\ndecision:\n"):]
+    assert "no ruling is possible on an empty corpus" in decision
+    assert "CAPS" not in decision and "SUPPORTS" not in decision
+
+
+def test_empty_scratch_data_root_refuses_in_a_fresh_process(tmp_path):
+    """The real `python -m app.engine_share` boundary resolves LLOYD_DATA at import.
+
+    In-process monkeypatching cannot prove this: DATA_ROOT and the two store paths
+    are import-time constants in app.paths. This child process starts with a new
+    scratch root, so its printed paths are the paths of the stores it actually read.
+    """
+    root = tmp_path / "scratch-data"
+    env = dict(os.environ, LLOYD_DATA=str(root))
+    completed = subprocess.run(
+        [sys.executable, "-m", "app.engine_share", "--dry-run", "--today", "2026-11-24"],
+        cwd=Path(engine_share.__file__).resolve().parent.parent, env=env,
+        text=True, capture_output=True, check=False)
+
+    assert completed.returncode != 0, completed.stderr
+    assert f"DATA_ROOT={root}" in completed.stdout
+    assert f"SESSIONS_DIR={root / 'sessions'}" in completed.stdout
+    assert f"USAGE_DB={root / 'usage.db'}" in completed.stdout
+    decision = completed.stdout[completed.stdout.index("\ndecision:\n"):]
+    assert "no ruling is possible on an empty corpus" in decision
+    assert not re.search(r"^  #\d+ .* (?:CAPS|SUPPORTS):", decision, re.MULTILINE)
 
 
 def test_the_dead_column_is_reported_as_dead_until_it_is_filled(corpus):
