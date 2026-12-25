@@ -247,3 +247,229 @@ def test_a_probe_that_never_slept_reports_no_queue_wait():
     assert VG._queued_seconds(VG.PROBE_LOCK_POLL_S) == VG.PROBE_LOCK_POLL_S
     assert VG._queued_seconds(12.34) == 12.3
 
+
+# ── #5420: settle-before-suite after taking gate-tests.lock ────────────────
+
+def _settle_gate(tmp_path, monkeypatch, min_s=0.01, max_s=0.05):
+    """A minimal Gate stub for _settle_before_suite / _competing_rounds tests.
+
+    The module constants `SETTLE_BEFORE_SUITE_MIN_S` / `_MAX_S` are patched to
+    milliseconds so the settle loop finishes fast instead of waiting the
+    production budget (20-120 s).
+    """
+    monkeypatch.setattr(G, "SETTLE_BEFORE_SUITE_MIN_S", min_s)
+    monkeypatch.setattr(G, "SETTLE_BEFORE_SUITE_MAX_S", max_s)
+    monkeypatch.setattr(G, "SETTLE_BEFORE_SUITE_POLL_S", 0.005)
+    monkeypatch.setattr(G.S, "GATE_TESTS_LOCK_PATH", tmp_path / "gate-tests.lock")
+    monkeypatch.setattr(G, "_predating_ledger_tail", lambda *a, **k: [])
+    monkeypatch.setattr(G, "_gate_cfg", lambda key, default=None: default)
+    monkeypatch.setattr(G, "_run", lambda *a, **k: type("R", (), {
+        "stdout": "head_same", "returncode": 0})())
+    g = G.Gate.__new__(G.Gate)
+    g.round_id = "SM_SETTLE"
+    g.live = tmp_path
+    g._restart_from_preflight = False
+    return g
+
+
+def test_settle_waits_bounded_while_competing_round_unlanded(tmp_path, monkeypatch):
+    """Clause 1: after taking the lock, wait a bounded time while another round
+    has a just-passed gate or a live land marker, derived from lock-hold samples."""
+    g = _settle_gate(tmp_path, monkeypatch)
+    monkeypatch.setattr(G.S, "round_gates_unlanded",
+                        lambda exclude="": ["SM_OTHER"])
+    monkeypatch.setattr(G.S, "landing_lock", lambda path=None: None)
+    data = G._settle_before_suite(g, None)
+    assert data["settle_rounds"] == ["SM_OTHER"]
+    assert data["settle_wait_s"] >= 0.0
+    assert data["settle_wait_s"] <= 0.1  # bounded by the patched MAX_S
+    assert not getattr(g, "_restart_from_preflight", False)
+
+
+def test_settle_detects_live_land_marker(tmp_path, monkeypatch):
+    """Clause 1: a live land-* lock holder is also a competing round."""
+    g = _settle_gate(tmp_path, monkeypatch)
+    monkeypatch.setattr(G.S, "round_gates_unlanded", lambda exclude="": [])
+    monkeypatch.setattr(G.S, "landing_lock", lambda path=None: {
+        "owner": "land-SM_LANDING", "pid": os.getpid()})
+    data = G._settle_before_suite(g, None)
+    assert "SM_LANDING" in data["settle_rounds"]
+
+
+def test_settle_no_competing_rounds_returns_immediately(tmp_path, monkeypatch):
+    """Clause 1: with no competing rounds, no wait and no restart."""
+    g = _settle_gate(tmp_path, monkeypatch)
+    monkeypatch.setattr(G.S, "round_gates_unlanded", lambda exclude="": [])
+    monkeypatch.setattr(G.S, "landing_lock", lambda path=None: None)
+    data = G._settle_before_suite(g, None)
+    assert data["settle_rounds"] == []
+    assert data["settle_wait_s"] == 0.0
+    assert not getattr(g, "_restart_from_preflight", False)
+
+
+def test_settle_head_moved_sets_restart_from_preflight(tmp_path, monkeypatch):
+    """Clause 2: if live HEAD moved during the settle wait, signal a restart
+    from preflight so every rung before tests is judged on the rebased tree."""
+    g = _settle_gate(tmp_path, monkeypatch)
+    monkeypatch.setattr(G.S, "round_gates_unlanded",
+                        lambda exclude="": ["SM_OTHER"])
+    monkeypatch.setattr(G.S, "landing_lock", lambda path=None: None)
+    heads = iter(["old_head_111", "new_head_222"])
+    monkeypatch.setattr(G, "_run", lambda *a, **k: type("R", (), {
+        "stdout": next(heads), "returncode": 0})())
+    data = G._settle_before_suite(g, None)
+    assert data.get("head_moved_during_settle") is not None
+    assert data["restart_from_preflight"] is True
+    assert getattr(g, "_restart_from_preflight", False) is True
+
+
+def test_settle_budget_is_bounded_and_derived(tmp_path, monkeypatch):
+    """Clause 3: the wait is bounded, derived from recent lock-hold samples,
+    never unbounded. The budget constants bracket every derived value."""
+    # Production constants are sane.
+    assert G.SETTLE_BEFORE_SUITE_MIN_S > 0
+    assert G.SETTLE_BEFORE_SUITE_MAX_S >= G.SETTLE_BEFORE_SUITE_MIN_S
+    # With a tiny patched window, the wait never exceeds the cap.
+    g = _settle_gate(tmp_path, monkeypatch, min_s=0.01, max_s=0.05)
+    monkeypatch.setattr(G.S, "round_gates_unlanded",
+                        lambda exclude="": ["SM_OTHER"])
+    monkeypatch.setattr(G.S, "landing_lock", lambda path=None: None)
+    data = G._settle_before_suite(g, None)
+    assert data["settle_wait_s"] <= 0.1
+
+
+def test_lock_timeout_remains_external_blocker_not_failed_rung(tmp_path, monkeypatch):
+    """Clause 3: a bounded-wait timeout is an external_blocker with
+    blocker_kind and retry_after_s, never the round's own failed rung."""
+    g = _queue_gate(tmp_path, monkeypatch)
+    holder = S.Lock(tmp_path / "gate-tests.lock", owner="gate-SM_OTHER").acquire()
+    ran = []
+    monkeypatch.setattr(G, "_holder_progressing", lambda *a: False)
+    monkeypatch.setattr(G, "_settle_before_suite",
+                        lambda *a, **k: {"settle_wait_s": 0.0, "settle_rounds": []})
+    try:
+        ok, detail, data = g._serialized("tests", lambda: ran.append(1))()
+    finally:
+        holder.release()
+    assert ok is False and not ran
+    assert data["external_blocker"] is True
+    assert data["blocker_kind"] == G.BLOCKER_TESTS_LOCK
+    assert "retry_after_s" in data
+    assert not data.get("restart_from_preflight", False)
+
+
+def test_restart_from_preflight_retains_lock_and_signals(tmp_path, monkeypatch):
+    """Clause 2: when HEAD moved during settle, the tests rung KEEPS the lock
+    (preserving the FIFO place) and returns a restart signal rather than
+    running the suite on a stale base."""
+    g = _queue_gate(tmp_path, monkeypatch)
+    g._restart_from_preflight = False
+    ran = []
+
+    def fake_settle(gate, lock):
+        gate._restart_from_preflight = True
+        return {"settle_wait_s": 5.0, "settle_rounds": ["SM_OTHER"],
+                "head_moved_during_settle": {"from": "a", "to": "b"},
+                "restart_from_preflight": True}
+
+    monkeypatch.setattr(G, "_settle_before_suite", fake_settle)
+    ok, detail, data = g._serialized("tests", lambda: ran.append(1))()
+    assert ok is False
+    assert not ran, "the suite must not run on a stale base"
+    assert data.get("restart_from_preflight") is True
+    assert "restart_from_preflight" in detail
+    # The lock is RETAINED, not released: the round keeps its FIFO place
+    # across the preflight restart. The second pass reuses gate._tests_lock.
+    assert g._tests_lock is not None, "lock must be retained across restart"
+    # A second Lock on the same path must block: our gate still holds it.
+    import fcntl
+    fd = os.open(tmp_path / "gate-tests.lock", os.O_RDWR)
+    try:
+        with pytest.raises(OSError):
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(fd)
+    g._tests_lock.release()
+    g._tests_lock = None
+
+
+def test_gate_run_restarts_from_preflight_with_lock_retained(tmp_path, monkeypatch):
+    """Clause 2, driven through Gate.run itself: when the tests rung signals
+    restart_from_preflight, Gate.run re-runs the ladder from preflight so every
+    earlier rung is judged on the rebased tree, and the second tests pass
+    reuses the retained lock instead of enqueueing behind its own hold."""
+    g = _queue_gate(tmp_path, monkeypatch)
+    # Gate.run needs these attributes (normally set by Gate.__init__).
+    g.skip_smoke = True
+    g.base = "old-head"
+    g.worktree = tmp_path
+    g.live = tmp_path
+    g.report = G.GateReport(round_id=g.round_id, base=g.base, head="old-head")
+    g._tests_lock = None
+    g._restart_from_preflight = False
+    calls = {"preflight": 0, "static": 0, "tests": 0}
+
+    def fake_preflight():
+        calls["preflight"] += 1
+        return True, "ok", {"base": "new-head" if calls["preflight"] > 1 else "old-head"}
+
+    def fake_static():
+        calls["static"] += 1
+        return True, "ok", {}
+
+    # The restart signal comes from _settle_before_suite (called inside
+    # _tests_under_queue AFTER acquiring the lock, BEFORE fn() runs).
+    settle_calls = {"n": 0}
+
+    def fake_settle(gate, lock):
+        settle_calls["n"] += 1
+        if settle_calls["n"] == 1:
+            gate._restart_from_preflight = True
+            return {"settle_wait_s": 0.01, "settle_rounds": ["SM_OTHER"],
+                    "head_moved_during_settle": {"from": "a", "to": "b"},
+                    "restart_from_preflight": True}
+        return {"settle_wait_s": 0.01, "settle_rounds": []}
+
+    monkeypatch.setattr(G, "_settle_before_suite", fake_settle)
+
+    def fake_tests():
+        calls["tests"] += 1
+        # On the first pass fn() never runs (restart signal fires first).
+        # On the second pass the lock is reused and the suite runs.
+        assert g._tests_lock is not None, "lock must be retained from first pass"
+        return True, "ok", {"lock_reused_after_restart": True}
+
+    # Disable rung reuse so the mocked rungs actually execute (the real cache
+    # would answer REUSED for rungs with no committed delta in the test tree).
+    monkeypatch.setattr(G, "_gate_cfg",
+                        lambda key, default=None: False if key == "reuse_rungs" else default)
+    monkeypatch.setattr(g, "rung_preflight", fake_preflight)
+    monkeypatch.setattr(g, "rung_static", fake_static)
+    monkeypatch.setattr(g, "rung_tests", fake_tests)
+    # Stub out all other rungs to no-ops.
+    for name in ("vet", "code_rules", "recovery", "pyright", "prose_consumers",
+                 "frontend", "prompt_surface", "review", "venv",
+                 "judgment_replay", "canary_boot", "canary_smoke", "drill"):
+        monkeypatch.setattr(g, f"rung_{name}", lambda: (True, "skip", {"skipped": True}))
+    monkeypatch.setattr(g, "start_live_strays", lambda: None)
+    monkeypatch.setattr(g, "end_live_strays", lambda: None)
+    monkeypatch.setattr(g, "_start_review_prefetch", lambda: None)
+    monkeypatch.setattr(g, "_discard_review_prefetch", lambda *a, **k: None)
+    monkeypatch.setattr(g, "_review_hold_answer", lambda: None)
+    monkeypatch.setattr(G, "pre_replay_block", lambda *a, **k: {})
+    monkeypatch.setattr(G, "pre_replay_report_line", lambda *a, **k: "")
+    monkeypatch.setattr(G, "engine_reachable", lambda *a, **k: (False, "test"))
+
+    report = g.run()
+    assert calls["preflight"] == 2, "preflight must run twice (initial + restart)"
+    assert calls["static"] == 2, "static must be re-judged on the rebased tree"
+    assert calls["tests"] == 1, "fn() runs once: first pass restarts before fn()"
+    tests_rungs = [r for r in report.rungs if r.name == "tests"]
+    assert len(tests_rungs) == 2
+    first, second = tests_rungs
+    assert first.ok is False
+    assert first.data.get("restart_from_preflight") is True
+    assert second.ok is True
+    assert second.data.get("lock_reused_after_restart") is True
+    assert report.ok is True
+

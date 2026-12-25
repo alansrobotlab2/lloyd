@@ -4891,7 +4891,7 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     graded spans are re-typed to satisfy that — the five the item names
     (`app/paths.py:121`, `eval/run_eval.py:2947` — the number the doc carried until
     #4399's `skills_search` arm moved that write to 3097, which is what the doc cites
-    and what the seed below replaces — `scripts/automod/gate.py:3457`,
+    and what the seed below replaces — `scripts/automod/gate.py:3486`,
     and the stale pair) plus `eval/run_tool_choice_eval.py:498`, which the item's
     count missed because it appears twice and named nothing either time.
     `EVAL_BASELINES_DIR`, `main` and `rung_prompt_surface` now stand beside their
@@ -4970,7 +4970,7 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
     # so the seed moves with the doc's number, onto the assignment that picks the label.
     seeded = seeded.replace(
         # the `label = f"item{…}" …` assignment inside `Gate.rung_prompt_surface`
-        "scripts/automod/gate.py:4042",
+        "scripts/automod/gate.py:4071",
         "scripts/automod/gate.py:1590",  # the seed's bogus target: a `Gate` probe docstring
     )
     assert seeded != text, "the seed found nothing to replace — the doc was re-typed"
@@ -5018,7 +5018,10 @@ def test_the_named_symbol_rail_holds_measurement_md_to_a_named_symbol():
 #: moving `Gate.rung_code_rules` 3389->3455: 3397 fell back under `rung_preflight`, and
 #: the control is re-measured into the rung, not re-typed elsewhere. 3485 since the
 #: 2026-12-24 integration moved `rung_code_rules` 3459->3481: the same docstring line.
-_PRE_3770_PROMPT_SURFACE_ANCHOR = 3485
+#: Re-measured 2026-12-25 (#5420): the settle-before-suite change moved
+#: `rung_vet` to 3469 and `rung_code_rules` to 3510; 3485 now lands in `rung_vet`.
+#: Pick 3520, a line inside `rung_code_rules`' docstring.
+_PRE_3770_PROMPT_SURFACE_ANCHOR = 3520
 
 
 def test_a_round_that_shifts_prompt_surface_shifts_the_anchors_too():
@@ -5617,14 +5620,14 @@ def test_the_ceiling_s_own_comment_gives_advice_and_names_what_forces_a_shrink()
         "be the one node #4424 clause 2 asks for")
 
 
-#: The anchor #4061 re-typed out of the unreadable `gate.py:2593` spelling, and the
+#: The anchor #4061 re-typed out of the unreadable `gate.py:2597` spelling, and the
 #: definition the rewritten sentence names beside it. 2584 until #4074 put the
 #: `pre_replay` field and its loader into `gate.py` above `run` and moved it down 34;
 #: 2685 until #4649's touched-file attribution sat its own insertions above `run`; 2731
 #: until #4678's predating wiring landed the `predating as PR` import, the published caps,
 #: `_predating_baseline`, `_predating_ledger_tail` and `_predating_floor` above `run` and
 #: moved it down 180 — the number `architecture/automod.md` and the B11 row cite now.
-GATE_LADDER_SPAN = "scripts/automod/gate.py:3080"  # the `GateReport` ladder: def run(self)
+GATE_LADDER_SPAN = "scripts/automod/gate.py:3084"  # the `GateReport` ladder: def run(self)
 GATE_LADDER_SYMBOL = "run"
 
 
@@ -5632,13 +5635,13 @@ def test_the_re_typed_ladder_anchor_is_graded_by_the_symbol_it_names():
     """#4061: the re-pointed ladder number has to be READ, and read by its symbol.
 
     The 2026-11-11 `doc:automod` pass wrote the rung ladder's line as
-    ``(`gate.py:2593`)``, and `cited_citations` drops any path with no directory to
+    ``(`gate.py:2597`)``, and `cited_citations` drops any path with no directory to
     resolve — so that number read as checked and never was, which is the spelling
     `test_the_corpus_writes_no_line_citation_a_rail_cannot_read` refuses. Typing the
     directory in front of the basename is necessary and not enough: `_symbol_before`
     admits a named symbol only across `_SYMBOL_GAP`'s punctuation, so the wording the
     prose wanted one word away from it — "the `Gate.run` ladder
-    (`scripts/automod/gate.py:2593`)" — leaves the anchor unnamed, the containment
+    (`scripts/automod/gate.py:2597`)" — leaves the anchor unnamed, the containment
     fallback decides it, and `unnamed_anchor_rows` gains a 192nd row against
     `NAMED_SYMBOL_UNNAMED_CEILING` (191): a fresh red node in the very file the fix
     was for. Both wordings were measured this round, and they come back
@@ -5697,19 +5700,19 @@ THREAT_AUTOMOD_ANCHORS = (
     # 5225 and left THIS line on 5202, which is what the next round's suite caught.
     ("scripts/automod/spec.py:770", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5726", "rung_review"),    # the second reader: `rung_review`
+    ("scripts/automod/gate.py:5755", "rung_review"),    # the second reader: `rung_review`
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.
-STALE_THREAT_ANCHORS = ("scripts/automod/gate.py:3575", "scripts/automod/gate.py:2657")
+STALE_THREAT_ANCHORS = ("scripts/automod/gate.py:3604", "scripts/automod/gate.py:2661")
 
 
 def test_the_two_automod_threat_rows_are_anchored_on_the_definitions_that_decide_them():
     """#4045: T-24 and T-25 must cite what actually decides the capability.
 
     Both rows carried a `scripts/automod/gate.py` number that had drifted far from the
-    mechanism in the row: T-24's `:3575` is a line inside `_test_workers`, which sizes
-    pytest-xdist workers, and T-25's `:2657` is `self._canary_lock.release()` in
+    mechanism in the row: T-24's `:3604` is a line inside `_test_workers`, which sizes
+    pytest-xdist workers, and T-25's `:2661` is `self._canary_lock.release()` in
     `Gate.run`'s teardown. They graded green the whole time because a table cell names
     a path and never a symbol, so `fallback_decision` decided both by containment — and
     containment inside a 3,131-line `class Gate` is a verdict no line of it can fail. The boundary row B11 repeated T-24's number beside `spec.py::check_scope`.
@@ -5736,7 +5739,7 @@ def test_the_two_automod_threat_rows_are_anchored_on_the_definitions_that_decide
             f"threat-model.md no longer cites `{span}`; the automod rows have to keep "
             "an anchor on the definition that decides the capability they name")
         # Per OCCURRENCE, not per span: `named_symbol` and `fallback_decision` union
-        # `_symbol_before` across every citation of a span, and `gate.py:4282` is cited
+        # `_symbol_before` across every citation of a span, and `gate.py:4311` is cited
         # by both automod rows — so a span-level read lets T-25 drop its symbol while
         # T-24 still names it and the row that drifted once drifts again green. Each
         # cell carries its own name, so each cell is asked for it.

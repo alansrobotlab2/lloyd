@@ -2567,6 +2567,10 @@ class Gate:
         self.pyright = self.live / ".venvs" / "lloyd" / "bin" / "pyright"
         self.home_isolation = "not requested"
         self._tests_lock: S.Lock | None = None
+        # Set by _settle_before_suite when live HEAD moved while we waited for a
+        # competing round to merge after taking gate-tests.lock. Gate.run honors it
+        # by re-running the ladder from preflight while preserving the FIFO ticket.
+        self._restart_from_preflight = False
         self.report = GateReport(round_id=round_id, base=base,
                                  head=W.head(self.worktree) or "")
 
@@ -3153,7 +3157,11 @@ class Gate:
         self._canary_lock: S.Lock | None = None
         self._review_prefetch = None
         try:
-            for name, fn in ladder:
+            restarted = False
+            idx = 0
+            while idx < len(ladder):
+                name, fn = ladder[idx]
+                idx += 1
                 if name == "tests":
                     # An operator hold refuses every grade, so a round that owes one
                     # does not spend a tests run first (finding 4, 2026-12-24).
@@ -3166,6 +3174,27 @@ class Gate:
                     # the review rung (`_take_review_prefetch`).
                     self._start_review_prefetch()
                 if not self._rung(name, fn):
+                    # #5420: if the tests rung signalled a restart from preflight
+                    # (live HEAD moved while we waited for a competing round to
+                    # merge after taking gate-tests.lock), re-run the whole ladder
+                    # from preflight. Preflight rebases onto the new live HEAD, so
+                    # static, pyright, frontend and every rung before tests are
+                    # judged on the rebased tree. The round keeps its FIFO queue
+                    # ticket throughout — we never left the queue.
+                    if (name == "tests" and not restarted
+                            and getattr(self, "_restart_from_preflight", False)):
+                        restarted = True
+                        self._restart_from_preflight = False
+                        print(f"[restart] {self.round_id}: live HEAD moved during "
+                              f"settle wait; re-running ladder from preflight")
+                        # Discard cached rungs so every rung re-runs on the new base.
+                        try:
+                            self._reuse_path().unlink()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        # Restart from the beginning; preflight will rebase.
+                        idx = 0
+                        continue
                     self.report.ok = False
                     return self.report
             self.report.ok = True
@@ -7789,6 +7818,103 @@ def _suite_timeout(gate=None) -> float:
     return float(min(SUITE_TIMEOUT_CAP_S, max(SUITE_TIMEOUT_FLOOR_S, derived)))
 
 
+# After this gate takes `gate-tests.lock`, the previous holder released it on a
+# green suite but still owes a merge (20-80 s of merge + land ahead of them). The
+# next gate's suite would start on the OLD base and land chases via
+# `promote._regate_after_move`. Measured on 2026-12-24: 6 of 19 chases in 7 days
+# (209 min) went through exactly this window. The settle wait gives the previous
+# round a bounded window to merge; if live HEAD moved while we waited, the gate
+# re-runs from preflight so static/pyright/frontend are judged on the rebased
+# tree. The budget is derived from recent lock-hold samples, never unbounded.
+SETTLE_BEFORE_SUITE_MIN_S = 20.0
+SETTLE_BEFORE_SUITE_MAX_S = 120.0
+SETTLE_BEFORE_SUITE_POLL_S = 2.0
+
+
+def _competing_rounds(gate) -> list[str]:
+    """Round ids that could still merge onto live main after this gate's lock.
+
+    A round whose `gate.json` is `ok` and names the head its worktree still holds
+    has passed its gate but not landed. A live `land-*` lock holder is mid-landing.
+    Both are the rounds whose merge could move live HEAD under this gate's suite.
+    """
+    out = []
+    try:
+        others = S.round_gates_unlanded(exclude=gate.round_id)
+    except Exception:  # noqa: BLE001 — an unreadable round is not a gate
+        others = []
+    if others:
+        out.extend(others)
+    try:
+        land = S.landing_lock()
+    except Exception:  # noqa: BLE001
+        land = None
+    if land and str(land.get("owner") or "").startswith("land-"):
+        owner = str(land.get("owner"))
+        rid = owner[5:] if owner.startswith("land-") else owner
+        if rid and rid not in out:
+            out.append(rid)
+    return out
+
+
+def _settle_before_suite(gate, lock) -> dict:
+    """Wait briefly for a previous round to finish merging after we took the lock.
+
+    Called AFTER `lock.acquire_wait` succeeded and BEFORE `fn()` (the suite) runs.
+    If another round has a just-passed gate or a live land marker, wait a bounded,
+    sample-derived time for live HEAD to stop moving. If HEAD moved during the
+    wait, set `gate._restart_from_preflight` so `Gate.run` re-runs the ladder from
+    preflight (rebasing first) while this gate keeps its FIFO queue ticket.
+
+    Returns a data dict to ride on the tests rung: `settle_wait_s`, `settle_rounds`,
+    `head_moved_during_settle`, `restart_from_preflight`.
+    """
+    data: dict = {"settle_wait_s": 0.0, "settle_rounds": []}
+    try:
+        others = _competing_rounds(gate)
+    except Exception:  # noqa: BLE001 — a probe is never the verdict
+        others = []
+    data["settle_rounds"] = others
+    if not others:
+        return data
+
+    # Budget derived from recent lock-hold samples: the merge window is a fraction
+    # of a suite hold, so a fraction of the p50 hold with a floor and cap.
+    holds = _recent_tests_holds()
+    h50 = _quantile(holds, 0.5) if len(holds) >= TESTS_HOLD_MIN_SAMPLES else None
+    base = h50 if h50 else SETTLE_BEFORE_SUITE_MIN_S * 6.0
+    budget = min(SETTLE_BEFORE_SUITE_MAX_S, max(SETTLE_BEFORE_SUITE_MIN_S,
+                                                0.10 * float(base)))
+    try:
+        budget = float(_gate_cfg("settle_before_suite_s", budget) or budget)
+    except (TypeError, ValueError):
+        pass
+    budget = min(SETTLE_BEFORE_SUITE_MAX_S, max(SETTLE_BEFORE_SUITE_MIN_S, budget))
+
+    live_head_before = _run(["git", "-C", str(gate.live), "rev-parse", "HEAD"]
+                            ).stdout.strip()
+    started = time.time()
+    deadline = started + budget
+    while time.time() < deadline:
+        time.sleep(SETTLE_BEFORE_SUITE_POLL_S)
+        try:
+            still = _competing_rounds(gate)
+        except Exception:  # noqa: BLE001
+            still = others
+        if not still:
+            break
+    waited = time.time() - started
+    data["settle_wait_s"] = round(waited, 1)
+    live_head_after = _run(["git", "-C", str(gate.live), "rev-parse", "HEAD"]
+                           ).stdout.strip()
+    if live_head_after and live_head_before and live_head_after != live_head_before:
+        data["head_moved_during_settle"] = {"from": live_head_before,
+                                            "to": live_head_after}
+        gate._restart_from_preflight = True
+        data["restart_from_preflight"] = True
+    return data
+
+
 def _reask_budget() -> float:
     try:
         return float(_gate_cfg("reask_budget_s", REASK_BUDGET_S) or REASK_BUDGET_S)
@@ -7837,7 +7963,22 @@ def _suite_infra_verdict(exc: BaseException, why: str) -> tuple[bool, str, dict]
 
 
 def _tests_under_queue(gate, fn) -> tuple[bool, str, dict]:
-    """The `tests` rung under `gate-tests.lock`: queue, fast tier, wait, run, release."""
+    """The `tests` rung under `gate-tests.lock`: queue, fast tier, wait, run, release.
+
+    #5420: after a restart_from_preflight signal the lock is still held by this
+    gate (Gate.run did not release it). Reuse `gate._tests_lock` rather than
+    enqueueing again behind our own held lock, which would deadlock the queue.
+    """
+    held = getattr(gate, "_tests_lock", None)
+    if held is not None:
+        # Already hold the lock from the first pass; skip queue acquisition.
+        try:
+            ok, detail, data = fn()
+        except subprocess.TimeoutExpired as exc:
+            ok, detail, data = _suite_infra_verdict(exc, "a pytest run timed out")
+        finally:
+            _release_tests_lock(gate)
+        return ok, detail, {**(data or {}), "lock_reused_after_restart": True}
     lock = S.Lock(S.GATE_TESTS_LOCK_PATH, owner=f"gate-{gate.round_id}")
     ticket = None
     try:
@@ -7871,6 +8012,28 @@ def _tests_under_queue(gate, fn) -> tuple[bool, str, dict]:
         ticket = None
         gate._tests_lock = lock
         waited = time.time() - started
+        # After taking the lock, give a previous round a bounded window to finish
+        # merging before we start our suite on what may be a stale base (#5420).
+        try:
+            settle = _settle_before_suite(gate, lock)
+        except Exception as exc:  # noqa: BLE001 — a probe is never the verdict
+            settle = {"settle_wait_s": 0.0,
+                      "settle_error": f"{type(exc).__name__}: {exc}"[:200]}
+        # If live HEAD moved during the settle wait, the suite we are about to run
+        # would be judged on a stale base. KEEP the lock (and therefore the FIFO
+        # place) and signal a restart from preflight; Gate.run re-runs the ladder
+        # (preflight rebases first). The second pass reuses gate._tests_lock instead
+        # of enqueueing behind our own held lock.
+        if getattr(gate, "_restart_from_preflight", False):
+            detail = ("restart_from_preflight: live HEAD moved while waiting for a "
+                      "competing round to merge after taking gate-tests.lock; "
+                      "re-running the ladder from preflight so every earlier rung "
+                      "is judged on the rebased tree")
+            data = {"external_blocker": False, "restart_from_preflight": True,
+                    "lock_wait_s": round(waited, 1), **settle}
+            if tier:
+                data["fast_tier"] = tier
+            return False, detail, data
         try:
             ok, detail, data = fn()
         except subprocess.TimeoutExpired as exc:
@@ -7881,7 +8044,7 @@ def _tests_under_queue(gate, fn) -> tuple[bool, str, dict]:
                 lock.release()
             except Exception:  # noqa: BLE001
                 pass
-        out = {**(data or {}), "lock_wait_s": round(waited, 1)}
+        out = {**(data or {}), "lock_wait_s": round(waited, 1), **settle}
         if tier:
             out["fast_tier"] = tier
         return ok, detail, out

@@ -315,12 +315,12 @@ them: an inconclusive probe fails the round, and it fails closed — *"{n} of {m
 failure(s) could not be attributed to either side because {why} — failing
 closed"*, where `{why}` names the non-answer (`the base probe timed out`, or
 `the base probe reached no verdict`)
-(`_tests_failed` at `scripts/automod/gate.py:5660`, the fail-closed return `rung_tests` passes through) — filing
+(`_tests_failed` at `scripts/automod/gate.py:5689`, the fail-closed return `rung_tests` passes through) — filing
 nothing. The ids no leg spoke for ride in `unattributed_failures`, and are absent
 from `new_failures`: since #5254 a rung that cannot say whose a failure is no
 longer prints that it is the round's. Only a conclusive pass with an inherited red files the debt:
 `_file_red_tree` runs on `pre_existing and conclusive and file_red_tree` (`_tests_failed` at
-`scripts/automod/gate.py:5597`; the fast tier passes `file_red_tree=False`), less any first-seen node a second base sample (`_confirm_for_filing`) did not reproduce, which rides in `red_tree_unconfirmed` instead; the verdict names every inherited node under `pre_existing_failures`
+`scripts/automod/gate.py:5626`; the fast tier passes `file_red_tree=False`), less any first-seen node a second base sample (`_confirm_for_filing`) did not reproduce, which rides in `red_tree_unconfirmed` instead; the verdict names every inherited node under `pre_existing_failures`
 with the tracker's id in `red_tree_item`. There is no `external_blocker` /
 `external_failures` pair in the gate — that was the pre-#2876 shape, and a round
 whose report contains neither key did not hit an inherited red.
