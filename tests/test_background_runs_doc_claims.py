@@ -905,9 +905,9 @@ def _number_after(pattern: str, where: str, what: str) -> int:
 def test_six_states_both_mints_share_the_builder_and_read_their_inner_voice():
     """Clause 1. §6 said the two out-of-tree mints "hand-write the file, and the first
     of them bakes `inner_voice: False` into it". Since `545c9fdc` both call
-    `app/session_shape.py::session_record` (`scripts/automod/review.py:1899`,
+    `app/session_shape.py::session_record` (`scripts/automod/review.py:1903`,
     `scripts/automod/canary_smoke.py:35`), and the grader's value comes from
-    `shipped_inner_voice(AUTOMOD_REVIEW)` (`scripts/automod/review.py:1921`).
+    `shipped_inner_voice(AUTOMOD_REVIEW)` (`scripts/automod/review.py:1925`).
 
     What must NOT be "corrected" is in the second half of this node: the mints still
     sit outside `create_session` and still hold their own `write_text`, and the thing

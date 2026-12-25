@@ -19920,7 +19920,7 @@ _NUMERIC_TEST_CITE = re.compile(r"test_[a-z_0-9]*\.py:[0-9]")
 #: `architecture/ambient-context-injection.md` are the same reading). A `test_…`
 #: shape does not end the ambiguity, it only moves it: this tree writes `test_`-shaped
 #: strings that are not nodes at all — `test_node_id` and `test_honesty` are
-#: review-payload keys (`scripts/automod/review.py:511`, `:524`) and
+#: review-payload keys (`scripts/automod/review.py:515`, `:528`) and
 #: `test_selection_shadow` is a ledger event name
 #: (`scripts/automod/affected_tests.py:57` `EVENT = "test_selection_shadow"`) — and no
 #: `def` of any of them exists in tracked Python. Module-versus-node and
@@ -20037,7 +20037,7 @@ def test_every_test_node_an_architecture_doc_names_is_a_def_in_the_file_beside_i
     pairs, every one of them a cite #4737 re-pointed. What bounds that scope is that a
     doc's `test_…` name is prose, not a lookup: `architecture/**` writes `test_`-shaped
     strings that are not nodes at all — `test_honesty` and `test_node_id` are
-    review-payload keys (`scripts/automod/review.py:524`, `:511`), `test_selection_shadow`
+    review-payload keys (`scripts/automod/review.py:528`, `:515`), `test_selection_shadow`
     a ledger event name (`scripts/automod/affected_tests.py:57`) — and no `def` of any of
     them exists in tracked Python, so a rule that widened to every backticked name beside
     a test path would grade a payload key as a definition. `RETRY_SECONDS` is the same

@@ -131,6 +131,10 @@ RUN_TESTS_CALL_TIMEOUT_S = 300
 # the autocode reaper reads beside `external_blocker` and `retry_after_s`).
 BLOCKER_GRADER_TIMEOUT = "grader_timeout"
 BLOCKER_OPERATOR_HOLD = "operator_hold"
+# One head graded twice with disagreeing verdicts (one pass, one refuse): the
+# refusal whose paired grade passed is a grader defect, not a diff judgment, so
+# it is returned as an external blocker that spends no review attempt (#5424).
+BLOCKER_GRADER_DISAGREEMENT = "grader_disagreement"
 # A grader timeout that no late read recovered is a turn that graded nothing,
 # like a void, and it charged nothing anywhere until 2026-12-24 (`gate.py`
 # counted only `unreliable` rows per head), so SM_20261220_104345 was told
@@ -5605,12 +5609,14 @@ def await_late_verdict(report: dict, *, sessions_dir: Path | str | None = None,
 #: `external_reason` per `blocker_kind`, the sentence `gate.rung_review` records
 #: on an ungraded review. "grader unreachable" stays the word for the rest.
 REVIEW_EXTERNAL_REASONS = {BLOCKER_OPERATOR_HOLD: "operator hold",
-                           BLOCKER_GRADER_TIMEOUT: "grader timed out"}
+                           BLOCKER_GRADER_TIMEOUT: "grader timed out",
+                           BLOCKER_GRADER_DISAGREEMENT: "grader disagreed with itself on this head"}
 #: `retry_after_s` per `blocker_kind`. A hold is a person's, and the one that
 #: started all this lasted 27 h 21 m: 4 rounds re-gated 3-6 times each within
 #: minutes and were abandoned with green tests, so the hint is half an hour
 #: rather than the two minutes an engine blip needs.
-REVIEW_RETRY_AFTER_S = {BLOCKER_OPERATOR_HOLD: 1800, BLOCKER_GRADER_TIMEOUT: 120}
+REVIEW_RETRY_AFTER_S = {BLOCKER_OPERATOR_HOLD: 1800, BLOCKER_GRADER_TIMEOUT: 120,
+                        BLOCKER_GRADER_DISAGREEMENT: 120}
 REVIEW_RETRY_AFTER_DEFAULT_S = 120
 
 
@@ -5627,6 +5633,26 @@ def review_blocker_kind(res: dict) -> str:
 
 def review_retry_after_s(kind: str) -> int:
     return int(REVIEW_RETRY_AFTER_S.get(kind, REVIEW_RETRY_AFTER_DEFAULT_S))
+
+
+def disagreement_blocker_on_head(prior: list[dict], head: str) -> dict | None:
+    """A prior `grader_disagreement` external-blocker row on THIS head, or None.
+
+    #5424: when one head has two grades that disagree (one pass, one refuse),
+    the refusal whose paired grade passed is returned as an external blocker
+    that spends no review attempt. The blocker is bounded per head: repeated
+    disagreements on the same head do not each fire a new blocker — the first
+    one is recorded on the ledger and the next gate of the same unchanged head
+    is answered from it.
+    """
+    if not head:
+        return None
+    for e in reversed(prior):
+        if (e.get("event") == "review"
+                and e.get("blocker_kind") == BLOCKER_GRADER_DISAGREEMENT
+                and str(e.get("head") or "") == head):
+            return e
+    return None
 
 
 def cited_pre_existing(structured, pre_existing, *, worktree=None, changed=()) -> list[str]:

@@ -5995,6 +5995,57 @@ class Gate:
             confirm_fields["review_confirm_seconds"] = round(
                 float(confirm.get("seconds") or 0.0), 1)
         overturned = confirm["outcome"] == RV.OVERTURNED and not shadow
+        # #5424: when one head has two grades that disagree (one pass, one
+        # refuse), the refusal whose paired grade passed is a grader defect,
+        # not a judgment of the diff. Return it as an external blocker that
+        # spends no review attempt, bounded per head — repeated disagreements
+        # on the same unchanged head are answered from the ledger row the
+        # first one wrote. The cause class `grader_defect` and the corpus case
+        # `cite-SM_20260912_045638-c5-missing_node_file` are declared here so
+        # the landing's `promoted` row can name them (#4281). This check runs
+        # BEFORE the normal event is recorded so the row the ledger holds is
+        # the blocker, not a charged refusal.
+        sa = base_event.get("self_agreement") or {}
+        if not sa.get("decision_agrees", True) and not overturned:
+            prior_rows = [e for e in S.read_events(limit=RV.REVIEW_LEDGER_SCAN)
+                          if e.get("round_id") == self.round_id]
+            if RV.disagreement_blocker_on_head(prior_rows, head) is None:
+                S.append_event({**base_event, "ok": False, "blocking": False,
+                                "external_blocker": True,
+                                "blocker_kind": RV.BLOCKER_GRADER_DISAGREEMENT,
+                                "cause_class": "grader_defect",
+                                "cause_rows": ["cite-SM_20260912_045638-c5-missing_node_file"],
+                                "self_agreement": sa,
+                                "error": "grader disagreed with itself on this head"})
+                return False, (f"review: the grader disagreed with itself on this head "
+                               f"{head[:8]} — one grade passed, one refused — so this is a "
+                               f"grader defect, not a judgment of the diff. No review attempt "
+                               f"is spent; gate again or abort and report (cause class "
+                               f"grader_defect, case cite-SM_20260912_045638-c5-missing_node_file)"), {
+                               "external_blocker": True, "external_failures": [],
+                                "external_reason": RV.REVIEW_EXTERNAL_REASONS[
+                                    RV.BLOCKER_GRADER_DISAGREEMENT],
+                                "blocker_kind": RV.BLOCKER_GRADER_DISAGREEMENT,
+                                "cause_class": "grader_defect",
+                                "cause_rows": ["cite-SM_20260912_045638-c5-missing_node_file"],
+                                "self_agreement": sa,
+                                "retry_after_s": RV.review_retry_after_s(
+                                    RV.BLOCKER_GRADER_DISAGREEMENT),
+                                "review_session": res.get("session_id"), **validated}
+            # A prior disagreement blocker on this unchanged head answers the
+            # next gate from the ledger: no new blocker fires and no attempt
+            # is spent, but the round is not told to re-grade the same head.
+            return False, (f"review: the grader already disagreed with itself on this exact "
+                           f"commit {head[:8]} — one grade passed, one refused — and nothing "
+                           f"has been committed since. No review attempt is spent; the paired "
+                           f"grades are on the ledger"), {
+                           "external_blocker": True, "external_failures": [],
+                            "external_reason": RV.REVIEW_EXTERNAL_REASONS[
+                                RV.BLOCKER_GRADER_DISAGREEMENT],
+                            "blocker_kind": RV.BLOCKER_GRADER_DISAGREEMENT,
+                            "self_agreement": sa,
+                            "review_same_head": True,
+                            "review_session": res.get("session_id"), **validated}
         # An overturned block is recorded as the pass it became, because
         # `blocking` is the field `_review_prepare`'s walk counts to charge an
         # attempt: this row says `blocking: false`, so the round's spent count
