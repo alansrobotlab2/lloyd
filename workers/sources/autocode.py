@@ -183,7 +183,8 @@ blocker or calling `automod_abort`.
 {reoffer}**The triage evidence above was measured today, on this tree.** File
 sizes, git shas and grep results in it are current: read them, do not re-derive
 them. Re-measure only the acceptance check: confirm it fails before you start
-and passes when you finish. Absence greps: `git grep`, not `grep -r`.
+and passes when you finish. Absence greps: `git grep`, not `grep -r`. To inspect
+a revision without leaving a scratch checkout, use `python -m scripts.automod.hygiene checkout <rev> -- <cmd>` or `git show <rev>:<path>`.
 
 **Pacing.** You have {max_turns} iterations and a {turn_minutes}-minute wall
 clock. A full gate takes about {gate_minutes} minutes now (measured), so:

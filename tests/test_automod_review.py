@@ -670,6 +670,21 @@ def test_a_clause_downgraded_for_its_own_evidence_is_not_excused_by_the_red_set(
     assert not clause["note"].startswith("pre-existing:"), clause["note"]
 
 
+def test_the_grader_prompt_names_revision_inspection_helpers(tmp_path):
+    """The grader must inspect revisions without leaving scratch checkouts."""
+    contract = {"id": 1, "title": "t", "body": "b", "clauses": ["the flag defaults to off"]}
+    prompt = RV.build_prompt(
+        contract=contract,
+        diff="",
+        diff_truncated=False,
+        changed_tests=[],
+        test_counts={"passed": 5},
+        worktree=tmp_path,
+        run_tests=tmp_path / "rt",
+    )
+    assert "hygiene checkout" in prompt or "git show" in prompt
+
+
 def test_the_grader_is_told_which_failures_predate_the_round(tmp_path):
     contract = {"id": 1, "title": "t", "body": "b", "clauses": ["the flag defaults to off"]}
     kw = dict(contract=contract, diff="", diff_truncated=False, changed_tests=[],

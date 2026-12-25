@@ -1515,7 +1515,9 @@ You are reviewing a change another session made to this codebase, against the \
 backlog item it claims to implement. You have NOT seen that session's report, \
 and you must not look for it: your value is that you read the diff cold. Work \
 in the worktree at `{worktree}` — pass that absolute path to Read/Grep/Glob, \
-because the default root is the live tree, not this change.
+because the default root is the live tree, not this change. To inspect a revision \
+without leaving a scratch checkout, use `python -m scripts.automod.hygiene checkout <rev> -- <cmd>` \
+or `git show <rev>:<path>`.
 
 <item id="{contract['id']}">
 # {contract['title']}

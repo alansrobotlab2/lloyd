@@ -19,6 +19,7 @@ import pytest
 from pathlib import Path
 
 from scripts.automod import backlog as B
+from scripts.automod import review as R
 from workers.sources import autocode as I
 from workers.sources import autotriage as M
 
@@ -106,6 +107,22 @@ def test_the_prompt_points_at_the_skill():
     text = _prompt()
     assert "automod-change-own-code" in text
     assert "this message is the contract, not the procedure" in " ".join(text.split())
+
+
+def test_both_prompt_templates_name_revision_inspection_helpers(tmp_path):
+    """Autocode and the review grader must not leave a scratch checkout behind."""
+    assert "hygiene checkout" in I.PROMPT and "git show" in I.PROMPT
+    contract = {"id": 1, "title": "t", "body": "b", "clauses": ["clause one holds"]}
+    prompt = R.build_prompt(
+        contract=contract,
+        diff="",
+        diff_truncated=False,
+        changed_tests=[],
+        test_counts={"passed": 5},
+        worktree=tmp_path,
+        run_tests=tmp_path / "rt",
+    )
+    assert "hygiene checkout" in prompt or "git show" in prompt
 
 
 @pytest.mark.live_vault
