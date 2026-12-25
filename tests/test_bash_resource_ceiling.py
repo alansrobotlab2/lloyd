@@ -1659,6 +1659,29 @@ def _run_argv(argv, timeout: int = 60):
                           env=RC.launcher_env(None))
 
 
+_PLANT_POLL_S = 30.0
+
+
+def _marker_alive(procs: "list[int]", want: str = "600", wait_s: float = _PLANT_POLL_S,
+                  read=None) -> "tuple[bool, list[str]]":
+    """Whether one of these pids is still the planted process, polled for a bounded window.
+
+    A live child can have an empty `/proc/<pid>/cmdline` between fork and exec. A single
+    read cannot distinguish that state from a reaped child, so poll rather than sampling once.
+    `read` is injectable so the blank-then-named sequence can be tested deterministically; a
+    pid that is really gone exhausts the window and still reads dead.
+    """
+    if not procs:
+        return False, []
+    read = read or _child_cmdline
+    readings = [read(x) for x in procs]
+    deadline = time.monotonic() + wait_s
+    while not any(want in r for r in readings) and time.monotonic() < deadline:
+        time.sleep(0.05)
+        readings = [read(x) for x in procs]
+    return any(want in r for r in readings), readings
+
+
 def _planted_pids(run, proc, want: str = "600") -> list[int]:
     """The pids the plant left in the call's own cgroup, polled to a stable set.
 
@@ -1668,27 +1691,67 @@ def _planted_pids(run, proc, want: str = "600") -> list[int]:
     assertion pinned to it races with that exit. The cgroup is what the clause is about and what
     cannot lie: it holds exactly the processes the scope is keeping alive.
 
-    The poll waits up to 30 s and leaves the moment the child is there (one or two reads on
-    an idle box). Between the fork and the exec the child's `/proc/<pid>/cmdline` reads empty,
-    and under the gate's 8-way run beside the engines that window outlasted the 3 s this
-    poll used to allow (reproduced at load 49: the scope held one pid with an empty cmdline
-    for the whole 3 s), so this helper's callers were red in up to 17 of 112 parallel gate
-    runs (2026-12-17..24) on a child that had not finished exec'ing yet.
+    The cgroup and cmdline observations share one bounded poll. In particular, do not make a
+    fresh single cmdline read after the poll: a live child can read blank during exec, and that
+    final read can turn an observed child into a false absence.
     """
     out = (proc.stdout or "").strip()
     assert "planted" in out, f"the plant did not report itself: {out!r} / {proc.stderr[:200]!r}"
     procs: list[int] = []
-    deadline = time.monotonic() + 30.0
+    readings: list[str] = []
+    deadline = time.monotonic() + _PLANT_POLL_S
     while time.monotonic() < deadline:
         procs = RC.cgroup_procs(run.cgdir)
-        if procs and any(want in _child_cmdline(x) for x in procs):
-            break
+        readings = [_child_cmdline(x) for x in procs] if procs else []
+        if any(want in r for r in readings):
+            return procs
         time.sleep(0.05)
     assert procs, f"the plant left nothing in {run.cgdir} — the leak did not reproduce"
-    assert any(want in _child_cmdline(x) for x in procs), (
-        f"{run.cgdir} holds {procs} ({[_child_cmdline(x) for x in procs]}), none of them the "
-        "planted `sleep 600`")
+    assert any(want in r for r in readings), (
+        f"{run.cgdir} holds {procs} ({readings}), none of them the planted `sleep 600`")
     return procs
+
+
+def test_planted_pid_observation_waits_past_blank_cmdline_reads(monkeypatch):
+    """A delayed exec must not be reported absent by a final one-shot read."""
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    monkeypatch.setattr(RC, "cgroup_procs", lambda _cgdir: [4242])
+    reads = 0
+
+    def delayed_cmdline(_pid):
+        nonlocal reads
+        reads += 1
+        if reads <= 61:
+            return ""                 # 3.05 s of blank reads, beyond the former 3 s window
+        if reads == 62:
+            return "sleep 600"       # the child has now exec'd
+        return "" if reads == 63 else "sleep 600"
+
+    monkeypatch.setattr(sys.modules[__name__], "_child_cmdline", delayed_cmdline)
+    run = type("Run", (), {"cgdir": "/fake/scope"})()
+    proc = subprocess.CompletedProcess([], 0, stdout="planted 4242\n", stderr="")
+    assert _planted_pids(run, proc) == [4242]
+    assert reads == 62, f"the observation did not stop at the delayed exec: {reads} reads"
+    assert round(clock[0], 2) == 3.05, (
+        f"the poll returned before the delayed observation: {clock[0]} s")
+
+
+def test_marker_alive_waits_for_delayed_exec_but_not_for_a_gone_pid(monkeypatch):
+    """The post-finish liveness read is a bounded poll in both directions."""
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    delayed = iter(["", "", "sleep 600"])
+    alive, readings = _marker_alive([4242], wait_s=1.0, read=lambda _pid: next(delayed))
+    assert alive is True, readings
+    assert clock[0] == 0.10, clock[0]
+
+    clock[0] = 0.0
+    alive, readings = _marker_alive([4242], wait_s=0.20, read=lambda _pid: "gone")
+    assert alive is False, readings
+    assert clock[0] >= 0.20, f"a reaped pid did not spend the observation budget: {clock[0]}"
 
 
 def test_scope_argv_adds_the_runtime_bound_and_leaves_every_other_property_alone():
@@ -2114,13 +2177,18 @@ def test_a_scope_inside_its_cap_is_left_to_the_cap_and_its_task_keeps_running(mo
         # probe and passed 3/3 serially, with no failure text stored anywhere on disk).
         left = RC.cgroup_procs(run.cgdir)
         kills_after = RC._slice_events().get("oom_kill")
-        assert left == procs or _only_the_kernel_took_it(procs, left, kills_before, kills_after), (
+        kernel_took = _only_the_kernel_took_it(procs, left, kills_before, kills_after)
+        assert left == procs or kernel_took, (
             f"{run.cgdir} held {procs} at finish and holds {left} after `finish` ran, and the "
             f"slice's oom_kill moved {kills_before} -> {kills_after} across the call, which does "
             f"not excuse a child this module ended. `finish` issued: {calls}")
-        assert any("600" in _child_cmdline(x) for x in procs), (
-            f"the planted child was ended despite its cap being open: "
-            f"{[_child_cmdline(x) for x in procs]}")
+        if left == procs:
+            # While the cgroup still holds the same pids, their cmdline is a second witness of
+            # liveness; poll it because a live child can read blank during exec. If the cgroup
+            # lost pids, the evidence-based OOM excuse above is the verdict: there is no live
+            # pid left to inspect, and an unmoved counter has already failed the assertion.
+            alive, readings = _marker_alive(procs)
+            assert alive, f"the planted child was ended despite its cap being open: {readings}"
     finally:
         for x in RC.cgroup_procs(run.cgdir):
             try:
