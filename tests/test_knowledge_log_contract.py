@@ -287,13 +287,52 @@ def test_the_owner_logs_the_runs_it_records():
     )
     day, run_id = named[0]
     # The activity log inside the tracked task file is the durable evidence. autonomy-runs/ is
-    # gitignored, so where it does exist it must agree — an assertion that silently passes when
-    # the directory is absent would never run at the gate.
+    # gitignored in the code tree, so the run log lives under the real data root; reading it
+    # through `ROOT` (the worktree) would pass vacuously whenever that directory is absent,
+    # which is always. Resolve through app.data_root so the arm runs under the gate's round
+    # home too, and assert unconditionally: a missing log is a failure, never a skip (#5434).
     assert re.search(rf"Run {run_id} — success", body), f"{task.name} does not record {run_id} as successful"
-    run_log = ROOT / "autonomy-runs" / task.stem.split("-")[0] / f"{run_id}.md"
-    if run_log.parent.exists():
-        assert run_log.exists(), f"{run_id} is recorded as run but its run log {run_log} is missing"
-        assert "status: success" in run_log.read_text(encoding="utf-8"), f"{run_log} does not record success"
+    from app.data_root import production_data_root
+    assert_run_log(run_id, task.stem, production_data_root())
+
+
+def assert_run_log(run_id: str, task_stem: str, data_root: Path) -> None:
+    """The clause-8 run-log assertion, extracted so the fixture tests below exercise
+    the exact same code the live arm runs (#5434).
+
+    The run log lives under the real data root, not the code tree: `autonomy-runs/` is
+    gitignored, and a reader rooted at the worktree passes vacuously whenever that
+    directory is absent. A missing log or a non-success status is a failure, never a
+    skip — the arm must not be able to pass vacuously.
+    """
+    run_log = data_root / "autonomy-runs" / task_stem.split("-")[0] / f"{run_id}.md"
+    assert run_log.exists(), f"{run_id} is recorded as run but its run log {run_log} is missing"
+    assert "status: success" in run_log.read_text(encoding="utf-8"), f"{run_log} does not record success"
+
+
+def test_run_log_arm_fails_when_selected_log_is_missing(tmp_path):
+    """A missing selected run log must fail, never skip: this pins clause 1's
+    'cannot pass vacuously' half against the data root the live arm now reads."""
+    with pytest.raises(AssertionError, match="is missing"):
+        assert_run_log("run_39_20261219_123412", "39-nightly-reflection-knowledge-write", tmp_path)
+
+
+def test_run_log_arm_fails_when_selected_log_is_not_success(tmp_path):
+    """A selected log without `status: success` must fail, not pass on existence alone."""
+    run_log = tmp_path / "autonomy-runs" / "39" / "run_39_20261219_123412.md"
+    run_log.parent.mkdir(parents=True)
+    run_log.write_text("---\nstatus: failed\n---\nrun body\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="does not record success"):
+        assert_run_log("run_39_20261219_123412", "39-nightly-reflection-knowledge-write", tmp_path)
+
+
+def test_run_log_arm_passes_when_selected_log_records_success(tmp_path):
+    """The positive fixture: a selected log with `status: success` satisfies the arm,
+    proving the assertions execute and can pass on the real data root shape."""
+    run_log = tmp_path / "autonomy-runs" / "39" / "run_39_20261219_123412.md"
+    run_log.parent.mkdir(parents=True)
+    run_log.write_text("---\nstatus: success\n---\nrun body\n", encoding="utf-8")
+    assert_run_log("run_39_20261219_123412", "39-nightly-reflection-knowledge-write", tmp_path)
 
 
 # --- clause 9: an append cannot re-create the collision -----------------------------------
