@@ -5202,6 +5202,7 @@ class Gate:
                     f"{history_runs} full runs — a cross-file leak or a load-sensitive "
                     f"test this round introduced: {_name_ids(owned)}",
                     counts, ""), {**counts, **extra, "new_failures": owned}
+        counts["parallel_only_filed"] = self._file_parallel_only(flinched, history)
         # On the pass too, not only on the failure branches: the one reading that
         # says whether the suite ran redirected is worth nothing if it is absent
         # from every report where nothing went wrong.
@@ -5411,6 +5412,53 @@ class Gate:
             return Path(self.live).resolve() == LIVE_ROOT.resolve()
         except Exception:  # noqa: BLE001
             return False
+
+    def _file_parallel_only(self, flinched: list[str], history: dict[str, int]) -> list[int]:
+        """File or update one open item per recurring parallel-only node (#5428).
+
+        Only the live production gate may write the real board; throwaway Gate
+        tests redirect the backlog module itself, matching red-tree filing.
+
+        Threshold two means the node appeared in at least two of the twenty full
+        runs already counted by `_flinch_record`.  Filing failure is reported in
+        the rung detail, never turned into a test verdict.
+        """
+        from scripts.automod import backlog as B
+
+        if not self._files_red_tree():
+            return []
+        filed: list[int] = []
+        for node in sorted({str(n) for n in flinched}):
+            occurrences = int(history.get(node, 0))
+            if occurrences < PARALLEL_ONLY_FILE_THRESHOLD:
+                continue
+            name = f"Recurring parallel-only failure: {node}"
+            body = (f"Failed only under parallel load in {occurrences} of the last "
+                    f"{len(history) and PARALLEL_ONLY_HISTORY_RUNS} full runs and passed "
+                    "serially. Own and fix the load-sensitive test.")
+            try:
+                items = B.all_items(boards=("lloyd",))
+                existing = next((item for item in items
+                                 if item.status in B.OPEN_STATUSES
+                                 and PARALLEL_ONLY_TAG in item.tags
+                                 and (node == item.name.removeprefix(
+                                     "Recurring parallel-only failure: ")
+                                      or node in item.body)), None)
+                if existing is None:
+                    item = B.new_item(name, body, priority="low",
+                                      tags=(PARALLEL_ONLY_TAG,), status="up_next",
+                                      board="lloyd")
+                else:
+                    item = existing
+                B.update_frontmatter(item.path, {
+                    "parallel_only_node": node,
+                    "parallel_only_occurrences": occurrences,
+                    "parallel_only_last_round": self.round_id,
+                }, activity=f"parallel-only recurring node updated by {self.round_id}")
+                filed.append(item.id)
+            except Exception as exc:  # filing never changes the tests verdict
+                print(f"[gate] could not file parallel-only node {node}: {exc}")
+        return filed
 
     def _file_red_tree(self, pre_existing: list[str]) -> int | None:
         if not pre_existing or not self._files_red_tree():
@@ -7335,6 +7383,8 @@ if __name__ == "__main__":
 #: already walk (one `gate.json` per round, newest first by name), within
 #: `PYTEST_SKIP_BASE_SCAN_CAP` directories.
 PARALLEL_ONLY_HISTORY_RUNS = 20
+PARALLEL_ONLY_FILE_THRESHOLD = 2
+PARALLEL_ONLY_TAG = "parallel-only"
 
 
 def _full_tests_rung(report) -> tuple[bool, dict] | None:

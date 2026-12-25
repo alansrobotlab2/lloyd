@@ -5704,7 +5704,7 @@ THREAT_AUTOMOD_ANCHORS = (
     # 5225 and left THIS line on 5202, which is what the next round's suite caught.
     ("scripts/automod/spec.py:770", "check_scope"),     # what classifies the diff
     (GATE_LADDER_SPAN, "run"),                          # the ladder itself (B11)
-    ("scripts/automod/gate.py:5755", "rung_review"),    # the second reader: `rung_review`
+    ("scripts/automod/gate.py:5803", "rung_review"),    # the second reader: `rung_review`
 )
 
 #: The numbers those rows carried, which sit in definitions unrelated to them.
