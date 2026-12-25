@@ -3,7 +3,7 @@ segment: architecture
 tags: [architecture, lloyd, workers]
 type: reference
 status: implemented
-date: 2026-11-25
+date: 2026-12-25
 ---
 
 # The worker pool and the unified work queue
@@ -618,18 +618,18 @@ what it reads, what it writes, and the measured state of it.
 | `watch` | 50 | one due topic watch Alan asked for: search and read, then Python keeps only new, URL-grounded items, appends the vault note and delivers (`app/watches.py`) | session, IV on |
 | `session-distill` | 70 | mines finished chats for gaps and patterns | direct |
 | `bench-mine` | 80 | new bench tasks from failed autonomy runs, and from baseline losses when the ledger has any it can read | direct |
-| `failure-ledger` | 75 | sweeps the automod promotions ledger into the failure-issue ledger and sends one investigation a day after the strongest family — registered so a claimed row runs instead of being poisoned (#2079), and on a timer since its `workers.sources` block landed on 2026-10-06 (#2309) | direct |
+| `failure-ledger` | 75 | sweeps the automod promotions ledger into the failure-issue ledger and sends one investigation a day after the strongest family — registered so a claimed row runs instead of being poisoned (#2079), and on a timer from its `workers.sources` block landing on 2026-10-06 (#2309) until `config.yaml` disabled it on 2026-12-06 (#4931) | direct |
 | `cost-investigate` | 92 | writes the one record for a run that spent over 1.5x its own source's window P90 in tokens, naming where the tokens went and one candidate (`app/cost_outlier.py`) | direct, no model turn; armed by the pool at completion, never on a timer |
 
-Priorities are each module's `DEFAULT_PRIORITY` unless config overrides it, and
-two do: `youtube-digest` (45, so a digest beats low/background autonomy work
-for a slot while an autocode round still goes first) and `arch-review` (62,
-which is also its module default — set explicitly because doc maintenance must
-sit below the digest and above the night's clustering, and reading that from
-one file rather than two is worth the duplication). `scheduled-task` is a
-range because it maps each task's own frontmatter through `_PRIORITY_MAP` —
-critical/high/medium/low/background to 10/20/30/50/70 — which is why it can
-both preempt everything and sit behind everything in the same tick.
+Priorities are each module's `DEFAULT_PRIORITY` unless config sets an explicit
+`priority`: `errand` (25), `youtube-digest` (45, so a digest beats
+low/background autonomy work for a slot while an autocode round still goes
+first), `arch-review` (62, also its module default — set explicitly because
+doc maintenance must sit below the digest and above the night's clustering),
+`board-steward` (68), `owed-check` (72), and `cost-investigate` (92).
+`scheduled-task` is a range because it maps each task's own frontmatter through
+`_PRIORITY_MAP` — critical/high/medium/low/background to 10/20/30/50/70 — which
+is why it can both preempt everything and sit behind everything in the same tick.
 `autoresearch` was `enabled: false` from 2026-09-08 to 2026-09-16: it had
 promoted generated prompt variants straight over the live `lloyd/SOUL.md`
 with no gate, test, review or revert. It is **re-armed since 2026-09-16**
@@ -662,7 +662,7 @@ back on** (config.yaml sets `inner_voice: true` on both), on Alan's rule to fix
 the harms inside Inner Voice rather than switch it off: a PLATFORM/round note in
 every worker review and a rail that rewrites any "deliver the report" inject
 ([[inner-voice]] § "Workers"). The override file wins over config.yaml for this
-key. The other session sources stay off. A `scheduled-task` run is watched when its task
+key. `errand` and `watch` are later exceptions (`inner_voice: true` since 2026-12-09); the other session sources stay off. A `scheduled-task` run is watched when its task
 file says `inner_voice: true`, which beats the fleet default
 `autonomy.inner_voice` (off).
 
@@ -1175,3 +1175,7 @@ is the known self-grading failure mode, and this is where it is stopped.
   read — its budget is `max_turns`, `DEFAULT_MAX_TURNS` = 15. Filed #4559 (the same
   disabled-is-false claim sitting in the fitness source's own docstring and in the
   registry comment, which no test pins).
+- 2026-12-25: **stale** — verified the scheduler seats, queue constants, ten
+  tables, holds, probe defaults, source registry and live health windows;
+  corrected `failure-ledger`'s disabled state, the Inner Voice exceptions for
+  `errand` and `watch`, and the explicit source-priority keys. Filed #5444.
