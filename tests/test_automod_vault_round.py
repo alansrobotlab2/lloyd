@@ -2957,7 +2957,7 @@ def test_a_probe_that_hangs_states_its_seconds_and_still_lands(vault, tmp_path, 
 
 
 def test_the_probe_waits_for_the_gate_tests_slot_before_it_starts_a_child(
-        vault, guard_tree, probed, tmp_path):
+        vault, guard_tree, probed, tmp_path, monkeypatch):
     """Clause 1: the probe's pytest never runs alongside a gate `tests` rung.
 
     Timed from outside the probe, on the child's own spawn time: the interpreter it
@@ -2970,6 +2970,9 @@ def test_the_probe_waits_for_the_gate_tests_slot_before_it_starts_a_child(
     non-answers.
     """
     import threading
+    # A private lock makes both arms' lock state controlled by this node. Sibling
+    # xdist nodes still use the box-wide lock and cannot add an unplanned wait here.
+    monkeypatch.setattr(S, "GATE_TESTS_LOCK_PATH", tmp_path / "gate-tests.lock")
     started = tmp_path / "child-spawned"
     wrapper = tmp_path / "python-shim"
     wrapper.write_text(f'#!/bin/sh\n: > "{started}"\nexec {sys.executable} "$@"\n')
@@ -2978,23 +2981,26 @@ def test_the_probe_waits_for_the_gate_tests_slot_before_it_starts_a_child(
 
     _prose(vault, SKILL_AT_FOUR, commit=True)
     _prose(vault, "---\nname: foo\n---\nstores: 4\n\n#2042 uncontended.\n")
-    t0 = time.time()
     out = V.land(["skills/foo/SKILL.md"], "#2042 the slot is free", item_id=None)
     assert out["guards"]["state"] == "checked" and out["guards"]["refuse"] is False
     assert out["guards"]["candidate"]["ran"] == 1, out["guards"]
-    free_spawn = started.stat().st_mtime - t0
-    assert "lock_wait_s" not in out["guards"], "a probe that did not queue said it did"
+    assert "lock_wait_s" not in out["guards"], (
+        "the private lock was free before this land, so no queue wait was measured")
 
     started.unlink()
     held = S.Lock(S.GATE_TESTS_LOCK_PATH, owner="test-holding-the-gate-tests-rung")
     held.acquire()
     released: list[float] = []
-    timer = threading.Timer(8.0, lambda: (released.append(time.time()), held.release()))
+
+    def release():
+        held.release()
+        released.append(time.time())
+
+    timer = threading.Timer(8.0, release)
     timer.daemon = True
     timer.start()
     try:
         _prose(vault, "---\nname: foo\n---\nstores: 4\n\n#2042 contended.\n")
-        t1 = time.time()
         out2 = V.land(["skills/foo/SKILL.md"], "#2042 the slot is busy", item_id=None)
     finally:
         timer.cancel()
@@ -3002,17 +3008,10 @@ def test_the_probe_waits_for_the_gate_tests_slot_before_it_starts_a_child(
     assert out2["guards"]["state"] == "checked" and out2["guards"]["refuse"] is False
     assert out2["guards"]["candidate"]["ran"] == 1, out2["guards"]
     assert released, "the timer never fired, so the contention this node names never existed"
-    contended_spawn = started.stat().st_mtime - t1
-    assert started.stat().st_mtime >= released[0] - 0.05, (
-        f"the child started {released[0] - started.stat().st_mtime:+.1f}s around the "
-        f"release: the probe ran its selection over a gate tests rung")
-    # The load-robust half of the claim, and the one the clause is actually about:
-    # the same land that spawned its child after `free_spawn` s of validators and
-    # mirror took `contended_spawn` s to get there, because the queue was in front
-    # of it. A loaded box inflates both terms equally; it cannot inflate one alone.
-    assert contended_spawn - free_spawn >= 3.0, (
-        f"uncontended child at {free_spawn:.1f}s, contended at "
-        f"{contended_spawn:.1f}s: the hold changed nothing")
+    spawned_at = started.stat().st_mtime
+    assert spawned_at >= released[0], (
+        f"the child spawned {released[0] - spawned_at:+.3f}s before the private lock "
+        "was released: the probe ran its selection over a gate tests rung")
     assert out2["guards"]["lock_wait_s"] >= 1.0, out2["guards"]
 
 
