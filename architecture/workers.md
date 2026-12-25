@@ -599,27 +599,27 @@ bounds nothing on a stream that keeps producing.
 One row each below; [[workers-jobs]] is one section each — what wakes a source,
 what it reads, what it writes, and the measured state of it.
 
-| source | prio | what it does | turn path |
-|---|---|---|---|
-| `scheduled-task` | 10–70 | runs `~/obsidian/autonomy/*.md` via `autonomy.run_task` | its own, recorded; IV per task |
-| `errand` | 25 | one run of one of Alan's durable errands, in that errand's own session (`app/errands.py`, [[assistant]] "Errands") | session (reused per errand), IV on |
-| `autotriage` | 55 | triages one backlog item, or consolidates one cluster | session, IV on (since 2026-09-25) |
-| `autocode` | 40 | one gated automod round per confirmed item | session, IV on (since 2026-09-25) |
-| `backlog-cluster` | 65 | nightly clustering of the open board for the above | none (numpy, off-loop) |
-| `arch-review` | 62 | one `architecture/` doc or one functional group: check it against the tree, edit it, file the rest | session, IV off |
-| `board-steward` | 68 | one board pass: proposed moves and the next item for `autocode`, recorded beside the state machine's | session (primary), IV off |
-| `owed-check` | 72 | one item's `owed` list settled: evidence, a recheck date, a ruling, a follow-up item, a reopen or a close (`architecture/automod.md` §3.2k) | session (primary), IV off |
-| `automod-regression` | 70 | paired A/B eval after a promotion | none (subprocess on a thread) |
-| `frontend-probe-canary` | 80 | once a day, `python -m scripts.automod.frontend_probe_canary --seeds 16` (the whole must-detect table, `SEEDS`, raised from 12 on #2130; [[workers-jobs]] already states 16) against the default state dir; a run that did not measure or measured below the bar is recorded failed, and the measured fields ride the run's `meta` (#1981) | none (subprocess) |
-| `fitness` | 85 | **armed in `config.yaml` since 2026-11-23** (`229337f6`, once every bench's noise floor read `ok`; the code default stays disabled and `file_items` is still false until ~8 nightly rows per bench exist). Once a night inside `window_start_hour`..`window_end_hour` (01–04 local) and no more often than `min_interval_seconds` (72000), `python -m scripts.automod.fitness run --once --pool-job`: the behaviour benches of `eval/fitness/manifest.yaml`, one at a time behind `regression.lock`, rows appended to `app.paths.FITNESS_SERIES` (`fitness.jsonl` in the data root's eval directory) ([[testing]] "Behaviour benches") | none (subprocess), KV-gated |
-| `autoresearch` | 60 | one prompt-optimisation round | its own |
-| `deep-research` | 70 | one registry topic, through the deep-dive-research skill | session, IV off |
-| `youtube-digest` | 45 | one tracked-channel video: transcript → vault note → Lloyd eval → backlog draft | session, IV off |
-| `watch` | 50 | one due topic watch Alan asked for: search and read, then Python keeps only new, URL-grounded items, appends the vault note and delivers (`app/watches.py`) | session, IV on |
-| `session-distill` | 70 | mines finished chats for gaps and patterns | direct |
-| `bench-mine` | 80 | new bench tasks from failed autonomy runs, and from baseline losses when the ledger has any it can read | direct |
-| `failure-ledger` | 75 | sweeps the automod promotions ledger into the failure-issue ledger and sends one investigation a day after the strongest family — registered so a claimed row runs instead of being poisoned (#2079), and on a timer from its `workers.sources` block landing on 2026-10-06 (#2309) until `config.yaml` disabled it on 2026-12-06 (#4931) | direct |
-| `cost-investigate` | 92 | writes the one record for a run that spent over 1.5x its own source's window P90 in tokens, naming where the tokens went and one candidate (`app/cost_outlier.py`) | direct, no model turn; armed by the pool at completion, never on a timer |
+| source | enabled | prio | what it does | turn path |
+|---|---|---|---|---|
+| `scheduled-task` | enabled | 10–70 | runs `~/obsidian/autonomy/*.md` via `autonomy.run_task` | its own, recorded; IV per task |
+| `errand` | enabled | 25 | one run of one of Alan's durable errands, in that errand's own session (`app/errands.py`, [[assistant]] "Errands") | session (reused per errand), IV on |
+| `autotriage` | enabled | 55 | triages one backlog item, or consolidates one cluster | session, IV on (since 2026-09-25) |
+| `autocode` | enabled | 40 | one gated automod round per confirmed item | session, IV on (since 2026-09-25) |
+| `backlog-cluster` | enabled | 65 | nightly clustering of the open board for the above | none (numpy, off-loop) |
+| `arch-review` | enabled | 62 | one `architecture/` doc or one functional group: check it against the tree, edit it, file the rest | session, IV off |
+| `board-steward` | enabled | 68 | one board pass: proposed moves and the next item for `autocode`, recorded beside the state machine's | session (primary), IV off |
+| `owed-check` | enabled | 72 | one item's `owed` list settled: evidence, a recheck date, a ruling, a follow-up item, a reopen or a close (`architecture/automod.md` §3.2k) | session (primary), IV off |
+| `automod-regression` | enabled | 70 | paired A/B eval after a promotion | none (subprocess on a thread) |
+| `frontend-probe-canary` | enabled | 80 | once a day, `python -m scripts.automod.frontend_probe_canary --seeds 16` (the whole must-detect table, `SEEDS`, raised from 12 on #2130; [[workers-jobs]] already states 16) against the default state dir; a run that did not measure or measured below the bar is recorded failed, and the measured fields ride the run's `meta` (#1981) | none (subprocess) |
+| `fitness` | enabled | 85 | **armed in `config.yaml` since 2026-11-23** (`229337f6`, once every bench's noise floor read `ok`; the code default stays disabled and `file_items` is still false until ~8 nightly rows per bench exist). Once a night inside `window_start_hour`..`window_end_hour` (01–04 local) and no more often than `min_interval_seconds` (72000), `python -m scripts.automod.fitness run --once --pool-job`: the behaviour benches of `eval/fitness/manifest.yaml`, one at a time behind `regression.lock`, rows appended to `app.paths.FITNESS_SERIES` (`fitness.jsonl` in the data root's eval directory) ([[testing]] "Behaviour benches") | none (subprocess), KV-gated |
+| `autoresearch` | enabled | 60 | one prompt-optimisation round | its own |
+| `deep-research` | enabled | 70 | one registry topic, through the deep-dive-research skill | session, IV off |
+| `youtube-digest` | enabled | 45 | one tracked-channel video: transcript → vault note → Lloyd eval → backlog draft | session, IV off |
+| `watch` | enabled | 50 | one due topic watch Alan asked for: search and read, then Python keeps only new, URL-grounded items, appends the vault note and delivers (`app/watches.py`) | session, IV on |
+| `session-distill` | enabled | 70 | mines finished chats for gaps and patterns | direct |
+| `bench-mine` | enabled | 80 | new bench tasks from failed autonomy runs, and from baseline losses when the ledger has any it can read | direct |
+| `failure-ledger` | disabled | 75 | sweeps the automod promotions ledger into the failure-issue ledger and sends one investigation a day after the strongest family — registered so a claimed row runs instead of being poisoned (#2079), and on a timer from its `workers.sources` block landing on 2026-10-06 (#2309) until `config.yaml` disabled it on 2026-12-06 (#4931) | direct |
+| `cost-investigate` | enabled | 92 | writes the one record for a run that spent over 1.5x its own source's window P90 in tokens, naming where the tokens went and one candidate (`app/cost_outlier.py`) | direct, no model turn; armed by the pool at completion, never on a timer |
 
 Priorities are each module's `DEFAULT_PRIORITY` unless config sets an explicit
 `priority`: `errand` (25), `youtube-digest` (45, so a digest beats

@@ -148,8 +148,167 @@ def test_workers_jobs_families_cover_the_registry():
 
 
 def test_workers_md_source_table_is_the_registry():
-    got = _table_after(ARCH / "workers.md", "| source | prio | what it does |")
+    got = _table_after(ARCH / "workers.md", "| source | enabled | prio | what it does |")
     assert got == _registry()
+
+
+_WORKERS_SOURCES_HEADING = "## 5. The sources"
+
+
+def _workers_md_sources_section(doc: str | None = None) -> str:
+    """The source roster and its IV prose, bounded by the next `##` heading."""
+    text = _workers_md() if doc is None else doc
+    assert _WORKERS_SOURCES_HEADING in text, "workers.md lost its §5 source roster"
+    section = text.split(_WORKERS_SOURCES_HEADING, 1)[1]
+    return section.split("\n## ", 1)[0]
+
+
+def _workers_md_roster_rows(doc: str | None = None) -> dict[str, list[str]]:
+    """The five cells in each §5 source row, keyed by the backticked source name.
+
+    Cell order is source, enabled, prio, description, turn path.
+    """
+    rows: dict[str, list[str]] = {}
+    for line in _workers_md_sources_section(doc).splitlines():
+        match = _ROW.match(line)
+        if not match:
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        assert len(cells) == 5, (
+            f"§5's {match.group(1)} row must have source, prio, description, "
+            f"enabled and turn-path cells; found {len(cells)}: {line!r}")
+        rows[match.group(1)] = cells
+    return rows
+
+
+def _workers_md_session_sources() -> set[str]:
+    """Registered sources whose module calls `run_prompt_in_session`.
+
+    This is the same source-discovery rule as the Inner Voice behaviour tests:
+    an unkeyed block on one of these sources must resolve to False, not be
+    mistaken for a missing doc claim.
+    """
+    import ast
+
+    found: set[str] = set()
+    for name, module in sources.SOURCE_REGISTRY.items():
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        if any(isinstance(node, ast.Call)
+               and getattr(node.func, "attr", getattr(node.func, "id", None))
+               == "run_prompt_in_session"
+               for node in ast.walk(tree)):
+            found.add(name)
+    return found
+
+
+def _workers_md_iv_claims(doc: str | None = None) -> dict[str, bool]:
+    """IV state stated by §5's turn-path cells and IV prose."""
+    section = _workers_md_sources_section(doc)
+    rows = _workers_md_roster_rows(doc)
+    session_sources = _workers_md_session_sources()
+    assert session_sources <= set(rows), (
+        f"§5 has no row for session-backed source(s): {sorted(session_sources - set(rows))}")
+
+    claims: dict[str, bool] = {}
+    for name in session_sources:
+        turn_path = rows[name][4]
+        match = re.search(r"\bIV (on|off)\b", turn_path)
+        assert match, f"§5's {name} row does not state its IV state: {turn_path!r}"
+        claims[name] = match.group(1) == "on"
+
+    # The prose makes the same claim independently of the table. Keep the
+    # exception list explicit so a future keyed source cannot hide in a sentence
+    # that still says every other session source is off.
+    prose = " ".join(section.split())
+    names = r"`[a-z][a-z0-9-]*`"
+    exceptions = re.search(
+        rf"(?P<names>{names}(?: and {names})*) are later exceptions "
+        r"\(`inner_voice: true`.*?\); the other session sources stay off", prose)
+    rearmed = re.search(rf"(?P<names>{names}(?: and {names})*) are back on", prose)
+    assert exceptions and rearmed, (
+        "§5's IV prose must name both its later exceptions and its rearmed sources")
+    prose_on = set(re.findall(r"`([a-z][a-z0-9-]*)`",
+                              exceptions.group("names") + " " + rearmed.group("names")))
+    assert prose_on <= session_sources, (
+        f"§5's IV prose names a non-session source: {sorted(prose_on - session_sources)}")
+    prose_claims = {name: name in prose_on for name in session_sources}
+    assert prose_claims == claims, (
+        f"§5's IV prose and turn-path cells disagree: prose={prose_claims}, "
+        f"rows={claims}")
+    return claims
+
+
+def _workers_md_config_iv(name: str, cfg: dict) -> bool:
+    """Resolve IV through production, including its unkeyed False fallback."""
+    from unittest.mock import patch
+
+    with patch.object(sources, "get_sources_config", return_value=cfg):
+        from workers.sources._common import source_inner_voice
+        return source_inner_voice(name)
+
+
+def test_workers_md_enabled_column_matches_config():
+    """#5444 clause 1: every §5 row states the source's actual enabled state."""
+    rows = _workers_md_roster_rows()
+    assert set(rows) == _registry(), (
+        f"§5 roster and registry differ: missing={sorted(_registry() - set(rows))}, "
+        f"extra={sorted(set(rows) - _registry())}")
+    cfg = _src_cfg()
+    findings = []
+    for name, cells in rows.items():
+        stated = cells[1].lower()
+        assert stated in {"enabled", "disabled"}, (
+            f"§5's {name} row has no enabled/disabled cell: {cells[1]!r}")
+        actual = bool((cfg.get(name) or {}).get("enabled", False))
+        if (stated == "enabled") != actual:
+            findings.append(
+                f"{name}: §5 says {stated}, workers.sources.{name}.enabled={actual}")
+    assert not findings, "\n".join(findings)
+
+
+def test_workers_md_inner_voice_claims_match_config():
+    """#5444 clause 2: session rows and IV prose agree with the resolved IV state."""
+    claims = _workers_md_iv_claims()
+    cfg = _src_cfg()
+    session_sources = _workers_md_session_sources()
+    assert claims.keys() == session_sources
+    findings = []
+    for name in sorted(session_sources):
+        actual = _workers_md_config_iv(name, cfg)
+        if claims[name] != actual:
+            findings.append(
+                f"{name}: §5 says IV {claims[name]}, config resolves {actual}")
+    assert not findings, "\n".join(findings)
+
+
+def test_workers_md_state_rails_fail_on_seeded_config_flips(monkeypatch):
+    """#5444 clause 3: config-only flips fail both comparisons, doc untouched."""
+    import importlib
+    module = importlib.import_module(__name__)
+    original = _src_cfg()
+
+    enabled_flip = {name: dict(block) for name, block in original.items()}
+    enabled_flip["failure-ledger"]["enabled"] = True
+    assert enabled_flip["failure-ledger"]["enabled"] != original["failure-ledger"]["enabled"]
+    monkeypatch.setattr(module, "_src_cfg", lambda: enabled_flip)
+    with pytest.raises(AssertionError, match="failure-ledger"):
+        test_workers_md_enabled_column_matches_config()
+    monkeypatch.undo()
+
+    iv_flip = {name: dict(block) for name, block in original.items()}
+    iv_flip["errand"]["inner_voice"] = False
+    monkeypatch.setattr(module, "_src_cfg", lambda: iv_flip)
+    with pytest.raises(AssertionError, match="errand"):
+        test_workers_md_inner_voice_claims_match_config()
+    monkeypatch.undo()
+
+    # Removing an on source's key must resolve to False and fail the unchanged doc.
+    fallback_flip = {name: dict(block) for name, block in original.items()}
+    fallback_flip["autocode"].pop("inner_voice", None)
+    assert _workers_md_config_iv("autocode", fallback_flip) is False
+    monkeypatch.setattr(module, "_src_cfg", lambda: fallback_flip)
+    with pytest.raises(AssertionError, match="autocode"):
+        test_workers_md_inner_voice_claims_match_config()
 
 
 def test_config_configures_only_registered_sources():
