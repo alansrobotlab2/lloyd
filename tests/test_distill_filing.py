@@ -199,3 +199,59 @@ def test_the_distill_source_calls_the_hook_and_survives_it(monkeypatch):
 def test_maybe_file_never_raises(monkeypatch):
     monkeypatch.setattr(DF, "file_sync", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
     assert asyncio.run(DF.maybe_file("/s/a.json", DISTILL))["decision"] == "error"
+
+
+PHANTOM_STRUGGLE = """## Struggles
+- **No repeated user struggle** — one user turn, no corrections, no re-asks.
+"""
+PHANTOM_GAP = """## Gaps
+- None unresolved. Shapiro’s claims about solving the Riemann hypothesis were explicitly treated as uncorroborated or hedged rather than confidently answered as facts.
+"""
+GENUINE_NEGATED_STRUGGLE = """## Struggles
+- the upload failed because no fixture existed for the studio page
+"""
+GENUINE_NONE_PREFIX = """## Struggles
+- None visible in the transcript itself, but a tool-result spill exposed credentials and caused the upload to fail.
+- None visible in the transcript itself: the tool result spilled credentials into the upload log.
+"""
+PHANTOM_NO_FAILED_ATTEMPT = """## Struggles
+- No repeated user struggle and no failed assistant attempt: one user turn, and the transcript shows a satisfactory answer.
+"""
+
+
+def test_no_repeated_user_struggle_phantom_is_not_a_finding():
+    """A positive 'what went well' bullet is not an errand (#5061 clause 1)."""
+    assert DF.findings(PHANTOM_STRUGGLE) == []
+
+
+def test_none_unresolved_hedging_phantom_is_not_a_finding():
+    """Hedged claims are not an unanswered Gaps question (#5061 clause 2)."""
+    assert DF.findings(PHANTOM_GAP) == []
+    assert DF.findings(PHANTOM_NO_FAILED_ATTEMPT) == []
+
+
+def test_negated_fixture_failure_remains_a_finding():
+    """A genuine failure merely containing 'no' still files (#5061 clause 3)."""
+    assert DF.findings(GENUINE_NEGATED_STRUGGLE) == [
+        ("Struggles", "the upload failed because no fixture existed for the studio page")
+    ]
+
+
+def test_none_visible_with_real_spill_remains_a_finding():
+    """An actual tool-result struggle after a None prefix still files (#5061 clause 4)."""
+    assert DF.findings(GENUINE_NONE_PREFIX) == [
+        ("Struggles", "None visible in the transcript itself, but a tool-result spill exposed credentials and caused the upload to fail."),
+        ("Struggles", "None visible in the transcript itself: the tool result spilled credentials into the upload log."),
+    ]
+
+
+def test_screened_only_reply_is_held_with_absence_reason_and_writes_nothing():
+    """Screened-only candidates journal an absence-of-defect hold and no item."""
+    rows: list[dict] = []
+    deps, written = _fakes(rows)
+    out = DF.file_sync("/s/a.json", PHANTOM_STRUGGLE + PHANTOM_GAP, {}, now=1.0, **deps)
+    assert out["decision"] == "held"
+    assert "absence-of-defect" in out["why"]
+    assert not written
+    assert len(rows) == 1 and rows[0]["decision"] == "held"
+    assert "absence-of-defect" in rows[0]["why"]

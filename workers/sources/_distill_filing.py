@@ -60,6 +60,22 @@ FINDING_MAX_CHARS = 400
 #: could not answer. Skill candidates and durable facts are not defects.
 SECTIONS = ("Struggles", "Gaps")
 _NONE = re.compile(r"^\s*(none|n/?a|nothing|no (struggles|gaps)|-)\b[\s.:-]*$", re.IGNORECASE)
+_ABSENCE_PREFIX = re.compile(
+    r"^\s*(?:\*\*)?(?:none\s+(?:unresolved|from\s+the\s+user|visible)\b|"
+    r"no\s+(?:repeated\s+)?(?:user\s+)?(?:struggles?|gaps?)\b)",
+    re.IGNORECASE,
+)
+_CONTRAST = re.compile(r"\b(?:but|however|yet|although|though)\b", re.IGNORECASE)
+_DEFECT = re.compile(
+    r"\b(?:failed|failure|error|spill|spilled|exposed|blocked|could not|couldn't|"
+    r"unanswered|missing|corrupt|crash)\b",
+    re.IGNORECASE,
+)
+_NEGATED_DEFECT = re.compile(
+    r"\b(?:no|not|never|without)\s+(?:\w+\s+){0,3}?"
+    r"(?:failed|failure|error|spill|exposed|blocked|missing|corrupt|crash)\b",
+    re.IGNORECASE,
+)
 
 
 # ── pure ─────────────────────────────────────────────────────────────────────
@@ -71,10 +87,10 @@ def settings(cfg: Mapping[str, Any] | None) -> dict:
             "max_open": int(cfg.get("file_improvements_max_open", DEFAULT_MAX_OPEN))}
 
 
-def findings(text: str) -> list[tuple[str, str]]:
-    """`(section, bullet)` for every substantive bullet under `## Struggles` and
-    `## Gaps` of a distill reply, in section order."""
+def _parse_candidates(text: str) -> tuple[list[tuple[str, str]], bool]:
+    """Return substantive findings and whether only absence claims were screened."""
     out: list[tuple[str, str]] = []
+    screened_absence = False
     current = None
     for line in (text or "").splitlines():
         head = re.match(r"^\s*#{1,6}\s*(.+?)\s*$", line)
@@ -90,17 +106,34 @@ def findings(text: str) -> list[tuple[str, str]]:
         body = bullet.group(1).strip()
         if _NONE.match(body) or len(body) < MIN_FINDING_CHARS:
             continue
+        absence = (_ABSENCE_PREFIX.match(body) is not None
+                   and _CONTRAST.search(body) is None
+                   and (_DEFECT.search(body) is None
+                        or _NEGATED_DEFECT.search(body) is not None))
+        if absence:
+            screened_absence = True
+            continue
         out.append((current, body))
-    return sorted(out, key=lambda f: SECTIONS.index(f[0]))
+    ordered = sorted(out, key=lambda f: SECTIONS.index(f[0]))
+    return ordered, screened_absence and not ordered
+
+
+def findings(text: str) -> list[tuple[str, str]]:
+    """Substantive bullets, excluding prose that asserts absence of the defect."""
+    return _parse_candidates(text)[0]
 
 
 def decide(*, enabled: bool, human: bool, found: list[tuple[str, str]],
-           filed_last_day: int, per_day: int, open_count: int, max_open: int) -> dict:
+           filed_last_day: int, per_day: int, open_count: int, max_open: int,
+           absence_only: bool = False) -> dict:
     """File or hold, and why. Pure."""
     if not enabled:
         return {"decision": "held", "why": "file_improvements is off"}
     if not human:
         return {"decision": "held", "why": "not a human chat session"}
+    if absence_only:
+        return {"decision": "held",
+                "why": "absence-of-defect: candidates assert no struggle or gap"}
     if not found:
         return {"decision": "held", "why": "no substantive struggle or gap"}
     if filed_last_day >= per_day:
@@ -249,11 +282,13 @@ def file_sync(session_path: str, distill_text: str, cfg: Mapping[str, Any] | Non
     try:
         human, session_id, title = session_reader(session_path)
         row["session_id"] = session_id
-        found = findings(distill_text) if opts["enabled"] and human else []
+        found, absence_only = (_parse_candidates(distill_text)
+                               if opts["enabled"] and human else ([], False))
         choice = decide(enabled=opts["enabled"], human=human, found=found,
                         filed_last_day=filed_since(journal(), now - DAY_S) if found else 0,
                         per_day=opts["per_day"],
-                        open_count=open_count() if found else 0, max_open=opts["max_open"])
+                        open_count=open_count() if found else 0, max_open=opts["max_open"],
+                        absence_only=absence_only)
         row["decision"] = choice["decision"]
         if choice["decision"] != "file":
             row["why"] = choice["why"]
